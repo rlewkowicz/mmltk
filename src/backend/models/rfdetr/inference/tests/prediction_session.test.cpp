@@ -18,6 +18,8 @@
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/backend/models/rfdetr/inference/native_inference_lane.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
+#include "src/backend/ml/runtime/analysis_capture.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -28,6 +30,7 @@
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/frameworks/gpu/tests/terminal_retirement_fixture.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
 #include "src/frameworks/gpu/tests/pinned_host_fault.h"
 #include "src/backend/ml/torch/tests/tensor_fixture.h"
@@ -37,6 +40,7 @@
 #include "src/test_support/environment_test_utils.hpp"
 #include "src/backend/media/live/detail/live_gpu_pipeline.h"
 #include "src/backend/media/live/detail/live_gpu_publication.h"
+#include "src/backend/media/live/live_session_controller.h"
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -3959,7 +3963,7 @@ TEST_CASE("Analysis counts validate complete products and settled capacity", "[m
  CHECK_THROWS(count.SetKnown(5, 4));
  CHECK(count.value() == 3);
  auto host = std::make_shared<std::int64_t>(2);
- const auto publish = [&](const std::int64_t* device, const std::int64_t* completed, std::shared_ptr<void> custody, std::size_t capacity) {
+ const auto publish = [&](const std::int64_t* device, std::int64_t* completed, std::shared_ptr<void> custody, std::size_t capacity) {
   count.PublishPending(device, completed, std::move(custody), capacity);
  };
  CHECK_THROWS(publish(nullptr, host.get(), host, 4));
@@ -4045,6 +4049,66 @@ TEST_CASE("Prediction counts settle at readback and retain exact device custody"
  REQUIRE(storage->ReleaseSettled() == CUDA_SUCCESS);
  CHECK(storage->ReleaseSettled() == CUDA_SUCCESS);
 }
+TEST_CASE("Retained analysis count capacity is admitted before TensorRT installation", "[model][rfdetr][prediction][dma_fault]") {
+ const auto install = [](std::size_t slots) {
+  rfdetr::ResolvedInferenceArtifact artifact{};
+  artifact.kind = rfdetr::InferenceArtifactKind::TensorRt;
+  return rfdetr::install_rfdetr_runtime_backend(artifact, {}, {.command_stream = {0, true}, .retained_count_slots = slots});
+ };
+ CHECK_THROWS_AS(install(std::numeric_limits<std::size_t>::max()), std::overflow_error);
+ CHECK_THROWS_WITH(install(63U), "terminal CUDA retirement capacity is outside the fixed bound");
+}
+TEST_CASE("Pending analysis readback settles only the completed replay and observes successful transfers", "[model][rfdetr][prediction][gpu]") {
+ REQUIRE(cudaSetDevice(0) == cudaSuccess);
+ const auto stream = c10::cuda::getCurrentCUDAStream(0).stream();
+ const auto lane = reinterpret_cast<std::uintptr_t>(stream);
+ auto* previous = runtime::AnalysisActivity::current;
+ runtime::AnalysisActivity outer, inner;
+ {
+  const runtime::AnalysisActivity::Scope recording(&outer);
+  runtime::CapturedAnalysis captured;
+  captured.product.value_capacity = 3;
+  CHECK(captured.EnqueueCountReadback(lane) == cudaErrorInvalidValue);
+  std::shared_ptr<rfdetr::PredictionCountStorage> storage;
+  rfdetr::PredictionCountStorage::Prepare(storage, 1, 0);
+  auto count = torch::zeros({1}, torch::TensorOptions().device(torch::kCUDA, 0).dtype(torch::kInt64));
+  storage->Publish(0, count, captured.product, rfdetr::CountReadback::Replay);
+  captured.product.value_capacity = 0;
+  CHECK(captured.EnqueueCountReadback(lane) == cudaErrorInvalidValue);
+  captured.product.value_capacity = 3;
+  CHECK(outer.count_registrations == 1);
+  CHECK(outer.count_readback_bytes == 0);
+  const auto replay = [&](std::size_t value) {
+   count.fill_(static_cast<std::int64_t>(value));
+   REQUIRE(captured.EnqueueCountReadback(lane) == runtime::kRuntimeSuccess);
+   REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+   auto completed = captured;
+   completed.product.count.SettleAfterCompletion(completed.product.value_capacity);
+   CHECK(completed.product.count.value() == value);
+   CHECK(completed.EnqueueCountReadback(lane) == cudaErrorInvalidValue);
+   CHECK(captured.product.count.pending());
+   return completed.product.count;
+  };
+  {
+   const runtime::AnalysisActivity::Scope nested(&inner);
+   const auto first = replay(1);
+   {
+    const runtime::AnalysisActivity::Scope disabled(nullptr);
+    CHECK(runtime::AnalysisActivity::current == nullptr);
+    replay(3);
+   }
+   CHECK(first.value() == 1);
+   CHECK(runtime::AnalysisActivity::current == &inner);
+   CHECK(inner.count_readback_bytes == sizeof(std::int64_t));
+  }
+  CHECK(runtime::AnalysisActivity::current == &outer);
+  replay(0);
+  CHECK(outer.count_readback_bytes == sizeof(std::int64_t));
+  captured.product.count.Reset();
+  CHECK(storage->ReleaseSettled() == CUDA_SUCCESS);
+ }
+ CHECK(runtime::AnalysisActivity::current == previous);
+}
 TEST_CASE("batch counts share one registered extent independently of batch size", "[model][rfdetr][prediction][gpu]") {
  namespace gpu = mmltk::frameworks::gpu;
  namespace runtime = mmltk::backend::ml::runtime;
@@ -4052,6 +4116,8 @@ TEST_CASE("batch counts share one registered extent independently of batch size"
  auto retirement = std::make_shared<gpu::TerminalCudaRetirementOwner>(2U);
  std::shared_ptr<rfdetr::PredictionCountStorage> storage;
  constexpr std::size_t batch = 129U;
+ runtime::AnalysisActivity activity;
+ const runtime::AnalysisActivity::Scope recording(&activity);
  rfdetr::PredictionCountStorage::Prepare(storage, batch, 0, retirement);
  std::vector<runtime::AnalysisAnnotationStorage> outputs(batch);
  const auto count = torch::ones({1}, torch::TensorOptions().dtype(torch::kInt64).device(torch::kCUDA, 0));
@@ -4066,6 +4132,12 @@ TEST_CASE("batch counts share one registered extent independently of batch size"
   CHECK(output.count.value() == 1U);
  }
  CHECK(storage->ReleaseSettled() == CUDA_ERROR_NOT_READY);
+ const auto* original = storage.get();
+ CHECK_THROWS_WITH(rfdetr::PredictionCountStorage::Prepare(storage, batch, 0, retirement), "terminal CUDA custody reservation refused before resource allocation");
+ CHECK(storage.get() == original);
+ CHECK(retirement->fact().reservations == 1U);
+ CHECK(activity.count_registrations == 1U);
+ CHECK(activity.count_readback_bytes == batch * sizeof(std::int64_t));
  auto escaped = outputs.back().count;
  outputs.clear();
  storage.reset();
@@ -4074,6 +4146,11 @@ TEST_CASE("batch counts share one registered extent independently of batch size"
  escaped.Reset();
  CHECK(retirement->fact().reservations == 0U);
  CHECK(retirement->admission_open());
+ rfdetr::PredictionCountStorage::Prepare(storage, batch, 0, retirement);
+ CHECK(activity.count_registrations == 2U);
+ CHECK(storage->ReleaseSettled() == CUDA_SUCCESS);
+ storage.reset();
+ CHECK(retirement->fact().reservations == 0U);
 }
 TEST_CASE("Analysis providers distinguish empty known and pending counts", "[model][rfdetr][prediction]") {
  namespace runtime = mmltk::backend::ml::runtime;
@@ -5050,6 +5127,16 @@ static void check_provider_inputs(std::optional<bool> backend) {
   for (const auto method : {rfdetr::PostprocessSelectionMethod::StableSort, rfdetr::PostprocessSelectionMethod::Bounded}) {
    auto treatment = options;
    treatment.lane.selection_method = method;
+   namespace live = mmltk::backend::media::live;
+   if (tensorrt && !reader) {
+    live::LiveDataPlaneConfig live_config;
+    live_config.retained_analysis_slots = 5;
+    treatment.lane.retained_count_slots = live_config.result_slot_count();
+    REQUIRE(treatment.lane.retained_count_slots == 10);
+    if (method == rfdetr::PostprocessSelectionMethod::StableSort)
+     treatment.lane.retirement = std::make_shared<gpu::TerminalCudaRetirementOwner>(2U);
+   }
+   const auto retained_slots = method == rfdetr::PostprocessSelectionMethod::Bounded ? treatment.lane.retained_count_slots : 0U;
    runtime::AnalysisActivity installed;
    auto* previous_activity=runtime::AnalysisActivity::current;
    auto compared = [&] {
@@ -5058,10 +5145,24 @@ static void check_provider_inputs(std::optional<bool> backend) {
    }();
    CHECK(runtime::AnalysisActivity::current==previous_activity);
    CHECK(installed.input_allocations==1);
+   // Give each retained graph its own result planes, all fed from the same source and final input.
+   struct Slot {
+    runtime::AnalysisAnnotationStorage output;
+    std::vector<torch::Tensor> planes;
+   };
+   std::vector<Slot> additional;
+   if (retained_slots) additional.reserve(retained_slots - 1);
+   for (std::size_t slot = 1; slot < retained_slots; ++slot) {
+    auto capacity = admitted;
+    if (slot % 2) capacity.candidates = 1;
+    frame.Reserve(region, capacity);
+    additional.push_back({frame.output, std::move(frame.planes)});
+   }
    frame.Reserve(region, admitted);
    frame.output.ranking.emplace();
    auto result = frame.Submit(*compared);
    REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+   if (treatment.lane.retirement) CHECK(treatment.lane.retirement->fact().reservations == 1);
    const auto active = *frame.output.ranking;
    REQUIRE(frame.Submit(*compared).terminal() == runtime::AnalysisTerminal::Refused);
    CHECK(*frame.output.ranking == active);
@@ -5115,7 +5216,6 @@ static void check_provider_inputs(std::optional<bool> backend) {
      REQUIRE(captured.product.masks_available);
      REQUIRE(captured.product.proposals_available);
      REQUIRE(captured.product.count.pending());
-     REQUIRE(captured.count_readback);
      cudaGraphExec_t forward{},selection{};
      const mmltk::testsupport::ScopedTestCleanup retire([&] {
       static_cast<void>(cudaStreamSynchronize(stream.get()));
@@ -5129,16 +5229,16 @@ static void check_provider_inputs(std::optional<bool> backend) {
       REQUIRE(cudaGraphLaunch(forward,stream.get())==cudaSuccess);
       REQUIRE(cudaGraphLaunch(selection,stream.get())==cudaSuccess);
       auto output=captured.product;
-      REQUIRE(cudaMemcpyAsync(captured.count_readback,output.count.device_view(),sizeof(std::int64_t),cudaMemcpyDeviceToHost,stream.get())==cudaSuccess);
+      REQUIRE(captured.EnqueueCountReadback(lane)==runtime::kRuntimeSuccess);
       REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
       output.count.SettleAfterCompletion(output.value_capacity);
       REQUIRE(output.count.value()==2);
+      REQUIRE(captured.product.count.pending());
       check_product();
      }
     }
    }
-   if (tensorrt && !reader && method==rfdetr::PostprocessSelectionMethod::Bounded) {
-    namespace live=mmltk::backend::media::live;
+   if (retained_slots) {
     namespace support=mmltk::testsupport;
     const support::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON","Device");
     // Exercise the real mask engine, its selected-output graph, the joined
@@ -5194,21 +5294,69 @@ static void check_provider_inputs(std::optional<bool> backend) {
     CHECK(setup.input_binding_changes==1);
     CHECK(setup.selection_pools==1);
     CHECK(setup.count_readback_bytes>=sizeof(std::int64_t));
-    const auto usable=[&] {
-     REQUIRE(frame.output.count.value()==2);
-     REQUIRE(frame.output.proposals_available);
-     REQUIRE(frame.output.masks_available);
-     REQUIRE(frame.output.valid_planes(runtime::AnalysisPlaneUse::Initialized));
+    const auto usable=[](const runtime::AnalysisAnnotationStorage& product, std::size_t expected) {
+     REQUIRE_FALSE(product.count.pending());
+     REQUIRE(product.count.value()==expected);
+     REQUIRE(product.proposals_available);
+     REQUIRE(product.masks_available);
+     REQUIRE(product.valid_planes(runtime::AnalysisPlaneUse::Initialized));
     };
     pipeline.Submit(*image,commands);
     REQUIRE(pipeline.Finish(output).valid());
     CHECK_FALSE(pipeline.facts().device_launched);
-    usable();
+    usable(frame.output,2);
+    const auto* first_count = frame.output.count.device_view();
+    REQUIRE(first_count);
+    std::set<const std::int64_t*> counts{first_count};
     frame.output.count.Reset();
-    auto ordinary=frame.Submit(*compared,{&region,1},output,pipeline.Destination(0));
-    REQUIRE(compared->ReleaseAfterCompletion(std::move(ordinary)));
+    for (std::size_t slot = 1; slot <= additional.size(); ++slot) {
+     CAPTURE(slot);
+     auto& slot_output = additional[slot - 1].output;
+     std::span products{&slot_output, 1};
+     runtime::AnalysisActivity installed_slot;
+     {
+      const runtime::AnalysisActivity::Scope recording(&installed_slot);
+      REQUIRE(pipeline.Prepare(image, 50, slot, providers, commands, products));
+     }
+     REQUIRE(pipeline.CanPublish(image));
+     REQUIRE(pipeline.Destination(0) == input.tensor.device_data);
+     CHECK(installed_slot.input_allocations == 0);
+     CHECK(installed_slot.input_binding_changes == 0);
+     CHECK(installed_slot.control_allocations == 0);
+     CHECK(installed_slot.control_registrations == 0);
+     CHECK(installed_slot.selection_pools == 1);
+     CHECK(installed_slot.count_registrations == 1);
+     runtime::AnalysisActivity submitted;
+     {
+      const runtime::AnalysisActivity::Scope recording(&submitted);
+      pipeline.Submit(*image, commands);
+      REQUIRE(pipeline.Finish(products).valid());
+     }
+     CHECK(submitted.count_registrations == 0);
+     CHECK(submitted.count_readback_bytes == sizeof(std::int64_t));
+     usable(slot_output, slot % 2 ? 1 : 2);
+     REQUIRE(slot_output.count.device_view());
+     CHECK(counts.insert(slot_output.count.device_view()).second);
+     slot_output.count.Reset();
+    }
+    // An ordinary run needs its own registration even when every graph is retained.
+    runtime::AnalysisActivity beside;
+    {
+     const runtime::AnalysisActivity::Scope recording(&beside);
+     auto ordinary=frame.Submit(*compared,{&region,1},output,pipeline.Destination(0));
+     REQUIRE(compared->ReleaseAfterCompletion(std::move(ordinary)));
+    }
+    CHECK(beside.count_registrations == 1);
+    CHECK(beside.count_readback_bytes == sizeof(std::int64_t));
+    usable(frame.output,2);
+    CHECK_FALSE(counts.contains(frame.output.count.device_view()));
     std::vector<torch::Tensor> host;
     for (const auto& plane:frame.planes) host.push_back(plane.cpu().clone());
+    for (const auto& slot : additional) {
+     REQUIRE(slot.planes.size() == host.size());
+     for (std::size_t i = 0; i < host.size(); ++i)
+      CHECK(torch::equal(slot.planes[i].cpu(), host[i].narrow(0, 0, slot.planes[i].numel())));
+    }
     frame.output.count.Reset();
     runtime::AnalysisActivity replay;
     {
@@ -5231,7 +5379,8 @@ static void check_provider_inputs(std::optional<bool> backend) {
     CHECK(replay.receipt_readback_bytes>=sizeof(live::detail::DeviceFrameContinuation));
     REQUIRE(pipeline.disposition()==live::detail::DeviceFrameDisposition::Completed);
     REQUIRE(pipeline.facts().device_launched);
-    usable();
+    usable(frame.output,2);
+    CHECK(frame.output.count.device_view() == first_count);
     for (unsigned i=0;i<host.size();++i) CHECK(torch::equal(frame.planes[i].cpu(),host[i]));
     // Present the same completed generation again, then exercise newer
     // publications without giving the host any detection-start decision.
@@ -5278,6 +5427,10 @@ static void check_provider_inputs(std::optional<bool> backend) {
     REQUIRE(pipeline.Close()==cudaSuccess);
    }
    REQUIRE(compared->Shutdown());
+   if (treatment.lane.retirement) {
+    frame.output.count.Reset();
+    CHECK(treatment.lane.retirement->fact().reservations == 0);
+   }
    CHECK(frame.Submit(*compared).terminal() == runtime::AnalysisTerminal::Refused);
    CHECK(frame.output.ranking->operation.empty());
   }

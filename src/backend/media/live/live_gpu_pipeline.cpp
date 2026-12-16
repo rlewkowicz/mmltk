@@ -3,6 +3,8 @@
 #include "live_analysis_measurement.h"
 #include "live_dispatch.h"
 #include "live_measurement.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
+#include "src/backend/ml/runtime/analysis_capture.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -357,7 +359,7 @@ void LiveGpuPipeline::Install(Execution& result, std::span<const Provider> provi
    result.branches.clear();
    return;
   }
-  if (!branch.inference || !branch.selection || !branch.count_readback || !branch.scratch || !branch.product.count.pending() ||
+  if (!branch.inference || !branch.selection || !branch.scratch || !branch.product.count.pending() || !branch.product.count.valid(branch.product.value_capacity) ||
       branch.product.source_region!=annotations[i].source_region || branch.product.value_capacity!=annotations[i].value_capacity)
    throw std::runtime_error("Incomplete Live selected detection bindings");
   for (const auto definition : {branch.inference,branch.selection}) {
@@ -486,7 +488,6 @@ void LiveGpuPipeline::Compare(const DeviceFrameView& frame) {
    Consume(frame,&device_->replay);
   } else Publish(frame);
   ensure_cuda_ok(cudaEventRecord(end_,main_),"end Live dispatch qualification");
-  CountReadback();
   if (!Settle(device)) throw std::runtime_error("Live qualification failed to consume the source generation");
   float elapsed{};
   ensure_cuda_ok(cudaEventElapsedTime(&elapsed,begin_,end_),"time Live dispatch qualification");
@@ -601,14 +602,10 @@ void LiveGpuPipeline::Submit(const DeviceFrameView& frame, std::span<const cudaS
  }
  if (measuring_) submitted_ns_=steady_clock_now_ns()-started;
 }
-void LiveGpuPipeline::CountReadback() {
- for (const auto& branch : selected_->branches) {
-  ensure_cuda_ok(cudaMemcpyAsync(branch.count_readback,branch.product.count.device_view(),sizeof(std::int64_t),cudaMemcpyDeviceToHost,main_),"read selected Live count");
-  if (auto* activity=runtime::AnalysisActivity::current) activity->count_readback_bytes+=sizeof(std::int64_t);
- }
-}
 bool LiveGpuPipeline::Settle(bool device) {
  using enum detail::DeviceFrameDisposition;
+ for (const auto& branch : selected_->branches)
+  ensure_cuda_ok(static_cast<cudaError_t>(branch.EnqueueCountReadback(reinterpret_cast<std::uintptr_t>(main_))),"read selected Live count");
  const auto bytes=measuring_ ? offsetof(Control,crops) : offsetof(Control,visible);
  ensure_cuda_ok(cudaMemcpyAsync(host_,device_,bytes,cudaMemcpyDeviceToHost,main_),"read Live execution receipt");
  if (auto* activity=runtime::AnalysisActivity::current) activity->receipt_readback_bytes+=bytes;
@@ -629,7 +626,6 @@ runtime::DetectorExecution LiveGpuPipeline::Finish(std::span<Annotation> annotat
  // correlation never precedes or authorizes any GPU detection work.
  ensure_cuda_ok(detail::stamp_frame(&device_->correlation,main_),"correlate Live forward clock");
  runtime::DetectorExecution::Stamp(reinterpret_cast<std::uintptr_t>(main_),host_anchor_);
- CountReadback();
  const bool completed=Settle(publishing_);
  if (publishing_ && !completed) {
   Withdraw();

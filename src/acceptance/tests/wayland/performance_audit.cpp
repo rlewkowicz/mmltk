@@ -6,7 +6,7 @@
 #include "src/common/io/file_digest.h"
 #include "src/common/types/string_utils.h"
 #include "src/common/types/byte_encoding.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
 #include "surface_audit.h"
 #include "audit_facts.h"
 #include "src/controller/contracts/visual_source.h"

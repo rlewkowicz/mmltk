@@ -14,7 +14,7 @@ public:
  AnalysisValueCount& operator=(const AnalysisValueCount&) = default;
  void Reset() noexcept;
  void SetKnown(std::size_t value, std::size_t capacity);
- void PublishPending(const std::int64_t* device, const std::int64_t* host, std::shared_ptr<void> custody, std::size_t capacity);
+ void PublishPending(const std::int64_t* device, std::int64_t* host, std::shared_ptr<void> custody, std::size_t capacity);
  // Call only after the producer's existing physical completion boundary.
  void SettleAfterCompletion(std::size_t capacity);
  [[nodiscard]] std::size_t value() const noexcept { return known_.value_or(0U); }
@@ -24,9 +24,10 @@ public:
  [[nodiscard]] bool valid(std::size_t capacity) const noexcept;
 
 private:
+ friend struct CapturedAnalysis;
  std::optional<std::size_t> known_{0U};
  const std::int64_t* device_ = nullptr;
- const std::int64_t* host_ = nullptr;
+ std::int64_t* host_ = nullptr;
  std::shared_ptr<void> custody_;
 };
 }  // namespace mmltk::backend::ml::runtime

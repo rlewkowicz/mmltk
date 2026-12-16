@@ -10,8 +10,10 @@
 #include <string>
 #include <stop_token>
 #include <utility>
+#include <vector>
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
+#include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include "src/backend/media/live/live_types.h"
@@ -48,6 +50,10 @@ struct LiveDataPlaneConfig final {
  LiveDetectionCallback detection_completed;
  void* history_reader{};
  void (*history_inserted)(void*,LiveFrameId,LiveGeometryIdentity) noexcept{};
+ [[nodiscard]] std::size_t result_slot_count() const {
+  const auto total = std::uint64_t{analysis_slots} + composite_slots + retained_analysis_slots;
+  return common::math::checked_cast<std::size_t>(total, "Live result slot capacity overflow");
+ }
 };
 struct LiveRevisionListener final {
  void* context = nullptr;

@@ -1,7 +1,7 @@
 #pragma once
 #include "live_measurement.h"
 #include "live_dispatch.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "analysis_duration.h"
 #include "live_capture_geometry.h"

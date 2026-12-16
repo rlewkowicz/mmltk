@@ -5,6 +5,7 @@
 #include "src/backend/media/live/live_types.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
 #include "src/backend/models/rfdetr/contract/postprocess_selection.h"
+#include <cstddef>
 #include <cstdlib>
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
@@ -62,6 +63,7 @@ public:
   config.analysis_slots = configuration_.analysis_slots;
   config.retained_analysis_slots = kLiveReceiverSlots;
   config.composite_slots = configuration_.composite_slots;
+  result_slots_ = config.result_slot_count();
   config.manual_overlay_slots = configuration_.manual_overlay_slots;
   config.maximum_manual_instances = configuration_.maximum_manual_instances;
   config.samples = configuration_.samples;
@@ -224,12 +226,13 @@ private:
   if (!analysis_) return {};
   std::optional<backend::models::rfdetr::PostprocessSelectionMethod> selection;
   if (const char* method = std::getenv("MMLTK_RFDETR_SELECTION_METHOD")) selection = frameworks::reflection::enum_from_name<backend::models::rfdetr::PostprocessSelectionMethod>(method);
-  return [analysis = analysis_, device = settings_.device, selection](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
+  return [analysis = analysis_, device = settings_.device, selection, result_slots = result_slots_](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
    auto selected = analysis->prepare(stream, stop);
    return backend::models::rfdetr::MakeRfdetrAnalysisProvider(
     {.artifacts = selected.request,
      .selection = std::move(selected.installed),
-     .lane = {.device = device, .command_stream = stream, .static_resolution = static_cast<std::uint32_t>(selected.request.resolution), .selection_method = selection, .stop = stop}});
+     .lane = {.device = device, .command_stream = stream, .static_resolution = static_cast<std::uint32_t>(selected.request.resolution),
+              .selection_method = selection, .stop = stop, .retained_count_slots = result_slots}});
   };
  }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }
@@ -259,6 +262,7 @@ private:
  LiveNativeConfiguration configuration_;
  std::thread::id owner_thread_;
  std::unique_ptr<media::LiveMediaDataPlane> plane_;
+ std::size_t result_slots_{};
  std::shared_ptr<const LiveAnalysisConfiguration> analysis_;
  media::LiveCompositeOutputLease lease_;
  std::mutex reader_mutex_;

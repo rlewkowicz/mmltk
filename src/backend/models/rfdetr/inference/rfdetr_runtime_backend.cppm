@@ -14,7 +14,8 @@ module;
 #include <string_view>
 #include <vector>
 #include "src/backend/ml/runtime/analysis_storage.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_capture.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
@@ -44,6 +45,8 @@ struct RfdetrRuntimeLaneOptions final {
  std::function<void(const std::filesystem::path&)> artifact_published{};
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations registered_host_operations{};
+ // Number of independently retained result graphs on this lane.
+ std::size_t retained_count_slots{};
 };
 struct ResolvedInferenceArtifact final {
  InferenceArtifactKind kind = InferenceArtifactKind::Weights;

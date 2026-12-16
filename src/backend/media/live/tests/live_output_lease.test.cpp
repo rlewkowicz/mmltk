@@ -31,6 +31,8 @@
 #include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/ml/runtime/detector_execution.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
+#include "src/backend/ml/runtime/analysis_capture.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -100,6 +102,7 @@
 #include <functional>
 #include <set>
 #include <memory>
+#include <meta>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
@@ -256,6 +259,7 @@ enum class RefuseAllocation { None, Graph, Transfer, PortableHost, CompactCopy }
 std::atomic<RefuseAllocation> refuse_allocation{};
 std::atomic<mmltk::testsupport::TestGate*> registering_transfer{}, preparing_camera_crop{}, sample_copy_gate{}, decision_copy_gate{};
 thread_local std::function<void(std::size_t)> refuse_publication;
+thread_local const void* refuse_count_readback{};
 }  // namespace
 namespace {
 struct HeldDrawingCounts final {
@@ -344,6 +348,7 @@ extern "C" CUresult __wrap_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* copy, CUstrea
 extern "C" CUresult __wrap_cuMemcpy2DAsync_v2_ptsz(const CUDA_MEMCPY2D* copy, CUstream stream) { return observe_upload(copy, stream, __real_cuMemcpy2DAsync_v2_ptsz); }
 extern "C" cudaError_t __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* source, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+ if (kind == cudaMemcpyDeviceToHost && refuse_count_readback && source == refuse_count_readback) return cudaErrorInvalidResourceHandle;
  if (kind == cudaMemcpyHostToDevice && refuse_publication) {
   std::exchange(refuse_publication, {})(bytes);
   return cudaErrorInvalidValue;
@@ -4303,6 +4308,20 @@ TEST_CASE("Forward clocks span the joined detector only and retain capture failu
   CHECK(runtime::runtime_physical_failure(std::current_exception())==cudaErrorIllegalAddress);
  }
 }
+auto single_detection_planes(ml::runtime::AnalysisAnnotationStorage& output, cudaStream_t stream) {
+ namespace runtime = ml::runtime;
+ auto planes = testsupport::allocate_cuda_test_object<std::array<std::uint64_t, 8>>();
+ REQUIRE(cudaMemsetAsync(planes.get(), 0, sizeof(*planes), stream) == cudaSuccess);
+ output.value_capacity = 1;
+ std::size_t bytes{};
+ runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule rule, auto& plane) {
+  if (rule.head != runtime::AnalysisPlaneHead::Required && rule.head != runtime::AnalysisPlaneHead::Colors) return;
+  plane = rule.describe({1}, reinterpret_cast<std::uintptr_t>(planes.get()) + bytes);
+  bytes += plane.capacity_bytes;
+ });
+ REQUIRE(bytes <= sizeof(*planes));
+ return planes;
+}
 TEST_CASE("A host dependency in the second Live crop retires the entire proposed graph and preserves final inputs","[live][cuda][planes][dma_capture]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  namespace runtime=ml::runtime;
@@ -4323,20 +4342,21 @@ TEST_CASE("A host dependency in the second Live crop retires the entire proposed
  auto tensors=testsupport::allocate_cuda_test_object<std::array<float,6>>();
  struct Scratch {
   cudaGraph_t graph{};
-  std::int64_t host{};
+  std::int64_t host{-1};
   std::shared_ptr<std::int64_t> count=testsupport::allocate_cuda_test_object<std::int64_t>();
   ~Scratch(){if (graph) static_cast<void>(cudaGraphDestroy(graph));}
  };
  std::array<std::weak_ptr<Scratch>,2> scratch;
  std::array<std::shared_ptr<runtime::AnalysisProvider>,2> providers;
  std::array<runtime::AnalysisAnnotationStorage,2> output;
+ const std::array planes{single_detection_planes(output[0], first.get()), single_detection_planes(output[1], first.get())};
+ REQUIRE(planes[0].get() != planes[1].get());
  unsigned captured{};
- bool executed{};
+ bool executed{}, host_dependency = true;
  for (unsigned i=0;i<2;++i) {
   auto provider=std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(streams[i]),true);
   provider->binding={.tensor={reinterpret_cast<float*>(tensors.get())+3*i,3*sizeof(float),{4,{1,3,1,1}}},.stddev={1,1,1}};
   output[i].source_region={i,0,1,1};
-  output[i].value_capacity=1;
   provider->capture=[&,i](runtime::AnalysisAnnotationStorage destination) {
    auto data=std::make_shared<Scratch>();
    scratch[i]=data;
@@ -4344,11 +4364,11 @@ TEST_CASE("A host dependency in the second Live crop retires the entire proposed
    const auto stream=streams[i];
    REQUIRE(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal)==cudaSuccess);
    REQUIRE(cudaMemsetAsync(data->count.get(),0,sizeof(std::int64_t),stream)==cudaSuccess);
-   if (i) REQUIRE(cudaLaunchHostFunc(stream,[](void* address){*static_cast<bool*>(address)=true;},&executed)==cudaSuccess);
+   if (i && host_dependency) REQUIRE(cudaLaunchHostFunc(stream,[](void* address){*static_cast<bool*>(address)=true;},&executed)==cudaSuccess);
    REQUIRE(cudaStreamEndCapture(stream,&data->graph)==cudaSuccess);
    destination.count.PublishPending(data->count.get(),&data->host,data,1);
    const auto definition=reinterpret_cast<std::uintptr_t>(data->graph);
-   return runtime::CapturedAnalysis{definition,definition,&data->host,data,std::move(destination)};
+   return runtime::CapturedAnalysis{definition,definition,data,std::move(destination)};
   };
   providers[i]=std::move(provider);
  }
@@ -4367,6 +4387,40 @@ TEST_CASE("A host dependency in the second Live crop retires the entire proposed
   REQUIRE(cudaMemcpy(actual.data(),tensors.get(),sizeof(actual),cudaMemcpyDeviceToHost)==cudaSuccess);
   CHECK(std::ranges::all_of(actual,[](float value){return value==1.F;}));
   CHECK_FALSE(executed);
+ }
+ // A fully capturable slot reads one scalar from each crop, including empty products.
+ host_dependency = false;
+ REQUIRE(pipeline.Prepare(frame, 2, 1, providers, streams, output));
+ REQUIRE(pipeline.Captured());
+ {
+  runtime::AnalysisActivity activity;
+  const runtime::AnalysisActivity::Scope recording(&activity);
+  pipeline.Submit(*frame, streams);
+  REQUIRE(pipeline.Finish(output).valid());
+  CHECK(activity.count_readback_bytes == output.size() * sizeof(std::int64_t));
+ }
+ const auto* second_count = output[1].count.device_view();
+ REQUIRE(second_count);
+ for (auto& product : output) {
+  CHECK_FALSE(product.count.pending());
+  CHECK(product.count.value() == 0);
+  product.count.Reset();
+ }
+ {
+  const testsupport::ScopedTestCleanup clear([] { refuse_count_readback = nullptr; });
+  refuse_count_readback = second_count;
+  runtime::AnalysisActivity activity;
+  const runtime::AnalysisActivity::Scope recording(&activity);
+  pipeline.Submit(*frame, streams);
+  try {
+   static_cast<void>(pipeline.Finish(output));
+   FAIL("The second count readback failure was lost");
+  } catch (const gpu::CudaError& failure) {
+   CHECK(failure.status() == cudaErrorInvalidResourceHandle);
+  }
+  CHECK(activity.count_readback_bytes == sizeof(std::int64_t));
+  for (const auto& branch : scratch) CHECK_FALSE(branch.expired());
+  REQUIRE(cudaStreamSynchronize(first.get()) == cudaSuccess);
  }
  // Once an output capture is attempted, ordinary model, allocation and
  // incomplete-result failures cannot turn into an unsupported route.
@@ -4396,28 +4450,20 @@ TEST_CASE("A selected plane mismatch fails Live device qualification and keeps t
  REQUIRE(cudaMemsetAsync(admission.get(),0,sizeof(*admission),producer->get())==cudaSuccess);
  auto frame=single_pixel_input(producer,1,std::array<std::uint8_t,3>{1,1,1},{1,1,1,1},admission);
  auto tensor=testsupport::allocate_cuda_test_object<std::array<float,3>>();
- auto planes=testsupport::allocate_cuda_test_object<std::array<std::uint64_t,8>>();
- REQUIRE(cudaMemset(planes.get(),0,sizeof(*planes))==cudaSuccess);
- auto* values=reinterpret_cast<std::uint64_t*>(planes.get());
  auto count=testsupport::allocate_cuda_test_object<std::int64_t>();
- std::int64_t one=1;
+ const std::int64_t one=1;
  REQUIRE(cudaMemcpy(count.get(),&one,sizeof(one),cudaMemcpyHostToDevice)==cudaSuccess);
  auto provider=std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(analysis.get()),false);
  provider->binding={.tensor={tensor.get(),sizeof(*tensor),{4,{1,3,1,1}}},.stddev={1,1,1}};
  std::array<std::shared_ptr<runtime::AnalysisProvider>,1> providers{provider};
  std::array<runtime::AnalysisAnnotationStorage,1> products;
  auto& output=products[0];
- output.value_capacity=1;
  output.source_region={0,0,1,1};
- auto describe=[&](runtime::AnalysisDeviceBuffer& plane,unsigned index,runtime::AnalysisShape shape,runtime::AnalysisElementType type) {
-  plane=runtime::AnalysisDeviceBuffer::describe(shape,type,reinterpret_cast<std::uintptr_t>(values+index));
- };
- describe(output.boxes_xyxy,0,{2,{1,4}},runtime::AnalysisElementType::Float32);
- describe(output.class_references,2,{1,{1}},runtime::AnalysisElementType::Int32);
- describe(output.confidences,3,{1,{1}},runtime::AnalysisElementType::Float32);
- describe(output.colors_rgb,4,{2,{1,3}},runtime::AnalysisElementType::Uint8);
+ const auto planes = single_detection_planes(output, analysis.get());
+ auto* values = reinterpret_cast<std::uint64_t*>(planes.get());
  struct Graph {
   cudaGraph_t definition{};
+  std::int64_t readback{};
   ~Graph(){if(definition) static_cast<void>(cudaGraphDestroy(definition));}
  };
  provider->capture=[&](runtime::AnalysisAnnotationStorage selected) {
@@ -4426,9 +4472,9 @@ TEST_CASE("A selected plane mismatch fails Live device qualification and keeps t
   // A changing initialized plane must fail parity even with equal counts.
   REQUIRE(detail::stamp_frame(values,analysis.get())==cudaSuccess);
   REQUIRE(cudaStreamEndCapture(analysis.get(),&graph->definition)==cudaSuccess);
-  selected.count.PublishPending(count.get(),&one,graph,1);
+  selected.count.PublishPending(count.get(),&graph->readback,graph,1);
   const auto handle=reinterpret_cast<std::uintptr_t>(graph->definition);
-  return runtime::CapturedAnalysis{handle,handle,&one,graph,std::move(selected)};
+  return runtime::CapturedAnalysis{handle,handle,graph,std::move(selected)};
  };
  LiveGpuPipeline pipeline;
  REQUIRE(pipeline.Prepare(frame,1,0,providers,commands,products));
@@ -5384,6 +5430,16 @@ TEST_CASE("Unproved camera upload retains its USERPTR and accepts a detached cal
  upload.complete();
  CHECK(terminals == 1);
 }
+TEST_CASE("Live result slots include all receivers independently of source capacity", "[live][planes]") {
+ LiveDataPlaneConfig config;
+ config.retained_analysis_slots = 5;
+ CHECK(config.result_slot_count() == 10);
+ config.ingress_slots = config.raw_history_slots = 1;
+ CHECK(config.result_slot_count() == 10);
+ const auto maximum = std::numeric_limits<std::uint32_t>::max();
+ config.analysis_slots = config.composite_slots = config.retained_analysis_slots = maximum;
+ CHECK(config.result_slot_count() == 3ULL * maximum);
+}
 TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  const bool compact_only = GENERATE(false, true);
@@ -5423,7 +5479,7 @@ TEST_CASE("Warmed Live inference reuses bounded task-sized device results", "[li
  testsupport::ScopedTestCleanup stop([&] { static_cast<void>(plane.stop()); });
  REQUIRE(plane.edit(CancelLiveCrop{}));
  std::unique_lock lock(mutex);
- const auto limit = fixture.config.analysis_slots + fixture.config.composite_slots;
+ const auto limit = fixture.config.result_slot_count();
  if (compact_only) {
   REQUIRE(changed.wait_for(lock, std::chrono::seconds(20), [&] { return readers.size() == limit; }));
   if (replace_saturated) {
@@ -7796,7 +7852,7 @@ LiveAnalysisProviderFactory generated_detector(std::shared_ptr<DetectionEvidence
    output.masks_available=true;
    output.count.PublishPending(&device->count,&graphs->count,graphs,output.value_capacity);
    return runtime::CapturedAnalysis{reinterpret_cast<std::uintptr_t>(graphs->forward),reinterpret_cast<std::uintptr_t>(graphs->selection),
-    &graphs->count,graphs,std::move(output)};
+    graphs,std::move(output)};
   };
   return provider;
  };

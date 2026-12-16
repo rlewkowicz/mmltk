@@ -1,5 +1,5 @@
 #include "prediction_count.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
 #include <stdexcept>
 #include <utility>
 namespace mmltk::backend::models::rfdetr {
@@ -13,7 +13,7 @@ void PredictionCountStorage::Prepare(std::shared_ptr<PredictionCountStorage>& st
  if (!storage || storage.use_count() != 1 || storage->device_index_ != device || storage->devices_.size() < count)
   storage = std::make_shared<PredictionCountStorage>(device, count, std::move(retirement), operations);
 }
-void PredictionCountStorage::Publish(std::size_t index, const torch::Tensor& count, mmltk::backend::ml::runtime::AnalysisAnnotationStorage& output, std::int64_t** deferred) {
+void PredictionCountStorage::Publish(std::size_t index, const torch::Tensor& count, mmltk::backend::ml::runtime::AnalysisAnnotationStorage& output, CountReadback readback) {
  if (!count.defined() || !count.is_cuda() || count.get_device() != device_index_ || count.scalar_type() != at::kLong || count.dim() != 1 || count.numel() != 1 || !count.is_contiguous() ||
      output.value_capacity == 0U || index >= devices_.size())
   throw std::invalid_argument("RF-DETR count requires one int64 device value and output capacity");
@@ -21,8 +21,7 @@ void PredictionCountStorage::Publish(std::size_t index, const torch::Tensor& cou
  devices_[index] = count;
  auto host = host_.narrow(0, static_cast<std::int64_t>(index), 1);
  output.count.PublishPending(count.data_ptr<std::int64_t>(), host.data_ptr<std::int64_t>(), shared_from_this(), output.value_capacity);
- if (deferred) *deferred = host.data_ptr<std::int64_t>();
- else {
+ if (readback == CountReadback::Immediate) {
   host.copy_(count, true);
   if (auto* activity=ml::runtime::AnalysisActivity::current) activity->count_readback_bytes+=sizeof(std::int64_t);
  }

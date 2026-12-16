@@ -75,6 +75,8 @@ mmltk_register_public_headers(
     mmltk_backend_ml_runtime
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
+        analysis_activity.h
+        analysis_capture.h
         analysis_catalog.h
         analysis_shape.h
         analysis_ranking.h
@@ -99,6 +101,7 @@ if(BUILD_RFDETR_NATIVE)
         FILES onnx_cuda_session.h onnx_environment.h)
     mmltk_register_ordinary_sources(
         mmltk_backend_ml_runtime
+        analysis_capture.cpp
         backend_factory.cpp
         backend_tensorrt.cpp
         onnx_cuda_session.cpp

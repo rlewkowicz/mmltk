@@ -5,6 +5,7 @@
 #include "live_sample_collector.h"
 #include "live_analysis_measurement.h"
 #include "detail/live_decision_worker.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -267,7 +268,7 @@ struct LiveAnalyzerWorker::ResultStorage {
  const int device;
  const std::shared_ptr<LiveCudaReleaseStatus> release;
  ResultStorage(const LiveDataPlaneConfig& config, int ordinal, const std::shared_ptr<LiveCudaReleaseStatus>& status)
-     : limit(std::size_t(config.analysis_slots) + config.composite_slots + config.retained_analysis_slots), device(ordinal), release(status) {}
+     : limit(config.result_slot_count()), device(ordinal), release(status) {}
  template <class T>
  struct Slot {
   T value;

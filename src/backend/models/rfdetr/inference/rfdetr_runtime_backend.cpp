@@ -10,7 +10,9 @@ module;
 #include <c10/util/Exception.h>
 #include <cuda_runtime.h>
 #include <ATen/cuda/CUDAGraph.h>
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
+#include "src/backend/ml/runtime/analysis_capture.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include <exception>
 #include <algorithm>
 #include <array>
@@ -218,7 +220,7 @@ RfdetrRuntimeBackend::RfdetrRuntimeBackend(std::shared_ptr<runtime::RuntimeBacke
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations)
     : lane_(std::move(lane)), static_resolution_(static_resolution), maximum_detections_(maximum_detections), state_(std::make_shared<State>()) {
  state_->installation = std::move(installation);
- state_->retirement = retirement ? std::move(retirement) : std::make_shared<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>(4U);
+ state_->retirement = std::move(retirement);
  state_->operations = operations;
  validate_prediction_candidates(maximum_detections_);
  if (!lane_) { throw std::invalid_argument("invalid RF-DETR runtime options"); }
@@ -320,13 +322,13 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
   std::span<RfdetrOutputSelection> selections;
   bool include_masks;
   float confidence_threshold;
-  std::int64_t** deferred{};
+  CountReadback readback;
   bool prepared = false;
   void ResetProducts() const noexcept {
    for (auto& annotation : annotations) reset_analysis_output(annotation, *owner->state_->layout);
    std::ranges::fill(selections, RfdetrOutputSelection{});
   }
- } context{this, batch, annotations, selections, include_masks, confidence_threshold, capture ? &capture->count_readback : nullptr};
+ } context{this, batch, annotations, selections, include_masks, confidence_threshold, capture ? CountReadback::Replay : CountReadback::Immediate};
  const runtime::RuntimeOutputBinding binding{
   .context = &context,
   .bind =
@@ -416,7 +418,7 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
      annotation.ranking->input_scalar = c10::toString(torch_type(bound_owner.input_element_type()));
      annotation.ranking->input_resolution = bound_owner.static_resolution();
     }
-    deliver_analysis_output(selected, *state.layout, annotation, bound_stream, *state.outputs.counts, index, defer_masks, bound_call.confidence_threshold, bound_call.deferred);
+    deliver_analysis_output(selected, *state.layout, annotation, bound_stream, *state.outputs.counts, index, defer_masks, bound_call.confidence_threshold, bound_call.readback);
     if (defer_masks) {
      RfdetrOutputSelection destination{
       .query_indices = {
@@ -589,6 +591,14 @@ std::shared_ptr<RfdetrRuntimeBackend> install_rfdetr_runtime_backend(const Resol
  if (options.stop.stop_requested()) throw RfdetrArtifactAdmissionCancelled{};
  if (!options.command_stream) throw std::invalid_argument("RF-DETR runtime command stream is invalid");
  if (artifact.kind == InferenceArtifactKind::Weights) throw std::invalid_argument("native RF-DETR weights use the core model execution path");
+ auto retirement = options.retirement;
+ if (!retirement) {
+  // Alongside retained count pages, allow an ordinary submission and its transactional growth lease.
+  const auto capacity = artifact.kind == InferenceArtifactKind::TensorRt && options.retained_count_slots
+      ? common::math::checked_add(options.retained_count_slots, 2U, "RF-DETR retained count capacity overflow")
+      : std::size_t{4U};
+  retirement = std::make_shared<frameworks::gpu::TerminalCudaRetirementOwner>(capacity);
+ }
  ArtifactEvidence selected = artifact.selection;
  std::optional<ArtifactDestination> observation;
  try {
@@ -626,7 +636,7 @@ std::shared_ptr<RfdetrRuntimeBackend> install_rfdetr_runtime_backend(const Resol
   installed->deployment = info.deployment;
   const auto resolution = static_cast<std::uint32_t>(lane->model_info().input.shape.extents[2]);
   result.reset(new RfdetrRuntimeBackend(
-   lane, installed, resolution, options.maximum_detections, std::move(layout), *info.output_contract, rfdetr_output_roles(info), options.retirement, options.registered_host_operations));
+   lane, installed, resolution, options.maximum_detections, std::move(layout), *info.output_contract, rfdetr_output_roles(info), retirement, options.registered_host_operations));
  };
  std::shared_ptr<runtime::RuntimeBackend> lane;
  try {

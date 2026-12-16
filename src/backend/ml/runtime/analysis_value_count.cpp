@@ -13,7 +13,7 @@ void AnalysisValueCount::SetKnown(std::size_t value, std::size_t capacity) {
  Reset();
  known_ = value;
 }
-void AnalysisValueCount::PublishPending(const std::int64_t* device, const std::int64_t* host, std::shared_ptr<void> custody, std::size_t capacity) {
+void AnalysisValueCount::PublishPending(const std::int64_t* device, std::int64_t* host, std::shared_ptr<void> custody, std::size_t capacity) {
  if (!device || !host || !custody || capacity == 0U) throw std::invalid_argument("analysis pending count requires paired views, custody and capacity");
  known_.reset();
  device_ = device;

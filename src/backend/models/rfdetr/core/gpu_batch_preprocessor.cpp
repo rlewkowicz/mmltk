@@ -1,5 +1,5 @@
 #include "gpu_batch_preprocessor.h"
-#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_activity.h"
 #include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/compiled_source_reader.h"
 #include "src/backend/data/loading/dataset_loader.h"

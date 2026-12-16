@@ -3,6 +3,7 @@
 #include "live_gpu_publication.h"
 #include "../live_analysis_measurement.h"
 #include "../live_dispatch.h"
+#include "src/backend/ml/runtime/analysis_capture.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/detector_execution.h"
@@ -74,7 +75,6 @@ class LiveGpuPipeline final {
  [[nodiscard]] std::uint64_t Fingerprint();
  void Publish(const DeviceFrameView&);
  [[nodiscard]] bool Settle(bool device);
- void CountReadback();
 public:
  LiveGpuPipeline();
  ~LiveGpuPipeline();
