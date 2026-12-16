@@ -243,81 +243,54 @@ impl Component {
             timing.meanintervalms
         };
         let current_reason = presentation_reason(latest.presentation);
-        let estimated = if self.average {
-            timing.screen.averageestimated
-        } else {
-            timing.screen.latestestimated
+        let estimated = |m: &LiveTimingValue| {
+            if self.average {
+                m.averageestimated
+            } else {
+                m.latestestimated
+            }
         };
         let screen_available = if self.average {
             !latest.screenwindowincomplete
         } else {
             latest.displayframesbehind.is_some()
         };
-        let screen_reason = if self.average && latest.screenwindowincomplete {
-            "Presentation observations were lost during this interval."
-        } else if selected(&timing.screen).is_some() {
-            presentation_reason(if estimated {
-                LivePresentationStatus::Estimated
-            } else {
-                LivePresentationStatus::Presented
-            })
-        } else {
-            current_reason
-        };
-        let screen = |m: &LiveTimingValue| screen_available.then(|| selected(m)).flatten();
-        for (label, measure, hint, is_budget) in [
-            (
-                "Time between frames",
-                selected(&timing.between),
-                ARRIVAL,
-                false,
-            ),
+        for (label, metric, explanation, is_budget) in [
+            ("Time between frames", &timing.between, Some(ARRIVAL), false),
             (
                 "Time before detect",
-                selected(&timing.before),
-                "Time from source availability until preprocessing has finished for the first crop and its detector begins.",
+                &timing.before,
+                Some("Time from source availability until preprocessing has finished for the first crop and its detector begins."),
                 false,
             ),
-            (
-                "Time to detect",
-                selected(&timing.detector),
-                DETECTOR,
-                false,
-            ),
-            ("Time to post process", selected(&timing.post), POST, false),
-            (
-                "Time to screen",
-                screen(&timing.screen),
-                screen_reason,
-                false,
-            ),
-            (
-                "Frame budget post detect",
-                budget(frame_period, selected(&timing.sourcetodetector)),
-                BUDGET,
-                true,
-            ),
-            (
-                "Frame budget post processing",
-                budget(frame_period, selected(&timing.sourcetoproduct)),
-                BUDGET,
-                true,
-            ),
-            (
-                "Frame budget post display",
-                budget(frame_period, screen(&timing.sourcetodisplay)),
-                screen_reason,
-                true,
-            ),
+            ("Time to detect", &timing.detector, Some(DETECTOR), false),
+            ("Time to post process", &timing.post, Some(POST), false),
+            ("Time to screen", &timing.screen, None, false),
+            ("Frame budget post detect", &timing.sourcetodetector, Some(BUDGET), true),
+            ("Frame budget post processing", &timing.sourcetoproduct, Some(BUDGET), true),
+            ("Frame budget post display", &timing.sourcetodisplay, None, true),
         ] {
+            let elapsed = if explanation.is_some() || screen_available {
+                selected(metric)
+            } else {
+                None
+            };
+            let measure = if is_budget { budget(frame_period, elapsed) } else { elapsed };
             let mut displayed = duration(measure);
-            if measure.is_some() && hint == screen_reason && estimated {
+            if measure.is_some()
+                && (estimated(metric) || (is_budget && self.average && estimated(&timing.between)))
+            {
                 displayed.insert_str(0, "≈ ");
             }
-            let hint = if measure.is_none() && self.average && hint != screen_reason {
-                "No completed matching measurements in the last two-second interval."
-            } else {
-                hint
+            let hint = match explanation {
+                Some(_) if measure.is_none() && self.average =>
+                    "No completed matching measurements in the last two-second interval.",
+                Some(hint) => hint,
+                None if self.average && latest.screenwindowincomplete =>
+                    "Presentation observations were lost during this interval.",
+                None if elapsed.is_none() => current_reason,
+                None if estimated(metric) => presentation_reason(LivePresentationStatus::Estimated),
+                None => presentation_reason(LivePresentationStatus::Presented),
             };
             body = body.push(line(
                 label,

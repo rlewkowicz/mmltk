@@ -259,6 +259,78 @@ TEST_CASE("432 square source crops normalize directly into exact 320 model plane
  }
  CHECK(worst<1e-6);
 }
+TEST_CASE("Three adjacent 500-square Live crops write exact nearest RGB directly to guarded final tensors","[dma_edits][cuda][raster]") {
+ if (!has_cuda_device()) SKIP("CUDA unavailable");
+ namespace raster=mmltk::backend::imaging::raster;
+ namespace test=mmltk::testsupport;
+ using Order=mmltk::frameworks::gpu::SourceChannels;
+ test::ScopedTestStream stream(0);
+ constexpr unsigned pitch=1920*3+64,edge=384,area=edge*edge,rows=1080,guard=32;
+ auto source=test::allocate_cuda_test_object<std::array<std::uint8_t,pitch*rows>>();
+ auto pointer=test::allocate_cuda_test_object<const std::uint8_t*>();
+ auto device_crops=test::allocate_cuda_test_object<std::array<raster::PlanarCrop,3>>();
+ auto* crops=reinterpret_cast<raster::PlanarCrop*>(device_crops.get());
+ auto* pixels=reinterpret_cast<const std::uint8_t*>(source.get());
+ std::vector<std::uint8_t> bytes(pitch*rows,0xa5);
+ for (unsigned y=0;y<rows;++y) for (unsigned x=0;x<1920;++x) for (unsigned c=0;c<3;++c)
+  bytes[y*pitch+3*x+c]=static_cast<std::uint8_t>(7*x+13*y+77*c);
+ REQUIRE(cudaMemcpy(source.get(),bytes.data(),bytes.size(),cudaMemcpyHostToDevice)==cudaSuccess);
+ REQUIRE(cudaMemcpy(pointer.get(),&pixels,sizeof(pixels),cudaMemcpyHostToDevice)==cudaSuccess);
+ const auto check=[&]<class Scalar>(raster::PlanarRgbType type,Order order) {
+  constexpr std::size_t elements=area*3,span=elements+2*guard;
+  auto memory=test::allocate_cuda_test_object<std::array<Scalar,span*3>>();
+  auto* base=reinterpret_cast<Scalar*>(memory.get());
+  raster::PlanarTransform transform{pitch,1920,rows,edge,3,type,order,{.45F,.2F,.3F},{.5F,.25F,.125F}};
+  std::array<raster::PlanarCrop,3> views{};
+  for (unsigned i=0;i<3;++i) views[i]={210+500*i,290,500,500,base+span*i+guard,elements*sizeof(Scalar)};
+  REQUIRE(raster::valid_planar_crops(transform,views));
+  auto short_buffer=views;
+  --short_buffer.back().bytes;
+  CHECK_FALSE(raster::valid_planar_crops(transform,short_buffer));
+  auto overlap=views;
+  overlap[2].output=base+span+guard+1;
+  CHECK_FALSE(raster::valid_planar_crops(transform,overlap));
+  auto bad_pitch=transform;
+  bad_pitch.pitch=1920*3-1;
+  CHECK_FALSE(raster::valid_planar_crops(bad_pitch,views));
+  REQUIRE(cudaMemcpy(crops,views.data(),sizeof(views),cudaMemcpyHostToDevice)==cudaSuccess);
+  const auto queue=reinterpret_cast<std::uintptr_t>(stream.get());
+  for (bool combined : {true,false}) {
+   REQUIRE(cudaMemsetAsync(base,0x5a,span*3*sizeof(Scalar),stream.get())==cudaSuccess);
+   transform.count=combined ? 3U : 1U;
+   for (unsigned i=0;i<3;i+=transform.count)
+    REQUIRE(raster::launch_planar_crops(pointer.get(),transform,crops+i,queue,raster::PlanarSampling::Nearest)==cudaSuccess);
+   REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+   std::vector<Scalar> result(span*3);
+   REQUIRE(cudaMemcpy(result.data(),base,result.size()*sizeof(Scalar),cudaMemcpyDeviceToHost)==cudaSuccess);
+   for (unsigned i=0;i<3;++i) {
+    CAPTURE(type,order,combined,i);
+    const auto* slot=result.data()+span*i;
+    for (const auto* border:{slot,slot+guard+elements}) {
+     const auto* first=reinterpret_cast<const unsigned char*>(border);
+     CHECK(std::all_of(first,first+guard*sizeof(Scalar),[](auto byte){return byte==0x5a;}));
+    }
+    unsigned errors{};
+    for (unsigned y=0;y<edge;++y) for (unsigned x=0;x<edge;++x) for (unsigned c=0;c<3;++c) {
+     const auto u=views[i].x+static_cast<unsigned>((x+.5)*500/edge);
+     const auto v=views[i].y+static_cast<unsigned>((y+.5)*500/edge);
+     const float channel=bytes[pitch*v+3*u+(order==Order::Rgb ? c : 2-c)];
+     const float value=(channel/255.F-transform.mean[c])/transform.stddev[c];
+     const auto expected=sizeof(Scalar)==2 ? __half2float(__float2half_rn(value)) : value;
+     errors+=static_cast<float>(slot[guard+c*area+y*edge+x])!=expected;
+    }
+    CHECK(errors==0);
+   }
+  }
+ };
+ for (auto order : {Order::Rgb,Order::Bgr}) {
+  check.template operator()<float>(raster::PlanarRgbType::Float32,order);
+  check.template operator()<__half>(raster::PlanarRgbType::Float16,order);
+ }
+ std::vector<std::uint8_t> original(bytes.size());
+ REQUIRE(cudaMemcpy(original.data(),pixels,original.size(),cudaMemcpyDeviceToHost)==cudaSuccess);
+ CHECK(original==bytes);
+}
 TEST_CASE("Flat mask runs match independent pixel membership through clipped rows and guards", "[backend][cuda][raster]") {
  namespace raster = mmltk::backend::imaging::raster;
  if (!has_cuda_device()) SKIP("no CUDA device available");

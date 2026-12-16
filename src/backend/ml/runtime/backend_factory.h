@@ -51,6 +51,9 @@ private:
 using RuntimeFailureClassifier = RuntimeStatus(const std::exception_ptr&) noexcept;
 [[nodiscard]] RuntimeStatus runtime_physical_failure(RuntimeStatus) noexcept;
 [[nodiscard]] RuntimeStatus runtime_physical_failure(const std::exception_ptr&) noexcept;
+// End capture exactly once, preserving the issuing failure and any
+// independent retirement failure as separate exception objects.
+void finish_capture(std::exception_ptr issue,std::exception_ptr cleanup,RuntimeFailureClassifier&);
 struct RuntimeShape final {
  std::uint8_t rank = 0U;
  std::array<std::int64_t, kMaximumRuntimeRank> extents{};
@@ -174,6 +177,8 @@ public:
  void ReleaseAfterCompletion(RuntimeSubmission&& submission);
  [[nodiscard]] RuntimeStatus Close() noexcept;
  [[nodiscard]] virtual std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream command_stream) const = 0;
+ // Borrowed while this lane remains installed with the same physical bindings.
+ [[nodiscard]] virtual std::uintptr_t CapturedInference(const RuntimeTensorBuffer&) const noexcept { return 0; }
  virtual void SaveCompiledModel(const std::filesystem::path& path) const = 0;
 
 protected:

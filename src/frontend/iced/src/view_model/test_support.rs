@@ -662,6 +662,8 @@ pub(crate) fn screen_editing() -> crate::generated::LiveSnapshot {
         width: 352,
         height: 241,
     };
+    facts.regions = vec![facts.committed.clone()];
+    facts.defaultregions = vec![facts.defaultcrop.clone()];
     state
 }
 

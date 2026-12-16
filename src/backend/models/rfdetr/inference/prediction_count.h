@@ -15,7 +15,7 @@ public:
  PredictionCountStorage& operator=(const PredictionCountStorage&) = delete;
  static void Prepare(std::shared_ptr<PredictionCountStorage>&, std::size_t count, int device, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> = {},
   mmltk::frameworks::gpu::PinnedHostBuffer::Operations = {});
- void Publish(std::size_t index, const torch::Tensor&, mmltk::backend::ml::runtime::AnalysisAnnotationStorage&);
+ void Publish(std::size_t index, const torch::Tensor&, mmltk::backend::ml::runtime::AnalysisAnnotationStorage&, std::int64_t** deferred = nullptr);
  [[nodiscard]] CUresult ReleaseSettled() noexcept;
 
 private:

@@ -130,14 +130,34 @@ struct LiveAnalysisFixture final {
   annotation.masks = Buffer(*retained, {2, 2, 2}, Element::Uint8);
   DeliverAnnotations(product, frame, std::span{&annotation, 1}, std::move(retained));
  }
- // Controller fixtures supply pixels through their image backend. Retain the
- // matching empty completion here; physical image consumers use WhitePixelCompletion.
- static void BindEmptyDecisions(LiveAnalysisProduct& product, std::shared_ptr<LiveFrameDecisions> decisions, const LiveFrameGeometry& geometry) {
-  if (std::ranges::any_of(product.regions(), [](const auto& region) { return region.count != 0; })) throw std::invalid_argument("empty controller completion has candidates");
+ // Controller tests retain the clean image in their receiver. Pair its source
+ // identity with the same immutable candidate and policy reads as a GPU result.
+ static void BindControllerDecisions(LiveAnalysisProduct& product, const LiveFrameGeometry& geometry, capture::SourceArrival arrival, std::uint64_t generation,
+  LivePolicyCompiler& compiler, std::shared_ptr<const LivePolicyRead> request, const ml::runtime::AnalysisCatalog& catalog) {
+  auto decisions = std::make_shared<LiveFrameDecisions>();
+  decisions->frame = product.frame();
+  decisions->model = generation;
+  decisions->request = std::move(request);
+  decisions->policy = compiler.Resolve(decisions->request, catalog, spatial_binding(geometry));
+  const auto regions = product.regions();
+  for (std::size_t number = 0; number != regions.size(); ++number) {
+   const auto& region = regions[number];
+   for (std::size_t index = 0; index != region.count; ++index) {
+    auto box = region.Instance(index).box;
+    for (auto axis : {0, 2}) {
+     box[axis] += static_cast<float>(geometry.sampled.x);
+     box[axis + 1] += static_cast<float>(geometry.sampled.y);
+    }
+    auto& decision = decisions->candidates.emplace_back(decisions->policy->Decide(region.class_references[index], box, region.confidences[index], {}));
+    decision.region = static_cast<std::uint32_t>(number);
+    decision.candidate = static_cast<std::uint32_t>(index);
+   }
+  }
   auto candidates = std::make_shared<LiveCandidateProduct>();
   candidates->CopyFrom(product.owned_);
   auto frame = std::make_shared<DeviceFrameView>();
   frame->frame = product.frame();
+  frame->arrival = arrival;
   frame->capture = geometry;
   frame->capture_identity = {geometry.identity.session, geometry.identity.generation};
   frame->capture_sequence = frame->frame.sequence;
@@ -150,7 +170,8 @@ struct LiveAnalysisFixture final {
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream, const gpu::DeviceExecution& execution,
   std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy, std::uint64_t generation = 0, ml::runtime::AnalysisCatalog source_catalog = {},
-  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}, bool decide = true) {
+  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}, bool decide = true,
+  capture::SourceArrival arrival={}) {
   struct Pixels {
    LiveRetainedCudaStorage storage;
    DeviceFrameView frame;
@@ -171,6 +192,7 @@ struct LiveAnalysisFixture final {
   auto& view = storage->frame;
   view.frame = frame;
   view.produced_ns = produced_ns;
+  view.arrival=arrival;
   view.capture_identity = {frame.session, 1};
   view.capture_sequence = capture_sequence.value_or(frame.sequence);
   view.capture = {LiveSource::VideoDevice, {frame.session, 1}, extent, {0, 0, w, h}, false};

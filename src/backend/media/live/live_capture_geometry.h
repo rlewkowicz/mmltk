@@ -14,6 +14,7 @@ struct LiveGeometryIdentity final {
  bool operator==(const LiveGeometryIdentity&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveGeometryIdentity)
+inline constexpr std::uint64_t kMaximumLiveFrameLag = 10;
 inline constexpr imaging::VisualExtent kDefaultLiveCrop{640, 640};
 // Offsets from the centered rectangle, in oriented source pixels.
 struct LiveCropPlacement final {
@@ -22,7 +23,6 @@ struct LiveCropPlacement final {
  bool operator==(const LiveCropPlacement&) const = default;
 };
 MMLTK_REFLECT_FIELDS(LiveCropPlacement)
-inline const std::vector<LiveCropPlacement> kDefaultLiveCropPlacements{{0, -50}, {-400, 0}, {400, 0}};
 struct LiveFrameGeometry final {
  LiveSource source = LiveSource::VideoDevice;
  LiveGeometryIdentity identity{};

@@ -2137,7 +2137,8 @@ TEST_CASE("Named Live profiles restore only Live settings and reject invalid rec
  auto& setup = initial.workflows.live;
  setup.source = live::LiveSource::VideoDevice;
  setup.video_device_path = "/dev/video7";
- setup.capture_regions[0].y = -80;
+ REQUIRE(setup.capture_regions.empty());
+ setup.capture_regions = {{0,-80},{-400,0},{400,0}};
  setup.policy.classes = {{{7, {"scope"}}, .35F, 1, 2}};
  const live::LiveSpatialBinding binding{setup.source, {9, 3}, {640, 480}, {0, 0, 432, 432}};
  setup.policy.regions = {{{1}, live::LiveRuleKind::Allowed, true, setup.policy.classes[0].key, binding, {10, 10, 300, 300}, true}};
@@ -2172,6 +2173,8 @@ TEST_CASE("Named Live profiles restore only Live settings and reject invalid rec
   INFO(nlohmann::json::diff(contracts::snapshot_gui_settings(saved.settings_state), contracts::snapshot_gui_settings(restored)).dump());
   CHECK(restored == saved.settings_state);
  }
+ settings.SaveLiveCrops({});
+ CHECK(settings.snapshot().settings_state.workflows.live.capture_regions.empty());
  contracts::SettingsUpdateRequest edits;
  edits.updates.push_back({"workflows.live.display.confidence", .9});
  edits.updates.push_back({"workflows.train.request.batch_size", std::uint64_t{2}});
@@ -2183,6 +2186,7 @@ TEST_CASE("Named Live profiles restore only Live settings and reject invalid rec
  expected.workflows.live = saved.settings_state.workflows.live;
  expected.workflows.live.reuse_spatial_bindings = true;
  CHECK(loaded.settings_state == expected);
+ CHECK(loaded.settings_state.workflows.live.capture_regions == setup.capture_regions);
  CHECK(loaded.settings_state.workflows.live.policy.regions[0].allow_cutoff);
  CHECK(loaded.settings_state.workflows.live.policy.layers[0].allow_cutoff);
  CHECK(loaded.settings_state.workflows.live.policy.regions[0].binding.geometry.session == 0);

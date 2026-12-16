@@ -140,6 +140,7 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
     mandatory+2<gpu::kDmaSlots ? gpu::kDmaSlots-1-mandatory : 2U));
  const auto capture_windows=static_cast<unsigned>(std::min<std::uint64_t>(mandatory+independent,gpu::kDmaSlots+1U));
  auto arrived = [this](capture::SourceArrival arrival) {
+  owner.analyzer_.arrived(arrival);
   performance::AnalysisMeasurement::arrived(arrival);
   owner.performance_.available(arrival);
   owner.publish_revision(false);
@@ -254,7 +255,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(
    current->ingress.complete_camera(true);
    if (auto newest = current->ingress.take_latest()) current->offer(std::move(newest));
    std::lock_guard lock(current->signal->mutex);
-   if (current->latest && current->latest->capture.identity == output.capture.identity) retained = crop_device_frame(current->latest, output.capture.sampled);
+   if (current->latest && current->latest->capture.identity == output.capture.identity) retained = crop_device_frame(current->latest, output.capture);
   } catch (const std::bad_alloc&) {
    if (!permit_capacity_refusal) throw;
    return {capture::StatusCode::kCapacityRefused, "Insufficient memory for the requested Live crop view"};
@@ -271,7 +272,7 @@ capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(
  }
  if (withdrawn.stop_requested()) return {capture::StatusCode::kNotReady, "Live crop change was superseded"};
  deactivate();
- owner.analyzer_.configure_regions(regions, output.capture.preview ? live_crop_bounds(regions) : output.capture.sampled);
+ owner.analyzer_.configure_regions(regions, output.capture.preview && !regions.empty() ? live_crop_bounds(regions) : output.capture.sampled);
  if (candidate) {
   collect_retired();
   {
@@ -383,7 +384,13 @@ void LiveMediaDataPlane::Impl::Processing::offer(DeviceFrameLease frame) {
    return;
   }
  }
- if (!preview) owner.analyzer_.offer(frame);
+ if (!preview) {
+  // An idle analyzer may already have a producer graph armed. Submit from
+  // this owner on its device even when the worker's prior device differs.
+  auto scope=cuda.scope();
+  if (!scope) return;
+  ingress.publish_analysis(frame,owner.analyzer_);
+ }
  {
   std::lock_guard lock(signal->mutex);
   latest = std::move(frame);

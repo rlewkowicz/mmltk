@@ -642,7 +642,9 @@ public:
   if (!state_.running || state_.cancellation_requested) throw contracts::UnavailableError("Live capture is unavailable");
   const bool cancel = std::holds_alternative<backend::media::live::CancelLiveCrop>(command);
   if (!cancel && state_.crop_pending) throw contracts::BusyError("Live crop change is pending");
-  if (auto status = state_.capture.check(command); !status.ok()) {
+  // A cancellation can still withdraw a pending correction. The immutable
+  // rejected layout remains in the editor if that correction never commits.
+  if (auto status = state_.capture.check(command); !status.ok() && !(cancel && state_.crop_pending)) {
    if (status.code == backend::media::capture::StatusCode::kInvalidArgument) throw contracts::InvalidIntentError(status.message);
    throw contracts::UnavailableError(status.message);
   }
@@ -1009,7 +1011,7 @@ private:
   const bool ready = model.phase == LiveModelPhase::Ready && installed_ && prepared_task_;
   const auto& admitted = state_.admitted_model;
   const bool admission_changed =
-   ready ? !admitted || admitted->generation != model.generation || admitted->task != *prepared_task_ || admitted->has_masks != model.has_masks || admitted->has_keypoints != model.has_keypoints
+   ready ? !admitted || admitted->generation != model.generation || admitted->task != *prepared_task_ || admitted->has_masks != model.has_masks || admitted->has_keypoints != model.has_keypoints || admitted->dispatch != model.dispatch
          : admitted.has_value();
   if (!admission_changed && (!ready || catalog_ == model.catalog) && state_.model_phase == model.phase && model_error_ == model.error &&
       (model.phase != LiveModelPhase::Preparing || state_.model_progress == preparation_progress_))
@@ -1017,7 +1019,7 @@ private:
   auto observed = state_;
   if (ready) {
    if (!admitted || admitted->generation != model.generation || catalog_ != model.catalog) observed.catalog = CatalogFact(model.catalog, catalog_revision);
-   observed.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints, prepared_precision_};
+   observed.admitted_model = LiveReadyModel{installed_->model, *prepared_task_, model.generation, model.has_masks, model.has_keypoints, prepared_precision_, model.dispatch};
   } else {
    observed.admitted_model.reset();
    observed.catalog = {};
@@ -1030,10 +1032,12 @@ private:
   const auto& completion = sample.analysis->completion();
   if (!completion || !sample.analysis->analyzed() || !completion->initial() || !completion->refusal().empty() || !sample.model || sample.model->generation != completion->generation()) return nullptr;
   const auto id = completion->capture_frame();
-  if (!id.valid() || id.session != facts.identity.session || completion->frame() != sample.analysis->frame()) return nullptr;
+  if (!id.valid() || id.session != facts.identity.session || !completion->frame().valid() || completion->frame() != sample.analysis->frame()) return nullptr;
   LiveFrameGeometry admitted{facts.source, facts.identity, facts.source_extent, facts.committed, false};
   admitted.crop_regions.assign_range(facts.regions);
-  if (facts.mode != LiveCaptureMode::Processing || completion->capture() != admitted || sample.metadata.capture != admitted) return nullptr;
+  if (facts.mode != LiveCaptureMode::Processing || !facts.committed.fits_within(facts.source_extent) ||
+      sample.metadata.frame.extent != VisualExtent{facts.committed.width, facts.committed.height} || completion->capture() != admitted || sample.metadata.capture != admitted)
+   return nullptr;
   return completion.get();
  }
  bool GenerationChanged(const LiveSnapshot& next) const noexcept {
@@ -1111,7 +1115,8 @@ private:
   backend::media::capture::Status status;
   if (command) {
    std::stop_callback stop_edit(run_stop, [&editing] { static_cast<void>(editing.request_stop()); });
-   status = algorithm->Edit(*command, editing.get_token());
+   const auto prior=std::holds_alternative<backend::media::live::CancelLiveCrop>(*command) ? algorithm->CaptureFacts() : std::nullopt;
+   if (!prior || prior->crop_refusal.empty()) status = algorithm->Edit(*command, editing.get_token());
   }
   const auto capture = algorithm->CaptureFacts();
   if (!capture) return FinishCapture(runtime, *algorithm, FinishReason::SourceEnded);
@@ -1120,15 +1125,14 @@ private:
   {
    std::scoped_lock lock(mutex_);
    changed_mapping =
-    state_.capture.identity != facts.identity || state_.capture.committed != facts.committed || state_.capture.source_extent != facts.source_extent || state_.capture.mode != facts.mode;
+    state_.capture.identity != facts.identity || state_.capture.committed != facts.committed || state_.capture.regions != facts.regions || state_.capture.source_extent != facts.source_extent || state_.capture.mode != facts.mode;
   }
   if (application_settings_ && changed_mapping && facts.mode == LiveCaptureMode::Processing)
    application_settings_->BindLiveProfile({facts.source, facts.identity, facts.source_extent, facts.committed});
   if (application_settings_ && command && status.ok() && !editing.stop_requested() &&
       (std::holds_alternative<LiveCrop>(*command) || std::holds_alternative<backend::media::live::UndoLiveCrop>(*command))) {
    try {
-    const auto regions = facts.regions.empty() ? std::span{&facts.committed, 1} : std::span{facts.regions};
-    application_settings_->SaveLiveCrops(backend::media::live::live_crop_placements(regions, facts.source_extent));
+    application_settings_->SaveLiveCrops(facts.full_source ? std::vector<live::LiveCropPlacement>{} : live::live_crop_placements(facts.regions, facts.source_extent));
    } catch (const std::exception& error) { status = {backend::media::capture::StatusCode::kInternalError, error.what()}; }
   }
   if (run_stop.stop_requested()) {
@@ -1146,7 +1150,7 @@ private:
     return {};
    }
    const bool capture_changed = state_.capture != facts || command;
-   if (state_.capture.identity != facts.identity || state_.capture.committed != facts.committed || state_.capture.source_extent != facts.source_extent) {
+   if (state_.capture.identity != facts.identity || state_.capture.committed != facts.committed || state_.capture.regions != facts.regions || state_.capture.source_extent != facts.source_extent) {
     producer_ = {};
     if (state_.capture.identity.session != facts.identity.session) {
      producer_watermark_ = {};
@@ -1402,7 +1406,8 @@ private:
    }
    const auto& facts=*current;
    auto publication = output->capture.preview ? nullptr : std::make_shared<LivePublishedSample>();
-   auto latest_model = !selected && output->model_generation ? algorithm->ModelState() : LiveModelState{};
+   const bool following_analysis = !selected && !output->capture.preview && (output->model_generation || analysis->analyzed());
+   auto latest_model = following_analysis ? algorithm->ModelState() : LiveModelState{};
    detail::VisualRuntimeOwner::Notification publish_frame;
    const live::LivePerformance* committed_performance = nullptr;
    {
@@ -1424,13 +1429,16 @@ private:
                      analysis->decisions()->request != rendered_policy))
      return {};
     if (held && !output->capture.preview && !selected) return {};
-    if (!selected && output->model_generation && (latest_model.phase != LiveModelPhase::Ready || latest_model.generation != output->model_generation)) return {};
+    if (following_analysis && (!output->model_generation || latest_model.phase != LiveModelPhase::Ready || latest_model.generation != output->model_generation)) {
+     static_cast<void>(worker_.NotifyContinuation());
+     return {};
+    }
     const auto commit = [&] {
      if (state_.completed_frames == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Live completed-frame counter exhausted");
      auto catalog_revision = catalog_revision_;
      auto view_sequence = view_sequence_;
      // The model can become Ready between the first observation and this completed frame.
-     auto next = !selected && output->model_generation ? ObserveModel(latest_model, catalog_revision) : std::nullopt;
+     auto next = following_analysis ? ObserveModel(latest_model, catalog_revision) : std::nullopt;
      const bool model_changed = next.has_value();
      const bool reset_producer = next && GenerationChanged(*next);
      if (model_changed) {
@@ -1472,15 +1480,14 @@ private:
       publication->document = std::move(document);
       publication->metadata = std::move(*metadata);
      }
+     std::optional<LiveChanged> change;
      if (lifecycle_changed) {
       if (pin) SetHeldFacts(*next, *publication, !held, model_changed ? latest_model.catalog : catalog_, catalog_revision, view_sequence);
       AdvanceRevision(*next, true);
-      frame_change_ = LiveChanged{*next};
-     } else
-      frame_change_.reset();
-     frame_output_ = next ? next->output() : observed;
-     auto& event_performance = frame_output_.performance;
-     publish_frame = [this, ready = std::move(ready)]() mutable {
+      change.emplace(LiveChanged{*next});
+     }
+     auto delivered=next ? next->output() : observed;
+     detail::VisualRuntimeOwner::Notification notification = [this, ready = std::move(ready)]() mutable {
       // The exact product is already installed. Wake the native reader before
       // forwarding any model transition or scalar control observation.
       Publish(frame_output_);
@@ -1494,8 +1501,26 @@ private:
      };
      // Publication is now fully prepared. Move its pixels, logical state and selection together.
      static_assert(std::is_nothrow_move_assignable_v<LiveSnapshot> && std::is_nothrow_move_constructible_v<CropPreview>);
+     // This is the last admission point after controller/settings waits
+     // and metadata allocation. An analyzed following product has one
+     // validated source, generation and exact paired semantic checkout.
+     // The reader is atomic. No controller lock re-enters the analyzer.
+     const auto* completion = following_analysis && publication ? ProducerCompletion(*publication, facts) : nullptr;
+     if (following_analysis) {
+      if (!latest_model.progress || !output->arrival.session || !output->arrival.ordinal) return;
+      if (!completion || publication->metadata.frame != frame || publication->metadata.capture_frame != completion->frame() ||
+          completion->generation() != output->model_generation || !publication->selection || publication->selection->frame != completion->frame() ||
+          publication->selection->model != completion->generation() || publication->selection->source.lock() != completion->candidates()) return;
+      const auto source = completion->arrival();
+      if (source.session != output->arrival.session || source.ordinal != output->arrival.ordinal || source.session != completion->capture_frame().session ||
+          !latest_model.progress->admits(output->arrival, output->model_generation)) return;
+     }
      auto pixels = runtime.CommitFinalizedOutput(std::move(candidate));
      const auto product_ns = common::system::steady_clock_now_ns();
+     frame_change_=std::move(change);
+     frame_output_=std::move(delivered);
+     publish_frame=std::move(notification);
+     auto& event_performance=frame_output_.performance;
      if (reset_producer) {
       producer_ = {};
       receiver_timing_.reset_processing();
@@ -1507,13 +1532,13 @@ private:
      catalog_revision_ = catalog_revision;
      view_sequence_ = view_sequence;
      if (model_changed) InstallModelMeaning(latest_model, std::move(latest_model.error));
-     std::uint64_t detector_end{};
+     live::performance::DisplayTiming::DetectorEnd detector{};
      if (publication) {
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
       const bool observe_held = selected && live::performance::AnalysisMeasurement::configured() && state_.admitted_model && state_.admitted_model->generation == output->model_generation;
-      const auto* completion = !selected || observe_held ? ProducerCompletion(*committed_, facts) : nullptr;
+      if (observe_held) completion = ProducerCompletion(*committed_, facts);
       if (completion) {
        const auto source_sequence = completion->capture_frame().sequence;
        if (!selected && source_sequence > producer_watermark_) {
@@ -1522,13 +1547,14 @@ private:
         producer_.merge_producer(state_.performance);
         committed_performance = &event_performance;
        }
-       if (completion->detector().valid() && (!selected || completion->arrival() == output->arrival)) detector_end = completion->detector().end_ns;
+       if (completion->detector().valid() && completion->arrival() == output->arrival)
+        detector = {completion->detector().end_ns, completion->detector().end_estimated()};
       }
       if (pin) InstallHeld(!held);
      } else {
       preview_.emplace(std::move(pixels), std::move(*metadata));
      }
-     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns,peer_}, detector_end, !selected);
+     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns, peer_}, detector, !selected);
      receiver_timing_.merge(state_.performance);
      event_performance = state_.performance;
     };
@@ -1547,6 +1573,10 @@ private:
      }
     } else
      commit();
+   }
+   if (!publish_frame) {
+    static_cast<void>(worker_.NotifyContinuation());
+    return {};
    }
    if (committed_performance) trace_live_performance(facts, *committed_performance);
    if (observed_screen_frame.session)
@@ -1600,7 +1630,7 @@ private:
   state.hold = LiveHoldPhase::Held;
   state.held_frame = sample.metadata.frame;
   if (!initial) return;
-  state.held_selection = hold_sequence_ = common::types::advance_monotonic_identity(hold_sequence_);
+  state.held_selection = common::types::advance_monotonic_identity(hold_sequence_);
   if (sample.selection) {
    const auto& catalog = sample.selection->policy->catalog;
    state.held_catalog = state.catalog.revision && active_catalog == catalog ? state.catalog : CatalogFact(catalog, catalog_revision);
@@ -1615,6 +1645,7 @@ private:
   held_ = committed_;
   held_attempt_ = held_->metadata.view.revision;
   if (initial) {
+   hold_sequence_ = state_.held_selection;
    if (!application_settings_) desired_display_ = held_->display;
    static_cast<void>(worker_.NotifyContinuation());
   }
@@ -2233,7 +2264,8 @@ void LiveSystem::SetInputPeer(std::uint64_t epoch) {
    impl_->InstallPolicyReceipt(std::nullopt);
   } else if (invalidated)
    impl_->AdvanceRevision();
-  if (previous && impl_->state_.running && !impl_->state_.cancellation_requested) impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
+  if (previous && impl_->state_.running && !impl_->state_.cancellation_requested &&
+      (impl_->state_.crop_pending || impl_->state_.capture.crop_refusal.empty())) impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
   if (invalidated) update = impl_->state_;
  }
  if (update) impl_->Publish(LiveChanged{std::move(*update)});

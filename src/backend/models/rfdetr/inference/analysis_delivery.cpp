@@ -102,12 +102,12 @@ void prepare_analysis_output(Storage& output, const ResolvedClassLayout& layout,
  validate_analysis_output(output, candidates);
 }
 void deliver_analysis_output(const PostprocessedSelection& selected, const ResolvedClassLayout& layout, Storage& output, runtime::BorrowedCommandStream stream, PredictionCountStorage& counts,
- std::size_t image, bool defer_masks, float confidence_threshold) {
+ std::size_t image, bool defer_masks, float confidence_threshold, std::int64_t** deferred) {
  const auto count = mmltk::common::math::checked_cast<std::uint32_t>(selected.scores.size(1), "invalid RF-DETR selection count");
  if (!count) return;
  auto survivors = selected.counts;
  if (confidence_threshold > 0.0F) survivors = torch::minimum(survivors, (selected.scores >= confidence_threshold).sum(1).to(survivors.options()));
- counts.Publish(image, survivors, output);
+ counts.Publish(image, survivors, output, deferred);
  const auto write = [&]<std::meta::info Member>(const torch::Tensor& values) {
   constexpr auto scalar = runtime::analysis_plane_rule<Member>.scalar;
   static_assert(scalar == runtime::AnalysisElementType::Int32 || scalar == runtime::AnalysisElementType::Float32);

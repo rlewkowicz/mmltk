@@ -7,6 +7,7 @@
 #include <memory>
 #include <meta>
 #include <type_traits>
+#include <tuple>
 #include <string>
 #include "src/common/system/time_utils.h"
 #include <cstdlib>
@@ -45,7 +46,18 @@ M* extension_mapping(const char* suffix) noexcept {
  }();
  return instance;
 }
+// These views are indexed only by windows returned by the primary mapping.
+template<class M>
+typename M::Window* extension_window(const LiveMeasurement::Window* window) noexcept {
+ static_assert(std::tuple_size_v<decltype(M::windows)> == std::tuple_size_v<decltype(LiveMeasurement::windows)>);
+ auto* mapping=window ? M::configured() : nullptr;
+ return mapping ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
+}
 }  // namespace
+GpuMeasurement* GpuMeasurement::configured() noexcept { return extension_mapping<GpuMeasurement>(".gpu"); }
+GpuMeasurement::Window* GpuMeasurement::at(const LiveMeasurement::Window* window) noexcept {
+ return extension_window<GpuMeasurement>(window);
+}
 AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
  static auto* const mapping = [] {
   auto* analysis = extension_mapping<AnalysisMeasurement>(".analysis");
@@ -58,8 +70,7 @@ AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
  return mapping;
 }
 AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Window* window) noexcept {
- auto* mapping = window ? configured() : nullptr;
- return mapping ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
+ return extension_window<AnalysisMeasurement>(window);
 }
 void AnalysisMeasurement::arrived(capture::SourceArrival arrival) noexcept {
  auto* probe=LiveMeasurement::configured();

@@ -28,6 +28,7 @@ struct CaptureNotificationMeasurement;
 }
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
+class LiveAnalyzerWorker;
 class LiveVideoIngress final {
  struct DeviceSlot;
 
@@ -80,6 +81,7 @@ public:
  void settle_camera_hosts() noexcept;
  void complete_camera(bool finish_outputs = false);
  [[nodiscard]] DeviceFrameLease take_latest();
+ void publish_analysis(const DeviceFrameLease&,LiveAnalyzerWorker&);
  void set_ready_listener(std::function<void()> listener);
  void set_failure_listener(FailureListener listener);
  [[nodiscard]] bool running() const noexcept;
@@ -90,6 +92,7 @@ private:
   DeviceFrameView view;
   gpu::DmaImageRead source;
   std::shared_ptr<const void> allocation;
+  std::shared_ptr<LiveRetainedCudaStorage> publication;
  };
  struct DeviceSlot final {
   std::shared_ptr<PublishedFrame> published;
@@ -102,6 +105,9 @@ private:
   cudaStream_t stream = nullptr;
   cudaEvent_t ready = nullptr;
   DeviceFrameMetadata metadata{};
+  gpu::DeviceFrameGeneration* generation{};
+  gpu::DeviceFrameAdmission* admission{};
+  [[nodiscard]] cudaError_t record_ready() noexcept;
   std::shared_ptr<LiveStateSignal> completed;
   std::stop_token screen_epoch,screen_stop,screen_route;
   std::optional<gpu::CaptureDmaProof> screen_proof;

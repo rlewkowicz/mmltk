@@ -57,9 +57,9 @@ public:
    if (auto* window = probe_->at(span.end_ns)) window->durations[performance::DurationMetric::physical_detector_span].add(span.end_ns - span.begin_ns);
   }
   const auto available = common::system::steady_clock_now_ns();
-  before_.observe(arrival.monotonic_ns, span.begin_ns, available);
-  detector_.observe(span.begin_ns, span.end_ns, available);
-  source_to_detector_.observe(arrival.monotonic_ns, span.end_ns, available);
+  before_.observe(arrival.monotonic_ns, span.begin_ns, available, span.begin_estimated());
+  detector_.observe(span.begin_ns, span.end_ns, available, span.duration_estimated());
+  source_to_detector_.observe(arrival.monotonic_ns, span.end_ns, available, span.end_estimated());
  }
  void captured(std::uint64_t produced, std::uint64_t received, std::uint64_t ready) {
   std::lock_guard lock(mutex_);

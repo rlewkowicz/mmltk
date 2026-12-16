@@ -161,6 +161,29 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
   SECTION("dma-buf 60000/1001") {desktop({60000,1001});}
   SECTION("dma-buf 120/1") {desktop({120,1});}
   SECTION("dma-buf 240/1") {desktop({240,1});}
+  SECTION("1080p120 Seg Nano matched dispatch") {
+   using Entry=backend::media::live::LiveDispatchComparison;
+   const auto resolution=GENERATE(312U,384U);
+   CAPTURE(resolution);
+   testsupport::ScopedEnvironmentVariable no_camera("MMLTK_LIVE_CAMERA_PATH"),no_usb("MMLTK_CAPTURE_TRANSPORT"),no_comparison("MMLTK_COMPARE_USB");
+   nlohmann::json engine,host;
+   for (auto count : {1U,3U}) for (auto entry : {Entry::Host,Entry::Device}) {
+    CAPTURE(count,entry);
+    testsupport::ScopedEnvironmentVariable treatment("MMLTK_LIVE_DISPATCH_COMPARISON",frameworks::reflection::enum_name(entry));
+    WaylandSession session{wayland_inputs(false),TerminationMode::SignalInterrupt,"performance",false,false,true,{},false,nullptr,{120,1},false,{resolution,count,entry}};
+    nlohmann::json retained;
+    session.RunPerformance(retained,host);
+    if (entry==Entry::Host) host=session.dispatch_receipt();
+    else {
+     const auto& result=session.dispatch_receipt();
+     REQUIRE(result.at("failed_parity")==false);
+     if (result.at("comparison_qualified")!=true)
+      WARN("Device comparison unqualified. "<<result.at("result")<<". Retained the separate host and device populations.");
+    }
+    if (engine.is_null()) engine=session.engine_receipt();
+    REQUIRE(engine==session.engine_receipt());
+   }
+  }
   SECTION("dma-buf 240/1 matched crops") {
    const auto* crops=GENERATE("1","3");
    const bool strict=GENERATE(false,true);

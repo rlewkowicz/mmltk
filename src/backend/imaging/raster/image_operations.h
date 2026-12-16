@@ -34,6 +34,25 @@ struct TextureSampling {
  const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, float* dst, std::uint32_t dst_width, std::uint32_t dst_height, std::uintptr_t stream);
 // Normalize unit RGB before the final typed planar store. Channel parameters are consumed by the launch.
 enum class PlanarRgbType : std::uint8_t { Float32, Float16 };
+enum class PlanarSampling : std::uint8_t { Bilinear, Nearest };
+struct PlanarCrop final {
+ std::uint32_t x{}, y{}, width{}, height{};
+ void* output{};
+ std::size_t bytes{};
+ bool operator==(const PlanarCrop&) const = default;
+};
+// Retained on the device. Only the source address changes at publication.
+struct PlanarTransform final {
+ std::size_t pitch{};
+ std::uint32_t width{}, height{}, target{}, count{};
+ PlanarRgbType type{};
+ frameworks::gpu::SourceChannels order{};
+ float mean[3]{}, stddev[3]{};
+ bool operator==(const PlanarTransform&) const = default;
+};
+[[nodiscard]] bool valid_planar_crops(const PlanarTransform&, std::span<const PlanarCrop>) noexcept;
+[[nodiscard]] std::int32_t launch_planar_crops(const std::uint8_t* const* source, const PlanarTransform&,
+ const PlanarCrop* device_crops, std::uintptr_t stream, PlanarSampling);
 struct PlanarRgbNormalization {
  std::span<const float, 3> mean;
  std::span<const float, 3> stddev;

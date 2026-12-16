@@ -4,17 +4,21 @@
 #include "../live_decision.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
+#include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <stop_token>
 #include <memory>
 #include <string>
 #include <span>
+#include <inplace_vector>
 #include <vector>
 namespace mmltk::backend::media::live {
 class LivePerformanceTracker;
+class LiveGpuPipeline;
 class LiveAnalyzerWorker final {
 public:
  LiveAnalyzerWorker(const LiveDataPlaneConfig&, std::function<void()> changed, gpu::CudaDeviceOwner, LivePerformanceTracker* performance = nullptr);
@@ -26,7 +30,14 @@ public:
  void configure(bool enabled, LiveDisplaySettings);
  void reset_input();
  void configure_regions(std::span<const VisualRegion>, VisualRegion bounds);
+ // A validated source arrival advances freshness even if a later rate cap or
+ // occupied destination prevents publication of that particular frame.
+ void arrived(capture::SourceArrival);
  void offer(DeviceFrameLease);
+ // The producer can check out only the single pre-admitted destination.
+ // Publish and return the destination before the next source handoff.
+ [[nodiscard]] LiveGpuPipeline* checkout(const DeviceFrameLease&);
+ void returned(std::exception_ptr);
  void cancel();
  void stop();
  [[nodiscard]] LiveModelState state() const;
@@ -36,6 +47,13 @@ public:
 private:
  struct ResultStorage;
  struct DecisionQueue;
+ struct Publication {
+  LiveGpuPipeline* subscriber{};
+  DeviceFrameLease input;
+  std::exception_ptr error;
+  std::uint64_t start{};
+  bool delivered{};
+ } publication_;
  void evaluate_decisions(DecisionQueue&, std::stop_token, std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
  void run(std::stop_token, const std::shared_ptr<LiveCudaReleaseStatus>&);
  const LiveDataPlaneConfig& config_;
@@ -58,7 +76,8 @@ private:
  std::unique_ptr<ResultStorage> results_;
  LiveAnalysisProviderFactory factory_;
  DeviceFrameLease latest_, pending_;
- std::vector<ml::runtime::AnalysisRegion> regions_;
+ std::shared_ptr<LiveSourceProgress> progress_=std::make_shared<LiveSourceProgress>();
+ std::inplace_vector<ml::runtime::AnalysisRegion, ml::runtime::kMaximumAnalysisRegions> regions_;
  LiveAnalyzedInput completed_;
  LiveModelState state_;
  std::jthread worker_;

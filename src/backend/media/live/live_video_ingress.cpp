@@ -1,4 +1,7 @@
 #include "detail/live_video_ingress.h"
+#include "detail/live_gpu_pipeline.h"
+#include "detail/live_analyzer_worker.h"
+#include <exception>
 #include "live_measurement.h"
 #include "live_analysis_measurement.h"
 #include "src/backend/media/capture/capture_types.h"
@@ -123,6 +126,19 @@ LiveVideoIngress::LiveVideoIngress(
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live ingress CUDA scope");
   const auto allocating = !camera && common::logging::enabled(spdlog::level::trace) ? system::steady_clock_now_ns() : 0;
+  // Separate control allocation. Failure to reserve it leaves ordinary
+  // source events and the host path available.
+  auto publication=std::make_shared<LiveRetainedCudaStorage>(cuda_.device(),cuda_.release_status());
+  auto& allocation=publication->handles().allocation;
+  auto prepared=allocation.AllocateCandidate([count](void*& address){
+   return cudaMalloc(&address,sizeof(gpu::DeviceFrameAdmission)+sizeof(gpu::DeviceFrameGeneration)*count);
+  });
+  if (prepared.failure==cudaErrorMemoryAllocation) {
+   const auto pending=cudaGetLastError();
+   if (pending!=prepared.failure && scope.Record(pending)!=cudaSuccess) throw std::runtime_error("prepare Live publication");
+  } else if (scope.Allocation(prepared.failure)!=cudaSuccess || scope.Record(allocation.PromoteCandidate(cudaFree).failure)!=cudaSuccess )
+   throw std::runtime_error("initialize Live producer admission");
+  auto* admission=static_cast<gpu::DeviceFrameAdmission*>(allocation.active());
   for (std::uint32_t index = 0; index < count; ++index) {
    DeviceSlot& slot = slots_[index];
    slot.completed = ready_signal_;
@@ -150,6 +166,13 @@ LiveVideoIngress::LiveVideoIngress(
     slot.ready = slot.target->ready;
     slot.published->allocation = slot.target;
    }
+   if (admission) {
+    if (!index && (scope.Record(cudaMemsetAsync(admission,0,sizeof(*admission),slot.stream))!=cudaSuccess ||
+                   scope.Record(cudaStreamSynchronize(slot.stream))!=cudaSuccess)) throw std::runtime_error("initialize Live producer words");
+    slot.admission=admission;
+    slot.generation=reinterpret_cast<gpu::DeviceFrameGeneration*>(admission+1)+index;
+    slot.published->publication=publication;
+   }
    if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_slot_allocations];
   }
   if (camera)
@@ -169,6 +192,15 @@ LiveVideoIngress::LiveVideoIngress(
  }
 }
 LiveVideoIngress::~LiveVideoIngress() { release_resources(); }
+cudaError_t LiveVideoIngress::DeviceSlot::record_ready() noexcept {
+ if (generation) {
+  const bool observe=performance::GpuMeasurement::configured() && performance::LiveMeasurement::configured()->selected_window();
+  const auto status=detail::produce_frame(generation,{admission,reinterpret_cast<const std::uint8_t*>(pixels),metadata.arrival.session,
+   metadata.short_frame ? 0U : metadata.arrival.ordinal},observe,stream);
+  if (status!=cudaSuccess) return status;
+ }
+ return cudaEventRecord(ready,stream);
+}
 void LiveVideoIngress::ScrubProduct(DeviceSlot& slot) noexcept {
  slot.metadata = {};
  if (slot.published.use_count()==1) slot.published->source={};
@@ -434,7 +466,7 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
   if (failure==cudaSuccess && vram)
    if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::camera_conversion].add(output.extent.width*3UL,output.extent.height);
  }
- if (failure == cudaSuccess) failure = scope.Record(cudaEventRecord(slot->ready, slot->stream));
+ if (failure == cudaSuccess) failure = scope.Record(slot->record_ready());
  if (failure == cudaSuccess) {
   auto pending = camera.mark_h2d_completion_pending(credit.host);
   if (!pending.ok()) {
@@ -510,7 +542,7 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   if (status.code != capture::StatusCode::kUnsupported && !(status.code == capture::StatusCode::kPermissionCancelled && stop.stop_requested())) publish_failure(std::move(status));
   return true;
  }
- if (scope.Record(cudaEventRecord(slot->ready, slot->stream)) != cudaSuccess || scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot)) != cudaSuccess) {
+ if (scope.Record(slot->record_ready()) != cudaSuccess || scope.Record(cudaLaunchHostFunc(slot->stream, CompleteSlot, slot)) != cudaSuccess) {
   publish_slot(*slot, SlotState::Terminal);
  } else {
   screen_slot_ = slot;
@@ -713,6 +745,10 @@ DeviceFrameLease LiveVideoIngress::take_latest() {
  if (screen_slot_ == &slot) screen_slot_ = nullptr;
  slot.published->view = slot.metadata.View(slot.index, slot.pixels, slot.pitch_bytes, capacity_, slot.pitch_bytes * capacity_.height, slot.ready, slot.stream);
  auto& view=slot.published->view;
+ view.publication=slot.generation;
+ view.admission=slot.admission;
+ view.admission_owner=slot.published->publication;
+ view.visibility_stamp=slot.generation ? &slot.generation->visible : nullptr;
  auto& source=slot.published->source;
  if (source.lease) {
   view.source=&source;
@@ -738,6 +774,16 @@ DeviceFrameLease LiveVideoIngress::take_latest() {
   return {std::move(reader),&view};
  }
  return {slot.published, &slot.published->view};
+}
+void LiveVideoIngress::publish_analysis(const DeviceFrameLease& input,LiveAnalyzerWorker& analyzer) {
+ // The checkout is an independent physical read of an already validated
+ // publication. Forward it to the reserved receiver, including generations
+ // that predate its arm. Only the producer GPU marker grants a start.
+ if (auto* destination=analyzer.checkout(input)) {
+  std::exception_ptr failure;
+  try { destination->SourceReady(input); } catch (...) {failure=std::current_exception();}
+  analyzer.returned(std::move(failure));
+ } else analyzer.offer(input);
 }
 void LiveVideoIngress::set_ready_listener(std::function<void()> listener) { ready_signal_->set_listener(std::move(listener)); }
 void LiveVideoIngress::set_failure_listener(FailureListener listener) {

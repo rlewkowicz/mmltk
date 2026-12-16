@@ -5,9 +5,12 @@ module;
 #include "prediction_capacity.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "analysis_delivery.h"
+#include "src/frameworks/gpu/image/image_failure.h"
 #include "prediction_count.h"
 #include <c10/util/Exception.h>
 #include <cuda_runtime.h>
+#include <ATen/cuda/CUDAGraph.h>
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include <exception>
 #include <algorithm>
 #include <array>
@@ -197,6 +200,9 @@ struct RfdetrRuntimeBackend::State final {
  RfdetrOutputContract output_contract;
  std::vector<RfdetrNamedOutputRole> output_roles;
  std::unique_ptr<PostprocessLane> postprocess;
+ // On uncertain capture settlement the provider stays in terminal custody
+ // with its allocator pool, the engine bindings and the actual result slot.
+ std::shared_ptr<void> capturing;
  RfdetrOutputRoles resolved_roles;
  // Sized once. A prospective Run can form this span while another call closes the lane.
  std::vector<runtime::RuntimeTensorBuffer> buffers;
@@ -296,7 +302,7 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(const runtime::RuntimeTenso
  return Submit(input, annotations, selections, include_masks, confidence_threshold, runtime::RuntimeExecutionPurpose::Inference, timing);
 }
 runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTensorBuffer& input, std::span<runtime::AnalysisAnnotationStorage> annotations,
- std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold, runtime::RuntimeExecutionPurpose purpose, runtime::DetectorExecution* timing) {
+ std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold, runtime::RuntimeExecutionPurpose purpose, runtime::DetectorExecution* timing, runtime::CapturedAnalysis* capture) {
  const std::int64_t batch = input.shape.extents[0];
  if (state_->cleanup.load() != State::Cleanup::Pending || !state_->retirement->admission_open()) throw std::runtime_error("RF-DETR runtime storage is retired");
  const auto& logits = model_info().outputs[*state_->resolved_roles.index<RfdetrOutputRole::Logits>()];
@@ -314,12 +320,13 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
   std::span<RfdetrOutputSelection> selections;
   bool include_masks;
   float confidence_threshold;
+  std::int64_t** deferred{};
   bool prepared = false;
   void ResetProducts() const noexcept {
    for (auto& annotation : annotations) reset_analysis_output(annotation, *owner->state_->layout);
    std::ranges::fill(selections, RfdetrOutputSelection{});
   }
- } context{this, batch, annotations, selections, include_masks, confidence_threshold};
+ } context{this, batch, annotations, selections, include_masks, confidence_threshold, capture ? &capture->count_readback : nullptr};
  const runtime::RuntimeOutputBinding binding{
   .context = &context,
   .bind =
@@ -351,7 +358,10 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
    const bool retained_mask = state.resolved_roles.index<RfdetrOutputRole::Masks>() == index && tensor.defined() && tensor.storage().use_count() > 1;
    if (!tensor.defined() || retained_mask) {
     tensor = torch::empty(extents, options.dtype(torch_type(type)));
+    if (auto* activity=runtime::AnalysisActivity::current) ++activity->output_allocations;
    } else {
+    if (auto* activity=runtime::AnalysisActivity::current; activity && count*element_bytes(type)>tensor.storage().nbytes())
+     ++activity->output_allocations;
     tensor.resize_(extents);
    }
    buffers[index] = {
@@ -406,7 +416,7 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
      annotation.ranking->input_scalar = c10::toString(torch_type(bound_owner.input_element_type()));
      annotation.ranking->input_resolution = bound_owner.static_resolution();
     }
-    deliver_analysis_output(selected, *state.layout, annotation, bound_stream, *state.outputs.counts, index, defer_masks, bound_call.confidence_threshold);
+    deliver_analysis_output(selected, *state.layout, annotation, bound_stream, *state.outputs.counts, index, defer_masks, bound_call.confidence_threshold, bound_call.deferred);
     if (defer_masks) {
      RfdetrOutputSelection destination{
       .query_indices = {
@@ -449,8 +459,79 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
  },
   .timing = timing,
  };
+ if (capture) {
+  // Warm Run has established every binding and the geometry-specific scales.
+  // Invoke the ordinary continuation synchronously. Only its recorded nodes,
+  // output metadata and allocator pool escape the submission stack.
+  const auto graph = std::make_shared<at::cuda::CUDAGraph>(true);
+  state_->capturing = capture->scratch = graph;
+  graph->capture_begin({}, cudaStreamCaptureModeThreadLocal);
+  if (auto* activity=runtime::AnalysisActivity::current) ++activity->selection_pools;
+  std::exception_ptr failed;
+  try { continuation.Invoke(device(), stream()); } catch (...) { failed = std::current_exception(); }
+  std::exception_ptr ended;
+  try { graph->capture_end(); } catch (...) { ended=std::current_exception(); }
+  runtime::finish_capture(failed,ended,rfdetr_physical_failure);
+  capture->selection = reinterpret_cast<std::uintptr_t>(graph->raw_cuda_graph());
+  if (!capture->selection) throw std::runtime_error("Live output capture returned no graph");
+  return {};
+ }
  // A receipt can outlive this wrapper. It also owns the postprocessing lane used by its continuation.
  return lane_->Run(input, state_->buffers, binding, purpose == runtime::RuntimeExecutionPurpose::Prime ? runtime::RuntimeContinuation{} : continuation, state_, rfdetr_physical_failure, purpose);
+}
+runtime::CapturedAnalysis RfdetrRuntimeBackend::Capture(const runtime::RuntimeTensorBuffer& input, runtime::AnalysisAnnotationStorage output, float threshold) {
+ if (state_->installation->kind != InferenceArtifactKind::TensorRt) return {.refusal = "Execution requires TensorRT"};
+ if (!state_->analysis_capacity.candidates) return {.refusal="The admitted catalog has no selectable outputs"};
+ if (!lane_->CapturedInference(input)) return {.refusal = "TensorRT declined capture or the engine lacks static bindings"};
+ // A warm submission uses this exact private result slot. The active caller
+ // holds it exclusively and has not yet published any frame.
+ std::span annotations{&output, 1};
+ auto warm = Run(input, annotations, {}, has_masks(), threshold);
+ ReleaseAfterCompletion(std::move(warm));
+ output.count.Reset();
+ runtime::CapturedAnalysis captured{.inference = lane_->CapturedInference(input)};
+ if (!captured.inference) return {.refusal = "TensorRT changed bindings during warmup"};
+ reset_analysis_output(output, *state_->layout);
+ try {
+  static_cast<void>(Submit(input,annotations,{},has_masks(),threshold,runtime::RuntimeExecutionPurpose::Inference,nullptr,&captured));
+ } catch (...) {
+  const auto error = std::current_exception();
+  const auto status = rfdetr_physical_failure(error);
+  const bool unsupported=status==cudaErrorStreamCaptureUnsupported && !frameworks::gpu::is_image_execution_failure(error);
+  try {
+   const auto pending=cudaGetLastError();
+   if (pending!=status && !(unsupported && pending==cudaErrorStreamCaptureInvalidated) &&
+       !(status==runtime::kRuntimeSuccess && pending==cudaErrorMemoryAllocation))
+    runtime::CudaOperationError::Check(pending,"read selection capture failure");
+   cudaStreamCaptureStatus phase{};
+   const auto command=reinterpret_cast<cudaStream_t>(stream());
+   runtime::CudaOperationError::Check(cudaStreamIsCapturing(command,&phase),"inspect Live selection capture");
+   if (phase!=cudaStreamCaptureStatusNone)
+    throw runtime::CudaOperationError(cudaErrorStreamCaptureInvalidated,"unfinished Live selection capture");
+   runtime::CudaOperationError::Check(cudaStreamSynchronize(command),"retire declined Live selection capture");
+  } catch (...) {
+   throw frameworks::gpu::ImageStreamExecutionFailure(error,std::current_exception());
+  }
+  if (frameworks::gpu::is_image_execution_failure(error)) std::rethrow_exception(error);
+  if (!unsupported && status!=cudaSuccess) {
+   // Preserve the originating exception, including Torch errors that the
+   // generic media layer cannot classify on its own.
+   throw frameworks::gpu::ImageStreamExecutionFailure(error,std::make_exception_ptr(runtime::CudaOperationError(status,"capture Live selection")));
+  }
+  state_->capturing.reset();
+  if (!unsupported) {
+   try { std::rethrow_exception(error); }
+   catch (const c10::AcceleratorError& failure) {
+    if (failure.get_error_code()==cudaErrorMemoryAllocation)
+     throw runtime::CudaOperationError(cudaErrorMemoryAllocation,failure.what());
+    throw;
+   }
+  }
+  return {.refusal = "GPU selection capture rejected cudaErrorStreamCaptureUnsupported"};
+ }
+ state_->capturing.reset();
+ captured.product = std::move(output);
+ return captured;
 }
 void RfdetrRuntimeBackend::ReleaseAfterCompletion(runtime::RuntimeSubmission&& submission) { lane_->ReleaseAfterCompletion(std::move(submission)); }
 runtime::RuntimeStatus RfdetrRuntimeBackend::Close() noexcept {

@@ -119,6 +119,10 @@ pub(crate) enum Stage {
     Rate(bool),
     Start,
     Initial,
+    FullApplied,
+    FullReopened,
+    SeedDraft,
+    SeedApplied,
     AwaitFixture(u32),
     FixtureReady,
     Reveal(Check),
@@ -433,6 +437,48 @@ impl State {
             }
             Stage::Initial if permission && model.live_stop_available() => {
                 next(driver, Stage::AwaitFixture(0))
+            }
+            Stage::Initial if masks && model.live_preview_matches() => {
+                let capture = &live.unwrap().capture;
+                if !capture.fullsource || !capture.defaultregions.is_empty()
+                    || !capture.rejectedplacements.is_empty()
+                    || capture.regions.as_slice() != std::slice::from_ref(&capture.committed)
+                    || region(&capture.committed) != [0, 0, 1024, 768] {
+                    driver.fail("Unset Live crops did not select the entire monitor");
+                    return Task::none();
+                }
+                control(widgets, driver, "live.crop.apply")
+            }
+            Stage::FullApplied if model.live_crop_available(LiveCaptureMode::Processing) => {
+                let capture = &live.unwrap().capture;
+                let Some((_, content)) = requested.and_then(surface::drawable_prediction) else {
+                    return Task::none();
+                };
+                let Some(image) = content.live_metadata() else { return Task::none() };
+                if image.capture.preview || !image.analyzed { return Task::none() }
+                if !capture.fullsource || image.capture.identity != capture.identity
+                    || image.capture.sampled != capture.committed
+                    || image.capture.cropregions != capture.regions
+                    || region(&image.capture.sampled) != [0, 0, 1024, 768] {
+                    driver.fail("Empty Apply did not publish full-source detections with the monitor");
+                    return Task::none();
+                }
+                control(widgets, driver, "live.crop.begin")
+            }
+            Stage::FullReopened if model.live_preview_matches() => {
+                control(widgets, driver, "live.crop.add")
+            }
+            Stage::SeedDraft if model.live_preview_matches() => {
+                control(widgets, driver, "live.crop.apply")
+            }
+            Stage::SeedApplied if model.live_crop_available(LiveCaptureMode::Processing) => {
+                let capture = &live.unwrap().capture;
+                if capture.fullsource || capture.committed != capture.defaultcrop
+                    || capture.regions.as_slice() != std::slice::from_ref(&capture.defaultcrop) {
+                    driver.fail("The centered edit seed did not replace full-source processing");
+                    return Task::none();
+                }
+                control(widgets, driver, "live.crop.begin")
             }
             Stage::Initial if !permission && model.live_preview_matches() => next(
                 driver,
@@ -803,15 +849,15 @@ impl State {
                             if full && check == Check::Initial {
                                 let regions = &state.capture.regions;
                                 if regions.len() != 3
-                                    || regions.iter().any(|r| r.width != 432 || r.height != 432)
-                                    || regions[0].x != (w - 432) / 2
-                                    || regions[0].y + 50 != (h - 432) / 2
-                                    || regions[1].x != regions[0].x.saturating_sub(400)
-                                    || regions[2].x != (regions[0].x + 400).min(w - 432)
-                                    || regions[1].y != (h - 432) / 2
-                                    || regions[2].y != (h - 432) / 2
+                                    || regions.iter().any(|r| r.width != 256 || r.height != 256)
+                                    || regions[0].x != (w - 256) / 2
+                                    || regions[0].y + 100 != (h - 256) / 2
+                                    || regions[1].x + 288 != regions[0].x
+                                    || regions[2].x != regions[0].x + 288
+                                    || regions[1].y != (h - 256) / 2 + 205
+                                    || regions[2].y != (h - 256) / 2 + 205
                                 {
-                                    driver.fail("Initial Live three-crop layout differs from its saved defaults");
+                                    driver.fail("Explicit Live regions changed during admission");
                                     return Task::none();
                                 }
                             }
@@ -1251,6 +1297,11 @@ impl State {
                 }
             }
             Stage::Start => Stage::Initial,
+            Stage::Initial => Stage::FullApplied,
+            Stage::FullApplied => Stage::FullReopened,
+            Stage::FullReopened => Stage::SeedDraft,
+            Stage::SeedDraft => Stage::SeedApplied,
+            Stage::SeedApplied => Stage::Reveal(Check::Initial),
             Stage::Reveal(check) => {
                 self.retries = self.retries.saturating_add(1);
                 if self.retries > 48 {
@@ -1593,6 +1644,7 @@ fn engine_samples_require_the_completed_image_from_the_admitted_activation() {
         let engine = check.engine().unwrap();
         draft.workflows.live.engine = engine;
         snapshot.admittedmodel = Some(LiveReadyModel {
+            dispatch: None,
             deployment: None,
             model: LiveModelSelection {
                 deployment: None,

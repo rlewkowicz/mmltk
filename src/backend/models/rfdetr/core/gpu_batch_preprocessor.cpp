@@ -1,4 +1,5 @@
 #include "gpu_batch_preprocessor.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/compiled_source_reader.h"
 #include "src/backend/data/loading/dataset_loader.h"
@@ -45,6 +46,7 @@ GpuBatchPreprocessor::GpuBatchPreprocessor(const std::int64_t batch_capacity, co
  (void)preprocess_output_type(output_type_);
  TorchCudaDeviceGuard device_guard(checked_device_index(device_id_));
  resources_->output = torch::empty({batch_capacity_, 3, height_, width_}, torch::TensorOptions().dtype(output_type_).device(mmltk::backend::ml::cuda::cuda_device(device_id_)));
+ if (auto* activity=ml::runtime::AnalysisActivity::current) ++activity->input_allocations;
  ensure_cuda_ok(cudaEventCreateWithFlags(&resources_->consumer_complete, cudaEventDisableTiming), "cudaEventCreateWithFlags for GPU preprocessing consumer");
 }
 void GpuBatchPreprocessor::Check(cudaError_t status, const char* operation) {
@@ -87,6 +89,7 @@ torch::Tensor GpuBatchPreprocessor::acquire_output(const std::int64_t output_bat
  require(output_batch_size > 0 && output_batch_size <= batch_capacity_, "GPU preprocessing batch exceeds preallocated capacity");
  if (consumer_pending_) {
   Check(cudaStreamWaitEvent(stream, resources_->consumer_complete, 0), "cudaStreamWaitEvent for GPU preprocessing buffer reuse");
+  if (auto* activity=ml::runtime::AnalysisActivity::current) ++activity->input_reuse_dependencies;
   consumer_pending_ = false;
  }
  producer_stream_ = stream;

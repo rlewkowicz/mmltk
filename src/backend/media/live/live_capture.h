@@ -11,6 +11,8 @@
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
+#include <atomic>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -59,6 +61,52 @@ struct LivePerformance final {
  LiveTiming timing{};
  bool operator==(const LivePerformance&) const = default;
 };
+enum class LiveDispatchComparison : std::uint8_t { Automatic, Host, Device };
+MMLTK_REFLECT_ENUM(LiveDispatchComparison)
+enum class LiveQualification : std::uint8_t { Unsupported, Matched, Slower, ParityFailure };
+MMLTK_REFLECT_ENUM(LiveQualification)
+struct LiveDispatch final {
+ LiveQualification qualification{};
+ bool nearest{}, combined{}, device_eligible{}, device_launched{};
+ MMLTK_MAX_NAME_BYTES std::string reason{};
+ bool operator==(const LiveDispatch&) const = default;
+};
+MMLTK_REFLECT_FIELDS(LiveDispatch)
+// This progress marker is operative even when timing is disabled. A held
+// result remains available for inspection independently of new publications.
+struct LiveSourceOrder {
+ std::uint64_t session{}, ordinal{};
+ [[nodiscard]] bool admits(capture::SourceArrival input) const noexcept {
+  return !session || (session==input.session && input.ordinal && input.ordinal<=ordinal && ordinal-input.ordinal<=kMaximumLiveFrameLag);
+ }
+ bool operator==(const LiveSourceOrder&) const = default;
+};
+// One capture writer reports validated arrivals even when no image can be
+// offered. The analyzer independently withdraws the installed generation.
+// Native commit reads this retained state without taking either owner lock.
+class LiveSourceProgress final {
+ std::atomic_uint64_t session_{}, newest_{}, generation_{};
+public:
+ void arrived(capture::SourceArrival arrival) noexcept {
+  if (session_.load()!=arrival.session) {
+   newest_.store(0);
+   session_.store(arrival.session);
+  }
+  newest_.fetch_max(arrival.ordinal);
+ }
+ void install(std::uint64_t generation) noexcept { generation_.store(generation); }
+ [[nodiscard]] LiveSourceOrder latest() const noexcept {
+  const auto session=session_.load();
+  const auto ordinal=newest_.load();
+  const auto current=session_.load();
+  return {current,session==current ? ordinal : 0};
+ }
+ [[nodiscard]] bool admits(capture::SourceArrival input,std::uint64_t generation) const noexcept {
+  if (!generation || generation_.load()!=generation) return false;
+  const auto order=latest();
+  return order.session && order.admits(input) && generation_.load()==generation;
+ }
+};
 struct LiveModelState {
  LiveModelPhase phase = LiveModelPhase::Disabled;
  std::string error{};
@@ -66,12 +114,13 @@ struct LiveModelState {
  std::uint64_t generation{};
  LivePerformance performance{};
  ml::runtime::AnalysisCatalog catalog{};
+ LiveDispatch dispatch{};
+ std::shared_ptr<const LiveSourceProgress> progress{};
  bool operator==(const LiveModelState&) const = default;
 };
 enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, WaitingForSource, Failed };
 struct LiveCrop final {
  LiveGeometryIdentity identity{};
- VisualRegion region{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
 };
 struct BeginLiveCrop {};
@@ -97,6 +146,9 @@ struct LiveCaptureFacts final {
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> previous_regions {};
  std::uint32_t maximum_regions = ml::runtime::kMaximumAnalysisRegions;
+ bool full_source{}, previous_full_source{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<LiveCropPlacement> rejected_placements {};
+ MMLTK_MAX_NAME_BYTES std::string crop_refusal{};
  bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);
  [[nodiscard]] capture::Status check(const LiveCropCommand&) const;

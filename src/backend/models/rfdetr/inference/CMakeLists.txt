@@ -85,6 +85,7 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
             target_link_libraries(
         mmltk_backend_models_rfdetr_inference_tests PRIVATE
         mmltk_backend_ml_torch_test_support
+        mmltk::backend::media::live
         mmltk_backend_models_rfdetr_class_artifact_test_support
         mmltk_backend_models_rfdetr_encoder_training_test_support
         mmltk_frameworks_gpu_test_support

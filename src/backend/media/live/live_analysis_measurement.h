@@ -1,5 +1,7 @@
 #pragma once
 #include "live_measurement.h"
+#include "live_capture.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "analysis_duration.h"
 #include "live_capture_geometry.h"
@@ -191,6 +193,54 @@ struct AnalysisMeasurement {
 static_assert(sizeof(AnalysisMeasurement::Window::Provider)==56 && sizeof(AnalysisMeasurement::Window::Commit)==80);
 static_assert(sizeof(AnalysisMeasurement) == 24 + sizeof(AnalysisMeasurement::windows) && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
               offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
+// Independently versioned companion. Existing provider and presentation
+// mappings remain unchanged. Both writers use the same physical identity.
+struct GpuMeasurement {
+ static constexpr std::uint64_t signature = 0x4d4d4c544b475002ULL;
+ std::uint64_t version=signature;
+ using Provider=AnalysisMeasurement::Window::Provider;
+ struct Admission {
+  ml::runtime::AnalysisActivity activity{};
+  std::uint64_t sample_ns{},result_ns{},arm_ns{},forward_ns{};
+  bool observed{},sample_requested{};
+ };
+ struct Frame {
+  Provider provider{};
+  Admission admission{};
+  std::uint64_t queue_ns{},submit_ns{},ready_to_dispatch_ns{},elapsed_ns{},input_bytes{},output_bytes{};
+  std::uint64_t issued{},settled{},ticket{};
+  std::uint32_t crops{};
+  LiveQualification qualification{};
+  bool nearest{},combined{},installed{},captured{},eligible{},originated_at_source{};
+  std::array<std::uint64_t,ml::runtime::kMaximumAnalysisRegions> crop_ns{};
+  std::array<std::uintptr_t,ml::runtime::kMaximumAnalysisRegions> inputs{};
+ };
+ struct Device {
+  int ordinal{-1};
+  std::array<char,256> name{};
+  std::array<std::uint8_t,16> uuid{};
+ };
+ struct Layout {
+  std::uint64_t slot{},source_bytes{},offset{},span{},pitch{},grant_alignment{},alignment{},aligned_input_bytes{};
+  bool pool{},independent_read{};
+  bool operator==(const Layout&) const = default;
+ };
+ struct Decision {Provider provider{};std::uint64_t elapsed_ns{};};
+ struct Window {
+  std::array<Frame,analysis_inventory_capacity> frames{};
+  std::uint64_t count{};
+  Device device{};
+  Layout layout{};
+  std::uint64_t layout_changes{};
+  std::array<char,256> reason{};
+  AnalysisMeasurement::Window::Inventory<Decision> decisions;
+  std::array<std::uint64_t,4> resize_times{};
+  std::uint64_t control_bytes{};
+ };
+ std::array<Window,std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ static GpuMeasurement* configured() noexcept;
+ static Window* at(const LiveMeasurement::Window*) noexcept;
+};
 // The mmap owns its text and three score extents. Other ranking fields retain the exact native scalar type.
 template <std::meta::info Field>
 [[nodiscard]] consteval std::meta::info ranking_crop_member() {

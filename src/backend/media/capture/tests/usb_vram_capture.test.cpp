@@ -1,8 +1,11 @@
 #include "src/backend/media/capture/detail/usb_vram_session.h"
 #include "src/backend/media/capture/capture_session.h"
+#include <functional>
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/capture_worker_placement.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/test_support/async_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -23,6 +26,10 @@
 #include <utility>
 #include <vector>
 
+namespace mmltk::backend::media::live::test_support {
+void verify_generated_usb_overlap(capture::CaptureSession&,capture::CaptureSessionIdentity,
+ const std::function<void()>&,const std::function<std::array<std::uint64_t,3>()>&);
+}
 namespace {
 namespace camera=mmltk::backend::media::capture;
 namespace gpu=mmltk::frameworks::gpu;
@@ -165,6 +172,10 @@ TEST_CASE("USB DMA requires a verified selection and physical camera custody","[
  REQUIRE((path && *path));
  REQUIRE(mmltk::common::system::capture_partition_requested());
  camera::CaptureConfig config;
+ // Hold the original wire image across restarts alongside an installed
+ // result, an active inference source and a later witness publication.
+ config.capture_windows=gpu::kDmaSlots-1;
+ config.independent_windows=4;
  config.usb_observing=[]() noexcept {return true;};
  struct Observations {
   std::atomic_uint64_t frames{},rounds{},reaped{},uploaded{},read_back{},compacted{},invalid{};
@@ -232,9 +243,10 @@ TEST_CASE("USB DMA requires a verified selection and physical camera custody","[
   CHECK(format.width==config.width);
   CHECK(format.height==config.height);
   CHECK(format.cadence.negotiated.numerator!=0);
+  const auto receive=[&]{REQUIRE(ready.try_acquire_for(std::chrono::seconds(5)));};
   std::uint64_t prior{};
   for (unsigned i=0;i<16;) {
-   REQUIRE(ready.try_acquire_for(std::chrono::seconds(5)));
+   receive();
    camera::FilledCaptureSlotLease lease;
    if (!session.try_take_filled(&lease).ok()) continue;
    const auto arrival=lease.arrival();
@@ -262,8 +274,14 @@ TEST_CASE("USB DMA requires a verified selection and physical camera custody","[
     REQUIRE(cudaMemcpy(first.data(),reinterpret_cast<void*>(image.address),first.size(),cudaMemcpyDeviceToHost)==cudaSuccess);
     held=std::move(image);
    } else CHECK(held.lease.grant().ticket.slot!=grant.ticket.slot);
+   REQUIRE(first.size()==bytes);
    ++i;
   }
+  // Keep the original wire-image grant across both runs while the Live
+  // owner independently acquires and retires the current analysis read.
+  mmltk::backend::media::live::test_support::verify_generated_usb_overlap(session,start.identity,receive,[&] {
+   return std::array{observed.frames.load(),observed.rounds.load(),observed.reaped.load()};
+  });
   REQUIRE(finish());
   CHECK(observed.invalid.load()==0);
   CHECK(observed.frames.load()>=before+16);

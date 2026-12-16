@@ -73,6 +73,8 @@
 #include <cuda_runtime_api.h>
 #include <exception>
 #include <functional>
+#include <optional>
+#include <filesystem>
 #include <format>
 #include <future>
 #include <memory>
@@ -969,6 +971,12 @@ struct ControlledLiveCapture final {
  std::atomic<backend::media::capture::SourceRate> applied_rate{};
  std::atomic_bool model_failed{false};
  std::atomic_uint64_t ready_generation{};
+ std::atomic<std::shared_ptr<media::LiveSourceProgress>> progress{std::make_shared<media::LiveSourceProgress>()};
+ bool prepare_model{};
+ std::optional<backend::media::capture::SourceArrival> offered_arrival, offered_pair;
+ std::uint64_t offered_produced_ns{};
+ std::atomic<testsupport::TestGate*> committing{};
+ backend::media::capture::SourceArrival arrival{},paired_arrival{};
  backend::ml::runtime::AnalysisCatalog catalog;
  std::atomic_size_t stops{0};
  std::function<void()> on_stop;
@@ -985,6 +993,33 @@ struct ControlledLiveCapture final {
   if (notify) notify();
  }
 };
+// The controller installs a real model receipt even where the test supplies
+// the pixels and annotations through its own image backend.
+services::SettingsLocation controlled_model_settings(const std::filesystem::path& root, ControlledLiveCapture& state,
+ std::shared_ptr<const backend::data::catalog::ClassCatalog> catalog = LiveAnalysisFixture::MakeCatalog()) {
+ auto draft = contracts::default_gui_settings_state();
+ auto& live = draft.workflows.live;
+ live.enable_model = true;
+ live.model_source = contracts::ModelSelectionSource::Custom;
+ live.model_input = contracts::ModelArtifactInputKind::Onnx;
+ live.engine = backend::models::rfdetr::InferenceArtifactKind::Onnx;
+ live.request.onnx_path = root / "controller.onnx";
+ live.request.resolution = 8;
+ live.request.device_id = 0;
+ backend::models::rfdetr::test_support::write_prediction_model(live.request.onnx_path);
+ state.catalog = {std::move(catalog), backend::data::catalog::ClassReferenceDomain::Foreground, 2};
+ state.prepare_model = true;
+ state.ready_generation = 1;
+ return test_support::install_settings(root, draft);
+}
+struct ControllerModel final {
+ testsupport::ScopedTempDir directory{"live-controller-model"};
+ SettingsSystem settings{{}, {{.ordinal = 0, .name = "Test GPU"}}};
+ ModelSystem model{settings, [] { return std::make_unique<ArtifactModelRuntime>(); }};
+ explicit ControllerModel(ControlledLiveCapture& state, std::shared_ptr<const backend::data::catalog::ClassCatalog> catalog) {
+  REQUIRE(settings.Load(controlled_model_settings(directory.path(), state, std::move(catalog))).applied());
+ }
+};
 void start_camera_frame(LiveSystem& live, ControlledLiveCapture& state, VisualExtent extent) {
  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = extent, .rate_cap = {240, 1}}));
  // A stopped synthetic source must not wake the prior receiver before Start
@@ -998,15 +1033,28 @@ public:
   ++state_->rate_sets;
  }
  void ReplaceModel(std::shared_ptr<const LiveAnalysisConfiguration> next) override {
+  if (state_->prepare_model) {
+   configuration_ = next;
+   PrepareGeneration();
+  }
   if (state_->on_replace) state_->on_replace(std::move(next));
  }
+ void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> policy, media::LiveViewRequest) override { policy_ = std::move(policy); }
+ void ConfigureModel(bool, media::LiveDisplaySettings display) override { display_ = display; }
  LiveModelState ModelState() const override {
   if (state_->model_failed) return {LiveModelPhase::Failed, "provider admission failed"};
   const auto generation = state_->ready_generation.load();
-  return generation ? LiveModelState{.phase = LiveModelPhase::Ready, .generation = generation, .catalog = state_->catalog} : LiveModelState{};
+  auto model=generation ? LiveModelState{.phase = LiveModelPhase::Ready, .generation = generation, .catalog = state_->catalog,.progress=state_->progress.load()} : LiveModelState{};
+  if (auto* gate=state_->committing.exchange(nullptr)) gate->receipt().ArriveAndWait();
+  return model;
  }
  std::optional<LiveCaptureFacts> CaptureFacts() const override {
   auto facts = CameraTestAlgorithm::CaptureFacts();
+  if (facts && state_->prepare_model) {
+   facts->identity = {1, 1};
+   facts->source_extent = extent_;
+   facts->committed = {0, 0, extent_.width, extent_.height};
+  }
   std::function<void(LiveCaptureFacts&)> observe;
   {
    std::scoped_lock lock(state_->mutex);
@@ -1018,6 +1066,7 @@ public:
  explicit ControlledLiveAlgorithm(std::shared_ptr<ControlledLiveCapture> state) : state_(std::move(state)) {}
  void OpenCapture(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
   CameraTestAlgorithm::OpenCapture(request, configuration, stop);
+  extent_ = request.extent;
   state_->started_path = request.video_device_path;
   state_->started_selection=request.selection;
   state_->started_crop = request.preferred_crop;
@@ -1032,7 +1081,28 @@ public:
   const bool ready = state_->available.exchange(false, std::memory_order_acq_rel);
   state_->changed.Advance();
   auto output = ready ? CameraTestAlgorithm::AcquireOutput(observed_screen_frame) : std::nullopt;
-  if (output && !state_->model_failed) output->model_generation = state_->ready_generation.load();
+  if (output && !state_->model_failed) {
+   output->model_generation = state_->ready_generation.load();
+   if (output->model_generation) {
+    if (configuration_ && prepared_ != output->model_generation) PrepareGeneration();
+    const auto ordinal = state_->captures.load() + 1;
+    state_->arrival = state_->offered_arrival.value_or(backend::media::capture::SourceArrival{1, ordinal});
+    state_->paired_arrival = state_->offered_pair.value_or(state_->arrival);
+    if (auto progress = state_->progress.load()) {
+     progress->install(output->model_generation);
+     progress->arrived(state_->arrival);
+    }
+    output->arrival = state_->arrival;
+    output->produced_ns = state_->offered_produced_ns;
+    output->display = display_;
+    if (state_->prepare_model) {
+     const auto facts = CaptureFacts().value();
+     output->capture = {facts.source, facts.identity, facts.source_extent, facts.committed};
+     geometry_ = output->capture;
+     generation_ = output->model_generation;
+    }
+   }
+  }
   return output;
  }
  bool EnqueueCapture(mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveCompositeOutputLease&,
@@ -1054,6 +1124,8 @@ public:
   }
   if (state_->fill_clean) state_->fill_clean(target);
   if (fill) fill(analysis, value);
+  if (state_->prepare_model && analysis.analyzed())
+   LiveAnalysisFixture::BindControllerDecisions(analysis, geometry_, state_->paired_arrival, generation_, compiler_, policy_, state_->catalog);
   state_->changed.Advance();
   if (after) after();
   return result;
@@ -1065,6 +1137,18 @@ public:
  }
 
 private:
+ void PrepareGeneration() {
+  if (!configuration_) return;
+  prepared_ = state_->ready_generation.load();
+  static_cast<void>(configuration_->prepare({}, {}));
+ }
+ VisualExtent extent_{};
+ media::LiveFrameGeometry geometry_{};
+ media::LiveDisplaySettings display_{};
+ std::uint64_t generation_{}, prepared_{};
+ media::LivePolicyCompiler compiler_;
+ std::shared_ptr<const LivePolicyRead> policy_;
+ std::shared_ptr<const LiveAnalysisConfiguration> configuration_;
  std::shared_ptr<ControlledLiveCapture> state_;
 };
 TEST_CASE("Video inventory refresh coalesces on the capture query worker and reports disconnection") {
@@ -1204,6 +1288,7 @@ void exercise_live_selection(SelectionCase selection_case) {
   std::shared_ptr<const LivePolicyRead> policy;
   std::atomic<testsupport::TestGate*> acquiring{};
   std::uint32_t capture_samples{};
+  bool omit_generation{};
  } admission;
  if (producer_case) admission.capture_samples = 1;
  class Provider final : public ControlledLiveAlgorithm {
@@ -1222,7 +1307,9 @@ void exercise_live_selection(SelectionCase selection_case) {
   void ConfigurePolicy(std::shared_ptr<const LivePolicyRead> policy, media::LiveViewRequest) override { admission_.policy = std::move(policy); }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* id) override {
    if (auto* gate = admission_.acquiring.exchange(nullptr)) gate->receipt().ArriveAndWait();
-   return ControlledLiveAlgorithm::AcquireOutput(id);
+   auto result = ControlledLiveAlgorithm::AcquireOutput(id);
+   if (result && admission_.omit_generation) result->model_generation = 0;
+   return result;
   }
 
  private:
@@ -1244,12 +1331,10 @@ void exercise_live_selection(SelectionCase selection_case) {
  std::atomic_uint64_t physical_sequence{1};
  std::array<std::weak_ptr<const media::LiveDetectionCompletion>,10> completed_reads;
  std::atomic_bool observed_candidate{},stop_delivered{};
- state->observe_capture = [capture = state.get(), &capture_generation, gpu_source](LiveCaptureFacts& facts) {
-  if (gpu_source) {
-   facts.identity = {1, 1};
-   facts.source_extent = {7, 3};
-   facts.committed = {0, 0, 7, 3};
-  }
+ state->observe_capture = [capture = state.get(), &capture_generation](LiveCaptureFacts& facts) {
+  facts.identity = {1, 1};
+  facts.source_extent = {7, 3};
+  facts.committed = {0, 0, 7, 3};
   if (const auto generation = capture_generation.load()) {
    facts.cadence.negotiated = {60, 1};
    capture->ready_generation = generation;
@@ -1259,6 +1344,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  std::unique_ptr<testsupport::ScopedTestStream> source_stream;
  auto sample_policies = std::make_shared<media::LivePolicyCompiler>();
  if (gpu_source) {
+  state->offered_produced_ns = 1;
   source_execution = frameworks::gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
   source_stream = std::make_unique<testsupport::ScopedTestStream>(0);
   state->fill_clean = [](frameworks::gpu::ImagePlaneView target) {
@@ -1272,7 +1358,7 @@ void exercise_live_selection(SelectionCase selection_case) {
    if (source_execution) {
     const auto display = [&](std::shared_ptr<const LivePolicyRead> initial, std::span<const LiveAnalysisFixture::RuntimeAnnotation> regions = {}) {
      auto completed = LiveAnalysisFixture::WhitePixelCompletion({1, value}, {7, 3}, source_stream->get(), *source_execution, sample_policies, std::move(initial), capture->ready_generation.load(),
-      capture->catalog, regions, 1, producer_case ? physical_sequence.load() : value);
+      capture->catalog, regions, 1, producer_case ? physical_sequence.load() : value,true,capture->paired_arrival);
      if (producer_case) completed_reads.at(value)=completed;
      LiveAnalysisFixture::Display(product, std::move(completed), admission.policy);
     };
@@ -1301,13 +1387,8 @@ void exercise_live_selection(SelectionCase selection_case) {
    LiveAnalysisFixture::RuntimeAnnotation region{.source_region = {0, 0, 4, 3}};
    region.count.SetKnown(0, 0);
    LiveAnalysisFixture::DeliverAnnotations(product, {1, value}, std::span{&region, 1});
-   auto decisions = std::make_shared<media::LiveFrameDecisions>();
-   decisions->frame = product.frame();
-   decisions->model = capture->ready_generation;
-   decisions->request = admission.policy;
    const media::LiveFrameGeometry geometry{LiveSource::VideoDevice, {1, 1}, {7, 3}, {0, 0, 7, 3}};
-   decisions->policy = admission.compiler.Resolve(admission.policy, capture->catalog, media::spatial_binding(geometry));
-   LiveAnalysisFixture::BindEmptyDecisions(product, std::move(decisions), geometry);
+   LiveAnalysisFixture::BindControllerDecisions(product, geometry, capture->paired_arrival, capture->ready_generation, admission.compiler, admission.policy, capture->catalog);
   }
  };
  state->on_start = [&](auto, std::stop_token stop) {
@@ -1565,6 +1646,72 @@ void exercise_live_selection(SelectionCase selection_case) {
    auto current=live.ReadAnalysis(fresh.frame);
    REQUIRE(current.valid());
    CHECK(current.analysis().completion()==completed_reads[4].lock());
+  }
+  enum class Publication { Ordinary, Ten, Eleven, Session, Generation, Pair, PairSession, MissingGeneration, MissingProgress, MissingSession, MissingOrdinal, MissingBoth, DifferentClocks, AbsentClocks };
+  const auto publication = GENERATE(Publication::Ordinary, Publication::Ten, Publication::Eleven, Publication::Session, Publication::Generation, Publication::Pair,
+   Publication::PairSession, Publication::MissingGeneration, Publication::MissingProgress, Publication::MissingSession, Publication::MissingOrdinal, Publication::MissingBoth, Publication::DifferentClocks, Publication::AbsentClocks);
+  CAPTURE(static_cast<unsigned>(publication));
+  if (publication!=Publication::Ordinary) {
+   testsupport::TestGate delay("Native image awaiting commit after the model-state read");
+   testsupport::TestGate following("Following frame acquisition after rejected installation");
+   const testsupport::ScopedTestCleanup release([&] {delay.Release();following.Release();});
+   const bool admitted_pair = publication == Publication::Ten || publication == Publication::DifferentClocks || publication == Publication::AbsentClocks;
+   auto progress = state->progress.load();
+   admission.omit_generation = publication == Publication::MissingGeneration;
+   backend::media::capture::SourceArrival arrival{1, 20};
+   if (publication == Publication::MissingSession || publication == Publication::MissingBoth) arrival.session = 0;
+   if (publication == Publication::MissingOrdinal) arrival.ordinal = 0;
+   if (publication == Publication::MissingProgress || publication == Publication::MissingBoth) state->progress.store({});
+   auto pair = arrival;
+   if (publication == Publication::Pair) --pair.ordinal;
+   if (publication == Publication::PairSession) ++pair.session;
+   if (publication == Publication::DifferentClocks || publication == Publication::AbsentClocks) {
+    pair = {1, 20, 110, 90};
+    if (publication == Publication::DifferentClocks) arrival = {1, 20, 120, 95};
+    state->offered_produced_ns = publication == Publication::AbsentClocks ? 0 : 2;
+   }
+   state->offered_arrival = arrival;
+   state->offered_pair = pair;
+   physical_sequence=4;
+   {
+    std::lock_guard lock(state->mutex);
+    state->after_capture=[&] {state->committing=&delay;};
+   }
+   auto retained_read=live.ReadAnalysis(fresh.frame);
+   REQUIRE(retained_read.valid());
+   state->Offer();
+   REQUIRE(delay.WaitEntered(5s));
+   progress->arrived({1,publication==Publication::Eleven ? 31U : 30U,0,0});
+   if (publication==Publication::Session) progress->arrived({2,1,0,0});
+   if (publication==Publication::Generation) progress->install(5);
+   if (!admitted_pair) admission.acquiring=&following;
+   delay.Release();
+   if (admitted_pair) {
+    const auto admitted=await_frame(live,events,5);
+    auto product=live.ReadAnalysis(admitted.frame);
+    REQUIRE(product.valid());
+    REQUIRE(product.analysis().completion()->arrival() == pair);
+    CHECK(admitted.performance.producer_samples == fresh.performance.producer_samples + 1);
+    REQUIRE(live.Hold({admitted.frame}).held_frame==admitted.frame);
+    progress->arrived({1,31,0,0});
+    progress->arrived({2,1,0,0});
+    CHECK(live.snapshot().held_frame==admitted.frame);
+    CHECK(product.analysis().completion()==completed_reads[5].lock());
+   } else {
+    REQUIRE(following.WaitEntered(5s));
+    const auto rejected=live.snapshot();
+    CHECK(rejected.completed_frames==fresh.completed_frames);
+    CHECK(rejected.frame==fresh.frame);
+    CHECK(rejected.performance.producer_samples==fresh.performance.producer_samples);
+    CHECK(completed_reads[5].expired());
+    following.Release();
+   }
+   CHECK(retained_read.analysis().completion()==completed_reads[4].lock());
+   CHECK(state->captures.load()==5);
+   stop();
+   live.Shutdown();
+   CHECK(retained_read.valid());
+   return;
   }
   if (consecutive) {
    physical_sequence=4;
@@ -2624,9 +2771,12 @@ TEST_CASE("Live keeps its selected frame when a retained reader occupies the onl
 TEST_CASE("Following Live output reports capacity recovery and continues native publication") {
  auto backend = std::make_shared<FakeImageBackend>();
  auto state = std::make_shared<ControlledLiveCapture>();
- state->ready_generation = 1;
- state->fill_analysis = [](media::LiveAnalysisProduct&, std::uint64_t sequence) {
+ ControllerModel context(*state, LiveAnalysisFixture::MakeCatalog());
+ state->fill_analysis = [](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
   if (sequence == 2) throw std::length_error("Live candidate storage occupied");
+  LiveAnalysisFixture::RuntimeAnnotation empty{.source_region = {0, 0, 4, 4}};
+  empty.count.SetKnown(0, 0);
+  LiveAnalysisFixture::DeliverAnnotations(product, {1, sequence}, std::span{&empty, 1});
  };
  EventGate events;
  std::promise<LiveSnapshot> refused, recovered;
@@ -2636,7 +2786,7 @@ TEST_CASE("Following Live output reports capacity recovery and continues native 
   if (const auto* changed = std::get_if<LiveChanged>(&event); changed && changed->snapshot.running && changed->snapshot.completed_frames == 2) recovered.set_value(live.snapshot());
   if (const auto* frame = std::get_if<LiveOutputObservation>(&event); frame && frame->completed_frames == 3) ordinary.set_value(*frame);
   events.Advance();
- }};
+ }, {}, &context.settings, &context.model};
  start_camera_frame(live, *state, {4, 4});
  auto [first, original] = await_document(live, events, 1);
  state->Offer();
@@ -2711,6 +2861,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  auto backend = std::make_shared<FakeImageBackend>();
  auto state = std::make_shared<ControlledLiveCapture>();
  auto fixture = std::make_shared<LiveAnalysisFixture>();
+ ControllerModel context(*state, fixture->catalog);
  const auto catalog = fixture->catalog;
  state->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
   if (sequence >= 4) return;  // Capture's Reset supplies an explicit no-analysis frame.
@@ -2719,7 +2870,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
   fixture->Deliver(product, {1, sequence});
  };
  EventGate events;
- LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2), [&](LiveSystem::event_type) { events.Advance(); }};
+ LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2), [&](LiveSystem::event_type) { events.Advance(); }, {}, &context.settings, &context.model};
  const auto await_frame = [&](std::uint64_t count) { REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == count; })); };
  const auto stop = [&] { stop_and_wait(live, events); };
  start_camera_frame(live, *state, {7, 3});
@@ -2736,6 +2887,10 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  auto second = live.ReadAnalysis(live.snapshot().frame);
  REQUIRE(second.valid());
  CHECK(second.analysis().analyzed());
+ REQUIRE(second.analysis().completion());
+ CHECK(second.analysis().completion()->arrival().ordinal == 2);
+ REQUIRE(second.selection());
+ CHECK(second.selection()->source.lock() == second.analysis().completion()->candidates());
  CHECK(second.analysis().regions()[0].count == 0);
  CHECK(first.analysis().regions()[0].count == 2);
  CHECK(first.analysis().regions()[0].keypoints[0].x == 1.F);
@@ -2767,6 +2922,7 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
  CHECK(third.valid());
  CHECK(third.analysis().regions()[0].keypoints[0].x == 3.F);
  CHECK(live.ReadAnalysis(third.frame()).valid());
+ state->ready_generation = 0;
  start_camera_frame(live, *state, {3, 5});
  await_frame(4);
  auto resized = live.ReadAnalysis(live.snapshot().frame);
@@ -2786,13 +2942,14 @@ TEST_CASE("Live failed and cancelled replacements preserve a retained completed 
  auto backend = std::make_shared<FakeImageBackend>();
  auto state = std::make_shared<ControlledLiveCapture>();
  auto fixture = std::make_shared<LiveAnalysisFixture>();
+ ControllerModel context(*state, fixture->catalog);
  state->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) { fixture->Deliver(product, {1, sequence}); };
  EventGate events;
  std::atomic_bool failed{false};
  LiveSystem live{kDevice, fixture_live_factory(backend, [state] { return std::make_unique<ControlledLiveAlgorithm>(state); }, 2), [&](LiveSystem::event_type event) {
   if (std::holds_alternative<LiveFailed>(event)) failed = true;
   events.Advance();
- }};
+ }, {}, &context.settings, &context.model};
  start_camera_frame(live, *state, {7, 3});
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
  auto retained = live.ReadAnalysis(live.snapshot().frame);
@@ -2827,20 +2984,16 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
  auto backend = std::make_shared<FakeImageBackend>();
  auto state = std::make_shared<ControlledLiveCapture>();
  auto fixture = std::make_shared<LiveAnalysisFixture>();
- std::atomic_uint64_t generation{1};
- std::atomic_bool refused{};
+ ControllerModel context(*state, fixture->catalog);
+ auto& generation = state->ready_generation;
+ auto& refused = state->model_failed;
  class Model final : public ControlledLiveAlgorithm {
  public:
   Model(std::shared_ptr<ControlledLiveCapture> camera, std::atomic_uint64_t& generation, std::atomic_bool& refused)
       : ControlledLiveAlgorithm(std::move(camera)), generation_(generation), refused_(refused) {}
   LiveModelState ModelState() const override {
    return refused_ ? LiveModelState{LiveModelPhase::Failed, "Live image metadata exceeds the aggregate publication capacity"}
-                   : LiveModelState{.phase = LiveModelPhase::Ready, .generation = generation_.load()};
-  }
-  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* frame) override {
-   auto output = ControlledLiveAlgorithm::AcquireOutput(frame);
-   if (output && !refused_) output->model_generation = generation_;
-   return output;
+                   : ControlledLiveAlgorithm::ModelState();
   }
   void RejectModel(std::uint64_t generation, std::string) override {
    if (generation == generation_) refused_ = true;
@@ -2862,7 +3015,7 @@ TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture an
  LiveSystem live{kDevice, fixture_live_factory(backend, [&] { return std::make_unique<Model>(state, generation, refused); }, 4), [&](LiveSystem::event_type event) {
   if (auto* failure = std::get_if<LiveFailed>(&event); failure && !failure->snapshot.running) physical_failure.set_value(failure->detail);
   events.Advance();
- }};
+ }, {}, &context.settings, &context.model};
  start_camera_frame(live, *state, {4, 4});
  auto [first, held] = await_document(live, events, 1);
  const auto check_held = [&] {
@@ -2922,10 +3075,14 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
    return {};
   }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) override {
-   if (!ControlledLiveAlgorithm::AcquireOutput(observed_screen_frame)) return {};
+   auto output = ControlledLiveAlgorithm::AcquireOutput(observed_screen_frame);
+   if (!output) return {};
    const bool preview = facts_.mode == LiveCaptureMode::Editing;
    const VisualRegion sampled = preview ? VisualRegion{0, 0, 8, 8} : facts_.committed;
-   return LiveOutputGeometry{{sampled.width, sampled.height}, {LiveSource::Screen, facts_.identity, facts_.source_extent, sampled, preview}};
+   if (preview) output = LiveOutputGeometry{};
+   output->extent = {sampled.width, sampled.height};
+   output->capture = {LiveSource::Screen, facts_.identity, facts_.source_extent, sampled, preview};
+   return output;
   }
   LiveStopResult CloseCapture() noexcept override {
    loss_.joining.receipt().ArriveAndWait();
@@ -2938,10 +3095,14 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  };
  auto backend = std::make_shared<FakeImageBackend>();
  auto capture = std::make_shared<ControlledLiveCapture>();
- if (hold)
-  capture->fill_analysis = [](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
-   if (sequence == 1) LiveAnalysisFixture{}.Deliver(product, {1, sequence});
+ std::optional<ControllerModel> context;
+ if (hold) {
+  auto fixture = std::make_shared<LiveAnalysisFixture>();
+  context.emplace(*capture, fixture->catalog);
+  capture->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
+   if (sequence == 1) fixture->Deliver(product, {1, sequence});
   };
+ }
  EventGate events;
  std::promise<LiveFailed> refused, model_failed, failed;
  LiveSystem live{kDevice, fixture_live_factory(backend, [capture, &loss] { return std::make_unique<Screen>(capture, loss); }, 3), [&](auto event) {
@@ -2950,7 +3111,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
    outcome.set_value(*failure);
   }
   events.Advance();
- }};
+ }, {}, context ? &context->settings : nullptr, context ? &context->model : nullptr};
  const testsupport::ScopedTestCleanup cleanup([&] {
   loss.joining.Release();
   live.Shutdown();
@@ -2983,7 +3144,7 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  } else
   CHECK_FALSE(live.ReadAnalysis(crop.frame).valid());
  CHECK_THROWS_AS(live.BeginCropEdit(), contracts::UnavailableError);
- const auto pending = live.ApplyCrop({preview_metadata->capture.identity, {0, 0, 8, 8}});
+ const auto pending = live.ApplyCrop({preview_metadata->capture.identity, {{0, 0, 8, 8}}});
  REQUIRE(pending.crop_pending);
  const auto capacity = testsupport::await_test_promise(refused, "Live crop capacity refusal");
  CHECK(capacity.detail == "Insufficient registered screen pages");
@@ -3058,7 +3219,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
     input_.abandoned.set_value();
     return {backend::media::capture::StatusCode::kNotReady, "Superseded crop"};
    }
-   if (crop) facts_.committed = crop->region;
+   if (crop) facts_.committed = crop->regions.at(0);
    facts_.mode = LiveCaptureMode::Processing;
    return {};
   }
@@ -3090,7 +3251,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
  live.SetInputPeer(1);
  static_cast<void>(live.Start({.source = source, .extent = {8, 8}}));
  REQUIRE(events.Wait([&] { return live.snapshot().capture == input.initial; }));
- REQUIRE(live.ApplyCrop({input.initial.identity, {0, 0, 8, 8}}).crop_pending);
+ REQUIRE(live.ApplyCrop({input.initial.identity, {{0, 0, 8, 8}}}).crop_pending);
  testsupport::await_test_promise(input.apply_entered, "Apply awaiting replacement");
  CHECK_THROWS_AS(live.BeginCropEdit(), contracts::BusyError);
  if (departure == Departure::Stop) {
@@ -3156,7 +3317,12 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   }
   std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* frame) override {
    auto available = ControlledLiveAlgorithm::AcquireOutput(frame);
-   if (available) available->display = display;
+   if (available) {
+    available->display = display;
+    available->arrival.ordinal = following.sequence.load();
+    capture->paired_arrival = available->arrival;
+    capture->progress.load()->arrived(available->arrival);
+   }
    return available;
   }
   std::shared_ptr<const LivePolicyRead> policy;
@@ -3167,7 +3333,8 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
    const auto device_stream = reinterpret_cast<cudaStream_t>(stream);
    const auto sequence = following.sequence.load();
    if (!latest || latest->frame().sequence != sequence) {
-    latest = LiveAnalysisFixture::WhitePixelCompletion({1, sequence}, {w, h}, device_stream, execution, compiler, policy);
+    latest = LiveAnalysisFixture::WhitePixelCompletion({1, sequence}, {w, h}, device_stream, execution, compiler, policy, capture->ready_generation.load(),
+     capture->catalog, {}, 0, sequence, true, capture->paired_arrival);
     ++following.materializations;
    }
    gpu::ensure_cuda_ok(cudaMemset2DAsync(reinterpret_cast<void*>(clean.data), clean.descriptor.pitch_bytes, 0, w * 4, h, device_stream), "clear test image");
@@ -3187,7 +3354,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  };
  EventGate events;
  testsupport::ScopedTempDir root{"live-confirmed-geometry"};
- services::SettingsLocation path{(root.path() / "settings.json").string()};
+ const auto path = controlled_model_settings(root.path(), *state);
  LiveSystem* receiver{};
  auto devices = gpu::discover_cuda_devices();
  REQUIRE(!devices.empty());
@@ -3196,6 +3363,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   if (receiver && notify_settings) receiver->SettingsChanged();
  }, devices};
  REQUIRE(settings.Load(path).applied());
+ ModelSystem model{settings, [] { return std::make_unique<ArtifactModelRuntime>(); }};
  LiveSystem live{kDevice, [&](VisualDeviceSettings device, const auto& config, auto revisions) {
   auto execution = resolve_visual_device_execution(device);
   return make_visual_runtime(
@@ -3206,7 +3374,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
     .output_buffer_count = 5,
     .execution = execution,
     .product_revisions = std::move(revisions)});
- }, [&](auto) { events.Advance(); }, {}, &settings};
+ }, [&](auto) { events.Advance(); }, {}, &settings, &model};
  receiver = &live;
  const testsupport::ScopedTestCleanup unblock([&] {
   following.first.Release();
@@ -3798,7 +3966,8 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  const bool denied = departure == Departure::Denied;
  fixture::ScreenCaptureFixture desktop(
   {.pattern = {.width = 83, .height = 71, .stationary = true, .producing = false}, .delay = fixture::PortalStep::Start, .refuse = denied ? std::optional{fixture::PortalStep::Start} : std::nullopt});
- const VisualDeviceSettings device{.device = 0, .maximum_width = 64, .maximum_height = 48};
+ const bool limited = departure == Departure::Stay;
+ const VisualDeviceSettings device{.device = 0, .maximum_width = limited ? 64U : 96U, .maximum_height = limited ? 48U : 80U};
  EventGate events;
  std::string failure;
  std::mutex failures;
@@ -3862,11 +4031,15 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
   CHECK(preview.frame.extent == VisualExtent{56, 48});
   CHECK_FALSE(live.BorrowDocument(preview.frame).valid());
   CHECK_FALSE(live.ReadAnalysis(preview.frame).valid());
-  CHECK_THROWS_AS(live.ApplyCrop({preview.capture.identity, {UINT32_MAX, 0, 1, 1}}), contracts::InvalidIntentError);
+  CHECK_THROWS_AS(live.ApplyCrop({preview.capture.identity, {{UINT32_MAX, 0, 1, 1}}}), contracts::InvalidIntentError);
   CHECK(live.snapshot().capture == preview.capture);
-  REQUIRE(live.CancelCropEdit().crop_pending);
+  REQUIRE_FALSE(preview.capture.crop_refusal.empty());
+  CHECK_THROWS_AS(live.CancelCropEdit(), contracts::InvalidIntentError);
+  REQUIRE(live.ApplyCrop({preview.capture.identity,{preview.capture.default_crop}}).crop_pending);
  }
  auto first = wait_image(false);
+ CHECK(first.capture.full_source == !limited);
+ if (!limited) CHECK(first.capture.committed == VisualRegion{0,0,83,71});
  auto healthy = live.BorrowDocument(first.frame);
  REQUIRE(healthy.valid());
  REQUIRE(live.BeginCropEdit().crop_pending);
@@ -3880,7 +4053,7 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
  REQUIRE(live.BeginCropEdit().crop_pending);
  auto second = wait_image(true);
  const VisualRegion crop{23, 11, 28, 32};
- REQUIRE(live.ApplyCrop({second.capture.identity, crop}).crop_pending);
+ REQUIRE(live.ApplyCrop({second.capture.identity, {crop}}).crop_pending);
  auto applied = wait_image(false);
  CHECK(applied.frame.extent == VisualExtent{28, 32});
  CHECK(applied.frame.content == VisualRegion{0, 0, 28, 32});

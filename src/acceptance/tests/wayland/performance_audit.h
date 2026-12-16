@@ -29,6 +29,7 @@ class PerformanceAudit final {
  using Measurement = backend::media::live::performance::LiveMeasurement;
  Measurement* shared_{};
  backend::media::live::performance::AnalysisMeasurement* analysis_{};
+ backend::media::live::performance::GpuMeasurement* gpu_{};
  backend::media::live::performance::CaptureNotificationMeasurement* capture_{};
  backend::media::live::performance::UsbCaptureMeasurement* usb_{};
  backend::media::live::performance::ScreenPackMeasurement* screen_pack_{};
@@ -50,7 +51,10 @@ public:
   nlohmann::json raw, values, counters;
   std::string_view display_clock;
  };
- static nlohmann::json report_source_frames(const backend::media::live::performance::AnalysisMeasurement::Window&,const Measurement::Window&);
+ static nlohmann::json report_gpu(const backend::media::live::performance::GpuMeasurement::Window&,
+                                  const backend::media::live::performance::AnalysisMeasurement::Window&);
+ static nlohmann::json report_source_frames(const backend::media::live::performance::AnalysisMeasurement::Window&, const Measurement::Window&,
+  const backend::media::live::performance::GpuMeasurement::Window*);
  static nlohmann::json capture_targets(const nlohmann::json& windows,const nlohmann::json& source_rate,const nlohmann::json& outputs);
  static nlohmann::json common(const TimingCard& before, const TimingCard& after);
  static nlohmann::json source_extent(std::string_view label, bool screen);

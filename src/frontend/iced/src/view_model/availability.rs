@@ -479,8 +479,9 @@ impl ApplicationModel {
             && (self.has_pending(ApplicationIntentEndpoint::LiveStart)
                 || self.live_snapshot.as_ref().is_some_and(|snapshot| {
                     snapshot.running
-                        && (snapshot.capture.mode != LiveCaptureMode::Processing
-                            || self.live_crop_changing())
+                        && (self.live_crop_changing()
+                            || (snapshot.capture.mode != LiveCaptureMode::Processing
+                                && snapshot.capture.croprefusal.is_empty()))
                 }))
     }
 

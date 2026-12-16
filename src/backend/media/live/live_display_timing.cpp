@@ -17,7 +17,8 @@ bool DisplayTiming::retire_peer(std::uint64_t now) noexcept {
  status_ = LivePresentationStatus::Waiting;
  return changed;
 }
-void DisplayTiming::committed(Product product, std::uint64_t detector_end, bool following) noexcept {
+void DisplayTiming::committed(Product product, DetectorEnd detector, bool following) noexcept {
+ const auto detector_end = detector.ns;
  auto& commit = products_[product.revision % products_.size()];
  commit = {};
  const auto arrival = product.arrival;
@@ -33,7 +34,7 @@ void DisplayTiming::committed(Product product, std::uint64_t detector_end, bool 
  commit = {product, generation_, detector_end};
  if (!following || source.post_generation == generation_ || detector_end < arrival.monotonic_ns || detector_end > product.product_ns) return;
  source.post_generation = generation_;
- post_.observe(detector_end, product.product_ns, product.product_ns);
+ post_.observe(detector_end, product.product_ns, product.product_ns, detector.estimated);
  commit.pending_model_proof = product.model_generation != 0;
 }
 bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFeedback& feedback, std::uint64_t now) noexcept {

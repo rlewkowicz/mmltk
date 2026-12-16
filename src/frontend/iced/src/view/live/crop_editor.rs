@@ -43,8 +43,8 @@ pub(super) struct Editor {
     identity: LiveGeometryIdentity,
     mode: LiveCaptureMode,
     regions: Vec<VisualRegion>,
-    // Scalar snapshots and scalar resets retain their native Apply representation.
-    scalar: bool,
+    // A rejected signed offset cannot always be represented by a source rectangle.
+    unresolved: Vec<Option<(i32, i32)>>,
     selected: usize,
     width: String,
     height: String,
@@ -52,49 +52,58 @@ pub(super) struct Editor {
     y: String,
 }
 
-fn effective_regions<'a>(
-    scalar: &'a VisualRegion,
-    ordered: &'a [VisualRegion],
-) -> &'a [VisualRegion] {
-    if ordered.is_empty() {
-        std::slice::from_ref(scalar)
-    } else {
-        ordered
-    }
+fn intersects(a: &VisualRegion, b: &VisualRegion) -> bool {
+    a.x < b.x.saturating_add(b.width) && b.x < a.x.saturating_add(a.width)
+        && a.y < b.y.saturating_add(b.height) && b.y < a.y.saturating_add(a.height)
 }
 
 impl Editor {
     pub(super) fn sync(editor: &mut Option<Self>, capture: Option<&LiveCaptureFacts>) {
-        let Some(capture) = capture.filter(|facts| admitted(&facts.committed, facts)) else {
+        let Some(capture) = capture.filter(|facts| facts.identity.session != 0 && facts.sourceextent.width > 0 && facts.sourceextent.height > 0) else {
             *editor = None;
             return;
         };
         let retained = editor
             .as_ref()
             .filter(|editor| editor.identity == capture.identity);
-        let regions = effective_regions(&capture.committed, &capture.regions);
-        let scalar = capture.regions.is_empty();
+        let regions = if capture.fullsource { &[][..] } else { capture.regions.as_slice() };
         if retained.is_some_and(|editor| {
             editor.mode == capture.mode
                 && (capture.mode == LiveCaptureMode::Editing
-                    || (editor.scalar == scalar && editor.regions == regions))
+                    || editor.regions == regions)
         }) {
             return;
         }
-        let selected = retained.map_or(0, |editor| editor.selected.min(regions.len() - 1));
+        let selected = retained.map_or(0, |editor| editor.selected.min(regions.len().saturating_sub(1)));
         let mut draft = Self {
             identity: capture.identity.clone(),
             mode: capture.mode,
             regions: regions.to_vec(),
-            scalar,
+            unresolved: vec![None; regions.len()],
             selected,
             width: String::new(),
             height: String::new(),
             x: String::new(),
             y: String::new(),
         };
+        if !capture.rejectedplacements.is_empty() {
+            draft.restore_rejected(capture);
+        }
         draft.refresh_fields(capture);
         *editor = Some(draft);
+    }
+
+    fn restore_rejected(&mut self, capture: &LiveCaptureFacts) {
+        self.regions.clear();
+        self.unresolved.clear();
+        for placement in &capture.rejectedplacements {
+            let width = placement.extent.width;
+            let height = placement.extent.height;
+            let x = position(&placement.x.to_string(), width, capture.sourceextent.width);
+            let y = position(&placement.y.to_string(), height, capture.sourceextent.height);
+            self.unresolved.push((x.is_none() || y.is_none()).then_some((placement.x, placement.y)));
+            self.regions.push(VisualRegion { x: x.unwrap_or(u32::MAX), y: y.unwrap_or(u32::MAX), width, height });
+        }
     }
 
     fn refresh_fields(&mut self, capture: &LiveCaptureFacts) {
@@ -111,22 +120,30 @@ impl Editor {
         if self.height.parse() != Ok(region.height) {
             self.height = region.height.to_string();
         }
+        if let Some((x, y)) = self.unresolved[self.selected] {
+            self.x = x.to_string();
+            self.y = y.to_string();
+            return;
+        }
         self.x = offset(region.x, region.width, capture.sourceextent.width).to_string();
         self.y = offset(region.y, region.height, capture.sourceextent.height).to_string();
     }
 
     fn valid(&self, capture: &LiveCaptureFacts) -> bool {
-        let Some(region) = self.regions.get(self.selected) else {
-            return false;
-        };
         if self.identity != capture.identity || self.regions.len() > capture.maximumregions as usize
         {
             return false;
         }
+        if self.regions.is_empty() {
+            return capture.sourceextent.width <= capture.maximumcrop.width
+                && capture.sourceextent.height <= capture.maximumcrop.height;
+        }
+        let region = &self.regions[self.selected];
         let (mut left, mut top) = (capture.sourceextent.width, capture.sourceextent.height);
         let (mut right, mut bottom) = (0, 0);
-        for crop in &self.regions {
-            if !admitted(crop, capture) {
+        for (index, crop) in self.regions.iter().enumerate() {
+            if !admitted(crop, capture) || self.unresolved[index].is_some()
+                || self.regions[..index].iter().any(|other| intersects(crop, other)) {
                 return false;
             }
             left = left.min(crop.x);
@@ -155,6 +172,33 @@ impl Editor {
             return None;
         }
         let count = self.regions.len();
+        if let Some(Some((x, y))) = self.unresolved.get_mut(self.selected) {
+            let region = &mut self.regions[self.selected];
+            match &edit {
+                Edit::Width(value) => self.width = value.clone(),
+                Edit::Height(value) => self.height = value.clone(),
+                Edit::X(value) => self.x = value.clone(),
+                Edit::Y(value) => self.y = value.clone(),
+                Edit::Center => { self.x = "0".into(); self.y = "0".into(); }
+                _ => {}
+            }
+            if matches!(edit, Edit::Width(_) | Edit::Height(_) | Edit::X(_) | Edit::Y(_) | Edit::Center) {
+                let (Ok(dx), Ok(dy), Ok(width), Ok(height)) = (self.x.parse(), self.y.parse(), self.width.parse(), self.height.parse()) else { return None };
+                *x = dx;
+                *y = dy;
+                region.width = width;
+                region.height = height;
+                if let (Some(px), Some(py)) = (
+                    position(&self.x, width, capture.sourceextent.width),
+                    position(&self.y, height, capture.sourceextent.height)
+                ) {
+                    region.x = px;
+                    region.y = py;
+                    self.unresolved[self.selected] = None;
+                }
+                return None;
+            }
+        }
         match (edit, self.regions.get_mut(self.selected)) {
             (Edit::Select(index), _) if index < count => self.selected = index,
             (Edit::Add, current) if count < capture.maximumregions as usize => {
@@ -165,21 +209,21 @@ impl Editor {
                 let new = new.clone();
                 self.regions.push(new);
                 self.selected = count;
-                self.scalar = false;
+                self.unresolved.push(None);
             }
             (Edit::Remove, Some(_)) => {
                 self.regions.remove(self.selected);
+                self.unresolved.remove(self.selected);
                 self.selected = self.selected.min(self.regions.len().saturating_sub(1));
-                self.scalar = false;
             }
             (Edit::Reset, _) => {
-                self.regions.clear();
-                self.regions.extend_from_slice(effective_regions(
-                    &capture.defaultcrop,
-                    &capture.defaultregions,
-                ));
                 self.selected = 0;
-                self.scalar = capture.defaultregions.is_empty();
+                if capture.rejectedplacements.is_empty() {
+                    self.regions.clone_from(&capture.defaultregions);
+                    self.unresolved = vec![None; self.regions.len()];
+                } else {
+                    self.restore_rejected(capture);
+                }
             }
             (Edit::X(value), Some(region)) => {
                 self.x = value;
@@ -231,12 +275,7 @@ impl Editor {
             (Edit::Apply, _) => {
                 return self.valid(capture).then(|| LiveCrop {
                     identity: self.identity.clone(),
-                    region: self.regions[self.selected].clone(),
-                    regions: if self.scalar {
-                        Vec::new()
-                    } else {
-                        self.regions.clone()
-                    },
+                    regions: self.regions.clone(),
                 });
             }
             _ => return None,
@@ -251,7 +290,7 @@ impl Editor {
         surface: Surface,
         enabled: bool,
     ) -> Element<'a, Message> {
-        let Some(region) = self.regions.get(self.selected) else {
+        let Some(region) = self.regions.get(self.selected).filter(|r| admitted(r, capture)) else {
             return iced::widget::space().width(Fill).height(Fill).into();
         };
         Element::new(Overlay {
@@ -402,7 +441,16 @@ pub(super) fn strip<'a>(
                 false,
                 editable.then(|| Message::Crop(capture.identity.clone(), Edit::Center)),
             ));
+    }
+    if let Some((editor, capture)) = editor {
         if capture.mode == LiveCaptureMode::Editing {
+            let valid = editor.valid(capture);
+            if !valid {
+                let reason = if count == 0 { "Full source exceeds capacity" } else { "Crops must fit and cannot overlap" };
+                controls = controls.push(text(reason).size(12));
+            } else if count == 0 {
+                controls = controls.push(text("Full source"));
+            }
             controls = controls
                 .push(icon_action(
                     "live.crop.reset",
@@ -416,7 +464,7 @@ pub(super) fn strip<'a>(
                     Icon::Apply,
                     "Apply and save",
                     false,
-                    (editable && editor.valid(capture))
+                    (editable && valid)
                         .then(|| Message::Crop(capture.identity.clone(), Edit::Apply)),
                 ));
         }
@@ -460,13 +508,12 @@ fn offset(position: u32, size: u32, source: u32) -> i64 {
     position as i64 - ((source - size) / 2) as i64
 }
 fn position(text: &str, size: u32, source: u32) -> Option<u32> {
+    let remaining = source.checked_sub(size)?;
     let position = text
         .parse::<i64>()
         .ok()?
-        .checked_add(((source - size) / 2) as i64)?;
-    (0..=(source - size) as i64)
-        .contains(&position)
-        .then_some(position as u32)
+        .checked_add((remaining / 2) as i64)?;
+    u32::try_from(position).ok().filter(|&value| value <= remaining)
 }
 
 fn admitted(region: &VisualRegion, capture: &LiveCaptureFacts) -> bool {
@@ -594,7 +641,7 @@ impl Overlay<'_> {
                 } else if let Some(point) = cursor.position_over(image) {
                     let (x, y) = presentation_surface::source_boundary(image, point, extent);
                     if let Some(index) = self.regions.iter().position(|r| {
-                        x >= r.x as f32
+                        admitted(r, self.capture) && x >= r.x as f32
                             && y >= r.y as f32
                             && x < (r.x + r.width) as f32
                             && y < (r.y + r.height) as f32
@@ -774,7 +821,7 @@ impl Widget<Message, Theme, iced::Renderer> for Overlay<'_> {
                 }
             }
             for (index, region) in self.regions.iter().enumerate() {
-                if index == self.selected {
+                if index == self.selected || !admitted(region, self.capture) {
                     continue;
                 }
                 let bounds = Rectangle {
@@ -847,11 +894,13 @@ mod tests {
         capture.maximumcrop = capture.sourceextent.clone();
         capture.maximumregions = 16;
         capture.regions = crate::view_model::test_support::offset_live_crops();
+        capture.regions[1].x = 312;
+        capture.regions[2].x = 1176;
         capture.defaultregions = capture.regions.clone();
         capture.committed = VisualRegion {
-            x: 344,
+            x: 312,
             y: 274,
-            width: 1232,
+            width: 1296,
             height: 482,
         };
         let mut draft = None;
@@ -859,22 +908,25 @@ mod tests {
         let editor = draft.as_mut().unwrap();
         assert_eq!((&editor.x[..], &editor.y[..]), ("0", "-50"));
         editor.edit(&capture.identity, Edit::Select(1), &capture);
-        editor.edit(&capture.identity, Edit::X("-410".into()), &capture);
+        for edit in [Edit::X("-410".into()), Edit::Center, Edit::Drag(capture.regions[0].clone())] {
+            editor.edit(&capture.identity, edit, &capture);
+            assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
+        }
+        editor.edit(&capture.identity, Edit::X("-450".into()), &capture);
         let applied = editor
             .edit(&capture.identity, Edit::Apply, &capture)
             .unwrap();
-        assert_eq!(applied.regions[1].x, 334);
+        assert_eq!(applied.regions[1].x, 294);
         assert_eq!(applied.regions[0], capture.regions[0]);
         assert_eq!(applied.regions[2], capture.regions[2]);
-        assert_eq!(applied.region, applied.regions[1]);
-        // Each rectangle fits, but their horizontal span now covers 1242 pixels.
-        capture.maximumcrop.width = 1241;
+        // Each rectangle fits, but their horizontal span now covers 1314 pixels.
+        capture.maximumcrop.width = 1313;
         assert!(
             editor
                 .edit(&capture.identity, Edit::Apply, &capture)
                 .is_none()
         );
-        capture.maximumcrop.width = 1242;
+        capture.maximumcrop.width = 1314;
         assert!(
             editor
                 .edit(&capture.identity, Edit::Apply, &capture)
@@ -883,7 +935,8 @@ mod tests {
         editor.edit(&capture.identity, Edit::Add, &capture);
         assert_eq!(editor.regions.len(), 4);
         assert_eq!(editor.selected, 3);
-        assert_eq!(editor.regions[3], applied.region);
+        assert_eq!(editor.regions[3], applied.regions[1]);
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
         editor.edit(&capture.identity, Edit::Remove, &capture);
         assert_eq!(editor.regions, applied.regions);
         editor.edit(&capture.identity, Edit::Reset, &capture);
@@ -891,7 +944,6 @@ mod tests {
             .edit(&capture.identity, Edit::Apply, &capture)
             .unwrap();
         assert_eq!(reset.regions, capture.defaultregions);
-        assert_eq!(reset.region, reset.regions[0]);
 
         capture.identity.generation += 1;
         capture.regions.truncate(1);
@@ -901,7 +953,6 @@ mod tests {
             .edit(&capture.identity, Edit::Apply, &capture)
             .unwrap();
         assert_eq!(singleton.regions, capture.regions);
-        assert_eq!(singleton.region, singleton.regions[0]);
         editor.edit(&capture.identity, Edit::Remove, &capture);
         Editor::sync(&mut draft, Some(&capture));
         let editor = draft.as_mut().unwrap();
@@ -912,11 +963,9 @@ mod tests {
                 && editor.x.is_empty()
                 && editor.y.is_empty()
         );
-        assert!(
-            editor
-                .edit(&capture.identity, Edit::Apply, &capture)
-                .is_none()
-        );
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
+        capture.maximumcrop = capture.sourceextent.clone();
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).unwrap().regions.is_empty());
         editor.edit(&capture.identity, Edit::Add, &capture);
         let added = editor
             .edit(&capture.identity, Edit::Apply, &capture)
@@ -925,7 +974,42 @@ mod tests {
             added.regions.as_slice(),
             std::slice::from_ref(&capture.defaultcrop)
         );
-        assert_eq!(added.region, capture.defaultcrop);
+    }
+
+    #[test]
+    fn full_source_and_rejected_signed_layouts_keep_their_authored_meaning() {
+        let mut capture = screen_editing().capture;
+        capture.maximumcrop = capture.sourceextent.clone();
+        capture.fullsource = true;
+        capture.defaultregions.clear();
+        capture.regions = vec![VisualRegion {
+            x: 0, y: 0, width: capture.sourceextent.width, height: capture.sourceextent.height,
+        }];
+        let mut draft = None;
+        Editor::sync(&mut draft, Some(&capture));
+        let editor = draft.as_mut().unwrap();
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).unwrap().regions.is_empty());
+
+        capture.identity.generation += 1;
+        capture.fullsource = false;
+        capture.regions.clear();
+        capture.rejectedplacements = vec![crate::generated::LiveCropPlacement {
+            x: i32::MIN, y: 29, extent: crate::generated::VisualExtent {width: u32::MAX, height: 500},
+        }];
+        Editor::sync(&mut draft, Some(&capture));
+        let editor = draft.as_mut().unwrap();
+        let edit = |editor: &mut Editor, action| editor.edit(&capture.identity, action, &capture);
+        assert_eq!((&editor.x[..], &editor.y[..]), ("-2147483648", "29"));
+        assert_eq!(editor.width, "4294967295");
+        assert!(edit(editor, Edit::Apply).is_none());
+        edit(editor, Edit::Width("500".into()));
+        assert!(edit(editor, Edit::Apply).is_none());
+        edit(editor, Edit::Center);
+        let corrected = edit(editor, Edit::Apply).unwrap();
+        assert_eq!(corrected.regions[0].x, (capture.sourceextent.width - 500) / 2);
+        edit(editor, Edit::Reset);
+        assert_eq!(editor.width, "4294967295");
+        assert!(edit(editor, Edit::Apply).is_none());
     }
 
     #[test]
@@ -936,8 +1020,7 @@ mod tests {
         let editor = draft.as_mut().unwrap();
         let edit = |editor: &mut Editor, action| editor.edit(&capture.identity, action, &capture);
         let initial = edit(editor, Edit::Apply).unwrap();
-        assert_eq!(initial.region, capture.committed);
-        assert!(initial.regions.is_empty());
+        assert_eq!(initial.regions, [capture.committed.clone()]);
         let initial_x = editor.x.clone();
         edit(editor, Edit::X("-".into()));
         edit(editor, Edit::Height(capture.committed.height.to_string()));
@@ -957,20 +1040,19 @@ mod tests {
         edit(editor, Edit::Width(capture.maximumcrop.width.to_string()));
         edit(editor, Edit::Height(capture.maximumcrop.height.to_string()));
         let crop = edit(editor, Edit::Apply).unwrap();
-        assert!(crop.regions.is_empty());
+        assert_eq!(crop.regions.len(), 1);
         assert_eq!(
-            crop.region.x + crop.region.width,
+            crop.regions[0].x + crop.regions[0].width,
             capture.sourceextent.width
         );
         assert_eq!(
-            crop.region.y + crop.region.height,
+            crop.regions[0].y + crop.regions[0].height,
             capture.sourceextent.height
         );
         edit(editor, Edit::Reset);
         Editor::sync(&mut draft, Some(&capture));
         let reset = edit(draft.as_mut().unwrap(), Edit::Apply).unwrap();
-        assert_eq!(reset.region, capture.defaultcrop);
-        assert!(reset.regions.is_empty());
+        assert_eq!(reset.regions, [capture.defaultcrop.clone()]);
         let old = capture.identity.clone();
         for new in [
             LiveGeometryIdentity {

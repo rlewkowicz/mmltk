@@ -119,6 +119,11 @@ public:
  }
  [[nodiscard]] const RuntimeModelInfo& model_info() const noexcept override { return shared_->model_info(); }
  [[nodiscard]] std::shared_ptr<RuntimeBackend> MakeLane(BorrowedCommandStream stream) const override { return Own(std::make_unique<TensorRtRuntimeBackend>(shared_, stream)); }
+ [[nodiscard]] std::uintptr_t CapturedInference(const RuntimeTensorBuffer& input) const noexcept override {
+  if (!bindings_valid_ || shape_input_ || !executable_ || input_address_ != input.device_data || input_shape_ != input.shape ||
+      input.element_type != model_info().input.element_type) return 0;
+  return reinterpret_cast<std::uintptr_t>(definition_);
+ }
  void SaveCompiledModel(const std::filesystem::path& path) const override { shared_->Save(path); }
 
 private:
@@ -173,8 +178,8 @@ private:
    if (errors_.CheckCapture(issued, submitted, ended, pending)) {
     if (!definition_) throw std::runtime_error("TensorRT inference capture returned no graph");
     CudaOperationError::Check(cudaGraphInstantiate(&executable_, definition_, 0U), "instantiate TensorRT inference graph");
-    CudaOperationError::Check(cudaGraphDestroy(definition_), "release TensorRT inference graph definition");
-    definition_ = nullptr;
+    // Complete detection graphs clone this fixed definition with the selected
+    // outputs. Both executables retire before any context binding can change.
     return true;
    }
   } else {

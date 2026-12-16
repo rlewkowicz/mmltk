@@ -22,6 +22,7 @@
 #include <span>
 #include <utility>
 #include "live_slot_state.h"
+#include "src/frameworks/gpu/cuda/device_frame_continuation.h"
 namespace mmltk::frameworks::gpu {
 class PinnedHostBuffer;
 }
@@ -183,6 +184,12 @@ struct DeviceFrameView final : DeviceFrameMetadata {
  // Present only on directly addressable pool-backed images. The enclosing
  // DeviceFrameLease, including any cropped alias, retains this exact reader.
  const gpu::DmaImageRead* source{};
+ // The independent checkout retains the producer marker, the shared arm
+ // and the consumer event. Neither can be recycled while a reader exists.
+ const gpu::DeviceFrameGeneration* publication{};
+ gpu::DeviceFrameAdmission* admission{};
+ std::shared_ptr<const void> admission_owner;
+ const std::uint64_t* visibility_stamp{};
  CUdeviceptr allocation_base{};
  VisualExtent allocation_extent{}, initialized_extent{};
  std::size_t allocation_bytes{};
@@ -211,13 +218,15 @@ struct DeviceFrameView final : DeviceFrameMetadata {
 using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
 // An ROI borrows the original product slot through its final reader. The source
 // mapping of an unscaled clean BGR image is one-to-one, including a crop origin.
-[[nodiscard]] inline DeviceFrameLease crop_device_frame(DeviceFrameLease source, VisualRegion sampled) {
+[[nodiscard]] inline DeviceFrameLease crop_device_frame(DeviceFrameLease source, const LiveFrameGeometry& geometry) {
  if (!source || !source->valid()) return {};
+ const auto sampled = geometry.sampled;
+ if (geometry.preview || geometry.identity != source->capture.identity || geometry.source_extent != source->capture.source_extent || geometry.source != source->capture.source) return {};
  const auto parent = source->capture.sampled;
  if (parent.width != source->width || parent.height != source->height || sampled.x < parent.x || sampled.y < parent.y) return {};
  const VisualRegion local{sampled.x - parent.x, sampled.y - parent.y, sampled.width, sampled.height};
  if (!local.fits_within({source->width, source->height})) return {};
- if (parent == sampled && !source->capture.preview) return source;
+ if (geometry == source->capture) return source;
  struct Read {
   DeviceFrameView view;
   DeviceFrameLease source;
@@ -225,8 +234,9 @@ using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
  auto cropped = std::make_shared<Read>(Read{*source, source});
  auto& view = cropped->view;
  view.pixels += local.y * view.pitch_bytes + std::size_t{local.x} * view.pixel_stride();
- view.capture.sampled = sampled;
- view.capture.preview = false;
+ // A stationary alias has no matching producer generation of its own.
+ view.publication=nullptr;
+ view.capture = geometry;
  view.region = {0, 0, local.width, local.height};
  view.width = local.width;
  view.height = local.height;

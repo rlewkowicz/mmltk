@@ -112,7 +112,7 @@ nlohmann::json WorkflowWaylandInputs::ConfigureSelection(contracts::GuiSettingsS
  live.request.preset_name = config.preset_name;
  live.request.resolution = config.resolution;
  namespace media = backend::media::live;
- live.capture_regions = crops == 3 ? media::kDefaultLiveCropPlacements : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
+ live.capture_regions = crops == 3 ? std::vector<media::LiveCropPlacement>{{0,0,{256,256}}, {-256,0,{256,256}}, {256,0,{256,256}}} : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
  const auto& proof = *admitted.model_state.class_artifact;
  const auto digest = [](const auto& value) -> nlohmann::json { return value ? nlohmann::json(common::io::sha256_hex(*value)) : nlohmann::json(nullptr); };
  const rfdetr::RfdetrRuntimeLaneOptions lane;

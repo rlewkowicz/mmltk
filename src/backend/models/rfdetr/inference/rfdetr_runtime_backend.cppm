@@ -14,6 +14,7 @@ module;
 #include <string_view>
 #include <vector>
 #include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
@@ -103,6 +104,8 @@ public:
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Run(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
   std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections = {}, bool include_masks = false, float confidence_threshold = 0.0F,
   mmltk::backend::ml::runtime::DetectorExecution* timing = nullptr);
+ [[nodiscard]] mmltk::backend::ml::runtime::CapturedAnalysis Capture(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
+  mmltk::backend::ml::runtime::AnalysisAnnotationStorage output, float confidence_threshold);
  void ReleaseAfterCompletion(mmltk::backend::ml::runtime::RuntimeSubmission&& submission);
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeStatus Close() noexcept;
  [[nodiscard]] std::span<const RfdetrNamedOutputRole> output_roles() const noexcept;
@@ -114,7 +117,7 @@ private:
  struct State;
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Submit(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
   std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold,
-  mmltk::backend::ml::runtime::RuntimeExecutionPurpose purpose, mmltk::backend::ml::runtime::DetectorExecution* timing = nullptr);
+  mmltk::backend::ml::runtime::RuntimeExecutionPurpose purpose, mmltk::backend::ml::runtime::DetectorExecution* timing = nullptr, mmltk::backend::ml::runtime::CapturedAnalysis* capture = nullptr);
  explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::shared_ptr<const Installation> installation, std::uint32_t static_resolution,
   std::size_t maximum_detections, std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles,
   std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations);

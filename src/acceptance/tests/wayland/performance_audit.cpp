@@ -4,6 +4,9 @@
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/types/string_utils.h"
+#include "src/common/types/byte_encoding.h"
+#include "src/frameworks/gpu/cuda/device_frame_continuation.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
 #include "surface_audit.h"
 #include "audit_facts.h"
 #include "src/controller/contracts/visual_source.h"
@@ -24,12 +27,14 @@
 #include <cmath>
 #include <memory>
 #include <map>
+#include <optional>
 #include <cstdlib>
 #include <array>
 #include <algorithm>
 #include <sstream>
 #include <set>
 #include <tuple>
+#include <span>
 #include <vector>
 #include <limits>
 #include <string>
@@ -975,12 +980,14 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(
    if (camera && *camera) selected_camera_ = v4l2_camera_mode(camera);
   }
   analysis_ = create_measurement<backend::media::live::performance::AnalysisMeasurement>(path.string() + ".analysis");
+  gpu_ = create_measurement<backend::media::live::performance::GpuMeasurement>(path.string() + ".gpu");
   capture_ = create_measurement<backend::media::live::performance::CaptureNotificationMeasurement>(path.string() + ".capture");
   if (const char* camera = std::getenv("MMLTK_LIVE_CAMERA_PATH"); !camera || !*camera)
    screen_pack_ = create_measurement<backend::media::live::performance::ScreenPackMeasurement>(path.string() + ".screen");
   usb_ = create_measurement<backend::media::live::performance::UsbCaptureMeasurement>(path.string() + ".usb");
  } catch (...) {
   if (analysis_) ::munmap(analysis_, sizeof(*analysis_));
+  if (gpu_) ::munmap(gpu_, sizeof(*gpu_));
   if (screen_pack_) ::munmap(screen_pack_, sizeof(*screen_pack_));
   if (capture_) ::munmap(capture_, sizeof(*capture_));
   ::munmap(shared_, sizeof(Measurement));
@@ -988,6 +995,7 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(
  }
 }
 PerformanceAudit::~PerformanceAudit() {
+ ::munmap(gpu_,sizeof(*gpu_));
  ::munmap(analysis_, sizeof(*analysis_));
  if (screen_pack_) ::munmap(screen_pack_, sizeof(*screen_pack_));
  ::munmap(usb_, sizeof(*usb_));
@@ -1096,10 +1104,143 @@ nlohmann::json distribution(const perf::LiveMeasurement::Samples& sample, std::u
  summary["overflow"] = false;
  return summary;
 }
+auto provider_key(const perf::GpuMeasurement::Provider& provider) {
+ return std::pair{provider.frame.key(), provider.settled};
+}
+bool matches_provider(const perf::AnalysisMeasurement::Window& analysis, std::size_t index, const perf::GpuMeasurement::Provider& provider) {
+ return index < analysis.provider_frames && index < analysis.providers.size() && provider.frame.valid() &&
+        provider.frame.detector_end <= provider.settled && provider_key(analysis.providers[index]) == provider_key(provider);
+}
+struct DispatchSamples {
+ std::vector<std::uint64_t> total,issue,processing,queue,submission,detector,sample_wait,result_wait,arming,decision;
+ std::vector<std::vector<std::uint64_t>> crops;
+ backend::ml::runtime::AnalysisActivity resources{};
+ std::uint64_t count{},accounted{},sample_requests{},missing_clock{};
+ std::uint64_t projected_endpoints{},direct_endpoints{};
+ explicit DispatchSamples(std::size_t n):crops(n){}
+ void record(const perf::GpuMeasurement::Frame& frame, bool provider_matched) {
+  ++count;
+  if (provider_matched) {
+   if (frame.captured) ++projected_endpoints;
+   else ++direct_endpoints;
+  }
+  const auto& a=frame.admission;
+  if (a.observed) {
+   ++accounted;
+   resources+=a.activity;
+   if (a.sample_requested) {
+    ++sample_requests;
+    sample_wait.push_back(a.sample_ns);
+   }
+   result_wait.push_back(a.result_ns);
+   if (frame.issued) arming.push_back(a.arm_ns);
+  }
+  if (a.forward_ns) detector.push_back(a.forward_ns);
+  if (frame.queue_ns) queue.push_back(frame.queue_ns);
+  if (frame.submit_ns) submission.push_back(frame.submit_ns);
+  if (frame.elapsed_ns && frame.elapsed_ns>=frame.ready_to_dispatch_ns) {
+   total.push_back(frame.elapsed_ns);
+   issue.push_back(frame.ready_to_dispatch_ns);
+   processing.push_back(frame.elapsed_ns-frame.ready_to_dispatch_ns);
+  } else ++missing_clock;
+  for (unsigned i=0;i<crops.size();++i) if (frame.crop_ns[i]) crops[i].push_back(frame.crop_ns[i]);
+ }
+ nlohmann::json report() {
+  const auto duration=[](auto& values){return PerformanceAudit::duration_summary_ns(values);};
+  nlohmann::json activity;
+  backend::ml::runtime::visit_analysis_activity(resources,[&](auto key,auto value){activity[key]=value;});
+  nlohmann::json result{
+   {"count",count},{"missing_gpu_clock",missing_clock},{"missing_decisions",count-decision.size()},{"accounted_admissions",accounted},{"sample_requests",sample_requests},
+   {"detector_endpoints",{{"projected",projected_endpoints},{"direct",direct_endpoints},{"unknown",count-projected_endpoints-direct_endpoints}}},
+   {"resources",std::move(activity)},{"gpu_visible_to_all_detections",duration(total)},{"gpu_ready_to_dispatch",duration(issue)},
+   {"dispatched_gpu_span",duration(processing)},{"physical_detector_span",duration(detector)},{"host_dispatch",duration(submission)},{"validated_arrival_to_issue",duration(queue)},
+   {"sample_credit_wait",duration(sample_wait)},{"result_reservation",duration(result_wait)},{"arm_submission",duration(arming)},
+   {"decision_evaluation",duration(decision)},{"gpu_visible_to_crop",nlohmann::json::array()}
+  };
+  for (auto& crop:crops) result["gpu_visible_to_crop"].push_back(duration(crop));
+  return result;
+ }
+};
+}  // namespace
+nlohmann::json PerformanceAudit::report_gpu(const perf::GpuMeasurement::Window& window,const perf::AnalysisMeasurement::Window& analysis) {
+ using Qualification=backend::media::live::LiveQualification;
+ const auto total=window.count;
+ const auto decisions=window.decisions.count.load();
+ const bool overflow=total>window.frames.size() || analysis.provider_frames>analysis.providers.size() || decisions>window.decisions.entries.size();
+ nlohmann::json report{{"count",total},{"overflow",overflow},{"identity_match",false},{"comparison_qualified",false}};
+ if (!total || overflow) return report;
+ const auto& treatment=analysis.treatment;
+ const auto& first=window.frames.front();
+ if (!first.crops || first.crops>first.inputs.size()) return report;
+ DispatchSamples host(first.crops),device(first.crops);
+ std::uint64_t installs{},eligible{},triggered{},changed{},previous{},failed{},slower{},unsupported{},mismatch{},invalid_issue{},previous_ticket{};
+ using Provider=perf::GpuMeasurement::Provider;
+ std::map<decltype(provider_key(Provider{})),std::uint64_t> cpu;
+ std::uint64_t duplicates{};
+ for (const auto& decision:std::span(window.decisions.entries).first(decisions))
+  duplicates+=!cpu.emplace(provider_key(decision.provider),decision.elapsed_ns).second;
+ for (std::size_t i=0;i<total;++i) {
+  const auto& frame=window.frames[i];
+  const auto& id=frame.provider.frame;
+  const auto ordinal=id.arrival.ordinal;
+  const bool issued=frame.issued!=0;
+  installs+=frame.installed;
+  eligible+=frame.eligible;
+  triggered+=frame.originated_at_source && issued;
+  failed+=frame.qualification==Qualification::ParityFailure;
+  slower+=frame.qualification==Qualification::Slower;
+  unsupported+=frame.qualification==Qualification::Unsupported;
+  const bool provider_matched = matches_provider(analysis, i, frame.provider);
+  if (!provider_matched) ++mismatch;
+  if ((issued && (!frame.eligible || !frame.captured || !frame.originated_at_source || frame.issued!=ordinal || frame.settled!=ordinal ||
+                  !frame.ticket || frame.ticket<=previous_ticket)) ||
+      (!issued && (frame.originated_at_source || frame.ticket)) || (frame.captured && frame.settled!=ordinal) ||
+      frame.eligible!=(frame.qualification==Qualification::Matched || frame.qualification==Qualification::Slower)) ++invalid_issue;
+  if (issued) previous_ticket=frame.ticket;
+  changed+=id.arrival.session!=treatment.session || id.model!=treatment.model || !ordinal || ordinal<=previous ||
+    frame.inputs!=first.inputs || frame.input_bytes!=first.input_bytes || frame.output_bytes!=first.output_bytes || frame.crops!=treatment.count ||
+    frame.crops!=first.crops || frame.nearest!=first.nearest || frame.combined!=first.combined || frame.captured!=first.captured;
+  previous=ordinal;
+  auto& population=issued ? device : host;
+  population.record(frame, provider_matched);
+  if (auto found=cpu.find(provider_key(frame.provider));found!=cpu.end()) {
+   population.decision.push_back(found->second);
+   cpu.erase(found);
+  }
+ }
+ const bool matched=total==analysis.provider_frames && !mismatch && !analysis.incomplete_frames && !analysis.mismatched_frames && !changed &&
+                    !invalid_issue && !duplicates && cpu.empty() && !window.layout_changes;
+ const auto& times=window.resize_times;
+ const auto& layout=window.layout;
+ const auto text=[](const auto& chars){return std::string(chars.begin(),std::ranges::find(chars,'\0'));};
+ report.update({
+  {"source_session",first.provider.frame.arrival.session},{"first_ordinal",first.provider.frame.arrival.ordinal},{"last_ordinal",previous},{"configuration",first.provider.frame.model},
+  {"device_ordinal",window.device.ordinal},{"device_name",text(window.device.name)},{"device_uuid",common::types::hex_encode(window.device.uuid)},
+  {"input_addresses",std::vector<std::uintptr_t>(first.inputs.begin(),first.inputs.begin()+first.crops)},
+  {"input_bytes",first.input_bytes},{"output_capacity_bytes",first.output_bytes},
+  {"installations",installs},{"unstable_or_unmatched",changed},{"identity_match",matched},{"provider_mismatches",mismatch},{"invalid_issue_receipts",invalid_issue},
+  {"duplicate_decisions",duplicates},{"unmatched_decisions",cpu.size()},{"nearest",first.nearest},{"combined",first.combined},{"complete_graph",first.captured},
+  {"setup_resize_ns",{{"nearest_combined",times[0]},{"nearest_separate",times[1]},{"bilinear_combined",times[2]},{"bilinear_separate",times[3]}}},
+  {"device_eligible",eligible},{"device_issued",device.count},{"generated_at_source",triggered},{"capability_detail",text(window.reason)},
+  {"failed_parity",failed},{"unsupported",unsupported},{"slower",slower},{"mixed_dispatch",bool(host.count && device.count)},
+  {"comparison_qualified",matched && !failed && eligible==total && device.count==total && !device.missing_clock && !device.decision.empty() && device.accounted>0},
+  {"gpu_clock","CUDA %globaltimer (ns), producer-ready through final selected outputs"},
+  {"detector_clock","Captured forward duration uses the GPU clock. Its host endpoints and detector lag are estimates projected from a trailing GPU sample and host callback. Ordinary forward endpoints use the steady clock directly."},
+  {"metadata_bytes",{{"per_source",sizeof(frameworks::gpu::DeviceFrameGeneration)},{"per_ingress",sizeof(frameworks::gpu::DeviceFrameAdmission)},
+    {"device_control",window.control_bytes},{"pinned_control",window.control_bytes}}},
+  {"placement",{{"pool_read",layout.pool},{"slot_bytes",layout.slot},{"source_bytes",layout.source_bytes},{"view_offset",layout.offset},{"span_bytes",layout.span},
+    {"pitch",layout.pitch},{"grant_alignment",layout.grant_alignment},{"independently_charged",layout.independent_read},{"candidate_alignment",layout.alignment},{"aligned_input_bytes",layout.aligned_input_bytes},{"layout_changes",window.layout_changes},
+    {"writable_bytes",0},{"candidate_supported",false},{"reason","Producer grants only a shared image read through final retirement. No writable disjoint range or stable rotating graph binding is granted."}}},
+  {"resource_scope","Successful owner allocations, count/control registrations and transfers, direct input writes and bindings, and inspectable graph memcpy nodes. Only accounted admissions are summed."},
+  {"compact_registration_calls",nullptr},{"library_allocator_internals",nullptr},{"opaque_kernel_copy_bytes",nullptr},{"ordinary_uncaptured_library_copy_bytes",nullptr},
+  {"host",host.report()},{"device",device.report()}
+ });
+ return report;
+}
 // Join only after application exit. A logical publication, a delivery estimate
 // and a confirmed Wayland presentation remain three independent observations.
-}  // namespace
-nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasurement::Window& measured,const perf::LiveMeasurement::Window& window) {
+nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasurement::Window& measured, const perf::LiveMeasurement::Window& window,
+ const perf::GpuMeasurement::Window* gpu) {
  using Window=perf::AnalysisMeasurement::Window;
  using Arrival=backend::media::capture::SourceArrival;
  using Json=nlohmann::json;
@@ -1133,6 +1274,16 @@ nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasur
   if (record.ready.gpu) ++duplicates;
   record.ready=ready;
  });});
+ // An arrival can have several provider settlements. Attribute quality to
+ // the exact one selected by the physical join, even for a host graph entry.
+ std::map<decltype(provider_key(Window::Provider{})),std::optional<bool>> projected;
+ if (gpu && gpu->count <= gpu->frames.size() && measured.provider_frames <= measured.providers.size()) {
+  for (std::size_t i = 0; i < gpu->count; ++i) {
+   const auto& frame = gpu->frames[i];
+   auto [entry, unique] = projected.emplace(provider_key(frame.provider), frame.captured);
+   if (!unique || !matches_provider(measured, i, frame.provider)) entry->second.reset();
+  }
+ }
  std::map<decltype(Window::Frame{}.key()),Window::Provider> providers;
  each(measured.settled,[&](auto analysis) {join(analysis.frame.arrival,[&](auto& record){
   if (!analysis.frame.valid() || !analysis.settled) ++stale;
@@ -1288,7 +1439,11 @@ nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasur
   const auto newer_analyzed=newer(analyzed.stamp);
   if (!newer_analyzed.is_null() && newer_analyzed>10U) ++newer_misses;
   if (analyzed.stamp>=window.begin_ns && analyzed.stamp<window.end_ns) completions.insert(analyzed.stamp);
-  rows.push_back({{"newer_at_detector",newer(frame.provider.frame.detector_end)},{"newer_at_commit",newer(p.product)},
+  const auto detector_lag = newer(frame.provider.frame.detector_end);
+  const auto endpoint = projected.find(provider_key(frame.provider));
+  const Json estimated = endpoint != projected.end() && endpoint->second.has_value() ? Json(*endpoint->second) : Json(nullptr);
+  rows.push_back({{"detector_end_estimated",estimated},{"newer_at_detector_estimated",detector_lag.is_null() ? Json(nullptr) : estimated},
+   {"newer_at_detector",detector_lag},{"newer_at_commit",newer(p.product)},
    {"newer_at_display",newer(p.stamp)},{"newer_at_analysis_display",newer_analyzed},{"newer_at_release",newer(frame.release)},{"newer_at_analysis_release",newer(frame.analysis_release.settled)},{"session",a.session},{"source_ordinal",a.ordinal},{"source_origin_ns",time(frame.ready.origin)},{"first_ingress_ns",time(a.ingress_ns)},
    {"publication",receipt.publication},{"analyzed_publication",analyzed.publication},{"sampled_slot",receipt.sampled_slot},
    {"sampled_offset",receipt.sampled_offset},{"sampled_span",receipt.sampled_span},{"validated_ns",a.monotonic_ns},{"gpu_ready_ns",time(frame.ready.gpu)},{"detector_end_ns",time(frame.provider.frame.detector_end)},
@@ -1556,7 +1711,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
     {"buffer_extent",{route.buffer_width,route.buffer_height}},{"bgr",route.bgr},{"bytes_per_pixel",route.bytes_per_pixel}};
   }
   if (windows_[i].stage==WorkloadStage::RetainedReader) {
-   if (analysis_ && analysis_->attached.load()) probe["source_to_display"]=report_source_frames(analysis_->windows[i],w);
+   if (analysis_ && analysis_->attached.load()) probe["source_to_display"]=report_source_frames(analysis_->windows[i], w, &gpu_->windows[i]);
    continue;
   }
   if (windows_[i].stage == WorkloadStage::Analysis) {
@@ -1582,7 +1737,8 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
      evidence["crops"].push_back(std::move(crop));
     }
     report_analyzed_presentations(evidence, a, analysis_->coverage, period);
-    evidence["source_to_display"]=report_source_frames(a,w);
+    evidence["gpu"]=report_gpu(gpu_->windows[i],a);
+    evidence["source_to_display"]=report_source_frames(a, w, &gpu_->windows[i]);
     a.readback.for_each([&](auto name, const auto& attempted, const auto& sent, const auto& submit_ns) {
      evidence["readback_planes"][name] = {
       {"calls", attempted.count.load()}, {"attempted_bytes", attempted.bytes.load()}, {"submitted", sent.count.load()}, {"submitted_bytes", sent.bytes.load()}, {"cpu_submission_ns", submit_ns.load()}

@@ -12,9 +12,13 @@ public:
   capture::SourceArrival arrival{};
   std::uint64_t revision{}, product_ns{}, model_generation{}, produced_ns{}, peer{};
  };
+ struct DetectorEnd {
+  std::uint64_t ns;
+  bool estimated;
+ };
  void reset_processing() noexcept;
  bool retire_peer(std::uint64_t now) noexcept;
- void committed(Product product, std::uint64_t detector_end = 0, bool following = true) noexcept;
+ void committed(Product product, DetectorEnd detector = {}, bool following = true) noexcept;
  bool presented(const LiveTiming&, const LivePresentationFeedback&, std::uint64_t now) noexcept;
  void merge(LivePerformance&) const noexcept;
 

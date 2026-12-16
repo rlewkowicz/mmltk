@@ -83,6 +83,8 @@
 #include "src/controller/subsystems/upscale/upscale_system.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "artifact_cursor.h"
 #include "surface_audit.h"
 #include "pixel_audit.h"
@@ -868,11 +870,15 @@ void apply_single_screen_crop(const BrowserHostProcess& process) {
  REQUIRE(rectangle() != first);
  for (int count = 3; count > 0; --count) click("live.crop.remove");
  for (const char* id :
-  {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.apply", "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n",
+  {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n",
    "live.crop.handle.ne", "live.crop.handle.e", "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w"}) {
   INFO(id);
   REQUIRE_FALSE(present(id));
  }
+ const auto apply_enabled = [&] {
+  return std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("id") == "live.crop.apply"; });
+ };
+ REQUIRE(apply_enabled());
  REQUIRE_FALSE(present("live.crop.begin"));
  REQUIRE_FALSE(present("live.crop.undo"));
  click("live.crop.select");
@@ -882,7 +888,11 @@ void apply_single_screen_crop(const BrowserHostProcess& process) {
  click("live.crop.add");
  REQUIRE(rectangle()[2] > 0);
  REQUIRE(present("live.crop.width"));
- REQUIRE(present("live.crop.apply"));
+ REQUIRE(apply_enabled());
+ click("live.crop.add");
+ REQUIRE_FALSE(apply_enabled());
+ click("live.crop.remove");
+ REQUIRE(apply_enabled());
  click("live.crop.select");
  REQUIRE(present("live.crop.select.0"));
  REQUIRE_FALSE(present("live.crop.select.1"));
@@ -1521,7 +1531,7 @@ const std::filesystem::path& PreparedWaylandInputs::sparse() {
 }
 WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, const TerminationMode terminal, std::string profile, const bool diagnostics_enabled, const bool dpi,
  const bool host_to_device, std::string fault, const bool pixels_enabled, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture, backend::media::capture::SourceRate dma_rate,
- bool prefer_copy)
+ bool prefer_copy,LiveBenchmark benchmark)
     : inputs_(std::move(inputs)),
       ordinary_fixture_(ordinary_fixture         ? *ordinary_fixture
                         : profile == "keypoints" ? inputs_->workflows(true).fixture()
@@ -1566,11 +1576,54 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   mmltk::testsupport::write_text_file(explore.custom_compiled_path, "short");
  }
  if (profile_ == "performance" || profile_=="retained-reader") {
+  benchmark_=benchmark;
   performance_ = std::make_unique<PerformanceAudit>(working.path() / "live-samples");
   auto& live = initial_settings.workflows.live;
   if (profile_=="retained-reader") {
    live.enable_model=false;
    live.capture_regions={kPerformanceCrop};
+  } else if (benchmark_.resolution) {
+   namespace rf=backend::models::rfdetr;
+   const auto receipt=latest_wayland_artifact("gpu-dma-execution/live-benchmark-input.json");
+   const auto saved=common::io::DigestedFileContents::Read(receipt,64*1024);
+   const auto selected=nlohmann::json::parse(saved.bytes);
+   const std::filesystem::path weights="output/train/run-0043/model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt";
+   const auto root=receipt.parent_path().parent_path().parent_path().parent_path();
+   performance_model_=root/weights;
+   REQUIRE(selected.at("weights_path").get<std::string>().ends_with(weights.string()));
+   REQUIRE(selected.at("weights_sha256")=="2f6216aca9fc75d03174706434d995a553d8b0ea60004aaf8594acaf3f8a94b6");
+   REQUIRE(selected.at("weights_bytes")==133776081);
+   REQUIRE(selected.at("settings_sha256")=="c6070e1af161fa987f386615fece3e910a4fdd40acf0c755e66735186924b348");
+   REQUIRE(selected.at("model")=="rf-detr-seg-nano");
+   REQUIRE(selected.at("saved_resolution")==312);
+   REQUIRE(selected.at("saved_tracking_enabled")==false);
+   REQUIRE(selected.at("benchmark_resolutions")==nlohmann::json::array({312,384}));
+   REQUIRE(selected.at("crop_counts")==nlohmann::json::array({1,3}));
+   REQUIRE(std::filesystem::file_size(performance_model_)==selected.at("weights_bytes").get<std::uint64_t>());
+   const auto checkpoint=testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings,performance_model_,benchmark_.crops);
+   REQUIRE(checkpoint.at("artifact_sha256")==selected.at("weights_sha256"));
+   REQUIRE(checkpoint.at("preset")==selected.at("model"));
+   REQUIRE(checkpoint.at("masks")==true);
+   selection_receipt_={{"receipt_sha256",common::io::sha256_hex(saved.file.sha256)},{"settings_sha256",selected.at("settings_sha256")},
+     {"weights",weights.string()},{"weights_sha256",checkpoint.at("artifact_sha256")},{"preset",checkpoint.at("preset")},
+     {"masks",checkpoint.at("masks")},{"keypoints",checkpoint.at("keypoints")},{"saved_resolution",selected.at("saved_resolution")}};
+   live.engine=rf::InferenceArtifactKind::TensorRt;
+   live.request.deployment=rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float16};
+   live.request.resolution=static_cast<int>(benchmark_.resolution);
+   performance_device_=live.request.device_id;
+   live.display.tracking.enabled=false;
+   live.capture_regions.clear();
+   const auto& positions=selected.at("saved_crop_placements");
+   REQUIRE(positions.size()==3);
+   for (int center : {0,-500,500}) {
+    const auto& placement=positions.at(live.capture_regions.size());
+    REQUIRE(placement.at("x")==center);
+    REQUIRE(placement.at("y")==0);
+    REQUIRE(placement.at("extent").at("width")==500);
+    REQUIRE(placement.at("extent").at("height")==500);
+    live.capture_regions.push_back({center,0,{500,500}});
+    if (live.capture_regions.size()==benchmark_.crops) break;
+   }
   } else {
   if (const char* count = std::getenv("MMLTK_WAYLAND_SELECTION_CROPS")) {
    if (std::string_view(count) == "1")
@@ -1611,15 +1664,17 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  }
  if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
- // The camera crop workflow exercises one centered region; stitched screen coverage owns the three-region defaults.
+ // The camera workflow exercises one centered region. Stitched screen coverage uses explicit disjoint regions.
  if (profile_ == "keypoints") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma") {
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
   auto& live = initial_settings.workflows.live;
-  if (profile_ != "live-screen") live.capture_regions = {{0, 0, {640, 640}}};
+  if (profile_ == "live-screen") live.capture_regions = {{0,-100,{256,256}}, {-288,205,{256,256}}, {288,205,{256,256}}};
+  if (profile_ == "live-screen-dma") live.capture_regions = {{0, 0, {640, 640}}};
   const bool masks = profile_ == "live-screen-masks";
   if (masks) {
+   live.capture_regions.clear();
    live.display.boxes = false;
    live.display.labels = false;
    live.display.confidence = 0.5F;
@@ -1658,7 +1713,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    CUdevice device{};
    char pci[32]{};
    REQUIRE(cuInit(0) == CUDA_SUCCESS);
-   REQUIRE(cuDeviceGet(&device, 0) == CUDA_SUCCESS);
+   REQUIRE(cuDeviceGet(&device, performance_device_) == CUDA_SUCCESS);
    REQUIRE(cuDeviceGetPCIBusId(pci, sizeof(pci), device) == CUDA_SUCCESS);
    monitor_.render_node = fixture::monitor_render_node(pci);
    if (monitor_.render_node.empty()) {
@@ -1668,8 +1723,14 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   }
   if (profile_ == "live-screen" || performance_) {
    monitor_.stationary = false;
-   monitor_.sequence_marker = true;
+   monitor_.sequence_marker = !benchmark_.resolution;
    monitor_.marker_size = 8;
+   if (benchmark_.resolution) {
+    monitor_.width=1920;
+    monitor_.height=1080;
+    REQUIRE(monitor_.rate.numerator==120);
+    REQUIRE(monitor_.rate.denominator==1);
+   }
   }
   monitor_.review_pattern = profile_ == "live-screen-masks";
   options.pattern = monitor_;
@@ -2466,7 +2527,7 @@ nlohmann::json performance_layout(const BrowserHostProcess& process, const std::
  return process.Inspect({"script", "--script", file.string()}, true, true);
 }
 }  // namespace
-void WaylandSession::RunPerformance(nlohmann::json& retained) {
+void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::json& host_baseline) {
  using backend::media::capture::CaptureTransport;
  using backend::media::capture::DesktopTransport;
  using frameworks::reflection::enum_name;
@@ -2768,7 +2829,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
    throw WorkloadIssue{kind, endpoint};
   };
   while (!companion && last.at("model") != "Model ready") {
-   if (clock::steady_clock_now_ns() - start_capture >= 120'000'000'000ULL) { throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Model ready endpoint did not appear"}; }
+   if (clock::steady_clock_now_ns() - start_capture >= (benchmark_.resolution ? 900'000'000'000ULL : 120'000'000'000ULL)) { throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Model ready endpoint did not appear"}; }
    std::this_thread::sleep_for(std::chrono::milliseconds(100));
    record(process.Inspect({"layout"}, true, true), ran);
   }
@@ -2912,7 +2973,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
     throw WorkloadIssue{WorkloadIssueKind::geometry_unverified, "Indexed crop bounds or capture changed during inspection", std::optional{applying}};
    ordered.push_back(rectangle);
    if (!i) editor = selected;
-   if (selection_crops_) workload["crop_editors"].push_back(applying);
+   if (selection_crops_ || benchmark_.resolution) workload["crop_editors"].push_back(applying);
    workload["before_apply"] = std::move(applying);
   }
   const auto& applying = workload.at("before_apply");
@@ -2933,7 +2994,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
   expected.observe({1, 1}, source_bounds);
   for (std::size_t i = 0; i < placements.size(); ++i) {
    const auto& region = expected.facts().regions.at(i);
-   if ((!selection_crops_ && (region.width != kPerformanceCrop.extent.width || region.height != kPerformanceCrop.extent.height)) ||
+   if ((!selection_crops_ && !benchmark_.resolution && (region.width != kPerformanceCrop.extent.width || region.height != kPerformanceCrop.extent.height)) ||
        ordered.at(i) != nlohmann::json::array({region.x, region.y, region.width, region.height}))
     throw WorkloadIssue{WorkloadIssueKind::geometry_unverified, "Drawn ordered crops differ from configured source-space placements"};
   }
@@ -3258,7 +3319,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
   CUuuid uuid{};
   int driver{};
   REQUIRE(cuInit(0) == CUDA_SUCCESS);
-  REQUIRE(cuDeviceGet(&device, 0) == CUDA_SUCCESS);
+  REQUIRE(cuDeviceGet(&device, performance_device_) == CUDA_SUCCESS);
   REQUIRE(cuDeviceGetUuid(&uuid, device) == CUDA_SUCCESS);
   REQUIRE(cuDriverGetVersion(&driver) == CUDA_SUCCESS);
   const auto period = 1'000'000'000ULL * source_rate[1].get<std::uint64_t>() / source_rate[0].get<std::uint64_t>();
@@ -3337,11 +3398,147 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
    comparison["availability"]["usb_request_completion"]=comparison.at("usb_request_completion");
    comparison["transport_observability"]["usbfs_outstanding"]=nullptr;
   }
-  if (selection_crops_) {
-   comparison["fixture"]["admitted_model"] = admitted_selection_;
+  if (selection_crops_ || benchmark_.resolution) {
+   if (selection_crops_) comparison["fixture"]["admitted_model"] = admitted_selection_;
    comparison["fixture"]["ordered_crops"] = ordered;
    comparison["fixture"]["requested_placements"] = requested;
    comparison["fixture"]["processing"] = "Applied ordered crops with advancing drawn analysis";
+  }
+  if (benchmark_.resolution) {
+   using Entry=backend::media::live::LiveDispatchComparison;
+   auto& fixture=comparison["fixture"];
+   fixture["dispatch_request"]=enum_name(benchmark_.entry);
+   fixture["selection"]=selection_receipt_;
+   fixture["input_pattern"]="Static tiled pixels, advancing sequence and PTS, marker disabled";
+   std::array<char,256> device_name{};
+   REQUIRE(cuDeviceGetName(device_name.data(),static_cast<int>(device_name.size()),device)==CUDA_SUCCESS);
+   fixture["gpu_ordinal"]=performance_device_;
+   fixture["gpu_name"]=device_name.data();
+   if (benchmark_.crops==1 && fixture.at("gpu_name")=="NVIDIA GeForce RTX 3090 Ti")
+    fixture["single_crop_soft_reference_ns"]=2'800'000;
+   bool supported=true,qualified=true,failed_parity=false;
+   auto populations=nlohmann::json::array();
+   REQUIRE(fixture.at("model_sha256")==selection_receipt_.at("weights_sha256"));
+   REQUIRE(source_rate==nlohmann::json::array({120,1}));
+   REQUIRE(input_extent==nlohmann::json::array({1920,1080}));
+   for (const auto& window:comparison.at("windows")) {
+    if (window.at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
+    const auto& evidence=window.at("native").at("analysis");
+    const auto& gpu=evidence.at("gpu");
+    REQUIRE(evidence.at("crops").size()==benchmark_.crops);
+    REQUIRE(evidence.at("incomplete_frames")==0);
+    REQUIRE(evidence.at("mismatched_frames")==0);
+    REQUIRE(gpu.at("overflow")==false);
+    REQUIRE(gpu.at("count").get<std::uint64_t>()>0);
+    REQUIRE(gpu.at("count")==evidence.at("provider_frames"));
+    REQUIRE(gpu.at("nearest")==true);
+    REQUIRE(gpu.at("combined")==true);
+    REQUIRE(gpu.at("identity_match")==true);
+    REQUIRE(gpu.at("device_ordinal")==fixture.at("gpu_ordinal"));
+    REQUIRE(gpu.at("device_name")==fixture.at("gpu_name"));
+    REQUIRE(gpu.at("device_uuid")==fixture.at("gpu_uuid"));
+    REQUIRE(gpu.at("installations")==0);
+    REQUIRE(gpu.at("placement").at("writable_bytes")==0);
+    REQUIRE(gpu.at("placement").at("aligned_input_bytes")>=gpu.at("input_bytes"));
+    REQUIRE(gpu.at("placement").at("layout_changes")==0);
+    const auto issued=gpu.at("device_issued").get<std::uint64_t>();
+    const auto eligible=gpu.at("device_eligible").get<std::uint64_t>();
+    const auto total=gpu.at("count").get<std::uint64_t>();
+    REQUIRE(gpu.at("generated_at_source")==issued);
+    if (issued && gpu.at("placement").at("pool_read")==true) REQUIRE(gpu.at("placement").at("independently_charged")==true);
+    REQUIRE(gpu.at("device").at("count")==issued);
+    REQUIRE(gpu.at("host").at("count")==total-issued);
+    failed_parity|=gpu.at("failed_parity")!=0;
+    if (!eligible) {
+     REQUIRE_FALSE(gpu.at("capability_detail").get<std::string>().empty());
+     REQUIRE(issued==0);
+     REQUIRE(gpu.at("unsupported").get<std::uint64_t>()+gpu.at("failed_parity").get<std::uint64_t>()==total);
+     supported=false;
+    } else if (benchmark_.entry==Entry::Device) {
+     REQUIRE(issued>0);
+     qualified&=gpu.at("comparison_qualified").get<bool>();
+    } else REQUIRE(issued==0);
+    for (const auto* key:{"host","device"}) {
+     const auto& route=gpu.at(key);
+     const auto count=route.at("count").get<std::uint64_t>();
+     if (!count) continue;
+     for (const auto* interval:{"gpu_visible_to_all_detections","gpu_ready_to_dispatch","dispatched_gpu_span","host_dispatch","physical_detector_span"})
+      REQUIRE(route.at(interval).at("count")==count);
+     for (const auto& crop:route.at("gpu_visible_to_crop")) REQUIRE(crop.at("count")==count);
+     const auto accounted=route.at("accounted_admissions").get<std::uint64_t>();
+     REQUIRE(route.at("result_reservation").at("count")==accounted);
+     REQUIRE(route.at("sample_credit_wait").at("count")==route.at("sample_requests"));
+     const auto& activity=route.at("resources");
+     REQUIRE(activity.at("input_allocations")==0);
+     REQUIRE(activity.at("input_binding_changes")==0);
+     REQUIRE(activity.at("result_allocations")==0);
+     REQUIRE(activity.at("compact_readback_replacements")==0);
+     REQUIRE(activity.at("graph_input_copy_bytes")==0);
+     REQUIRE(activity.at("input_writes")==accounted*benchmark_.crops);
+     REQUIRE(activity.at("prepared_bindings")==accounted*benchmark_.crops);
+     if (gpu.at("complete_graph")==true) {
+      for (auto metric:{"selection_pools","output_allocations","count_registrations","control_allocations","control_registrations"})
+       REQUIRE(activity.at(metric)==0);
+     }
+    }
+    const auto& actual=gpu.at(benchmark_.entry==Entry::Device ? "device" : "host");
+    if (eligible) {
+     REQUIRE(actual.at("accounted_admissions").get<std::uint64_t>()>0);
+     REQUIRE(actual.at("decision_evaluation").at("count").get<std::uint64_t>()>0);
+    }
+    populations.push_back({{"native_interval_ns",window.at("native_interval_ns")},{"provider_frames",total},{"eligible",eligible},
+       {"actual",actual},{"fallback_frames",benchmark_.entry==Entry::Device ? total-issued : 0}});
+    unsigned crop_index{};
+    for (const auto& crop:evidence.at("crops")) {
+     REQUIRE(crop.at("source")==ordered.at(crop_index++));
+     REQUIRE(crop.at("provider")==backend::models::rfdetr::inference_backend_spelling(backend::models::rfdetr::InferenceArtifactKind::TensorRt));
+     REQUIRE(crop.at("input_resolution")==benchmark_.resolution);
+     REQUIRE(crop.at("precision")=="Float16");
+     REQUIRE((crop.at("input_scalar")=="Half" || crop.at("input_scalar")=="Float"));
+     REQUIRE(crop.at("masks")==selection_receipt_.at("masks"));
+     REQUIRE(crop.at("keypoints")==selection_receipt_.at("keypoints"));
+     REQUIRE(crop.at("admitted_masks")==crop.at("masks"));
+     REQUIRE(crop.at("admitted_keypoints")==crop.at("keypoints"));
+     REQUIRE(crop.at("artifact_sha256").get<std::string>().size()==64);
+     REQUIRE(crop.at("artifact_sha256")!=selection_receipt_.at("weights_sha256"));
+     const nlohmann::json identity={{"resolution",benchmark_.resolution},{"gpu_uuid",fixture.at("gpu_uuid")},{"driver",driver},
+      {"engine_sha256",crop.at("artifact_sha256")},{"companion_sha256",crop.at("companion_sha256")},{"descriptor_sha256",crop.at("descriptor_sha256")},
+      {"input_scalar",crop.at("input_scalar")},{"score_scalar",crop.at("score_scalar")},{"precision",crop.at("precision")},{"masks",crop.at("masks")},
+      {"keypoints",crop.at("keypoints")},{"proposals",crop.at("proposals")},{"selected",crop.at("selected")},{"source",selection_receipt_}};
+     if (engine_receipt_.is_null()) engine_receipt_=identity;
+     REQUIRE(engine_receipt_==identity);
+    }
+   }
+   REQUIRE_FALSE(engine_receipt_.is_null());
+   fixture["engine"]=engine_receipt_;
+   REQUIRE(populations.size()==perf::capture_window_count);
+   dispatch_receipt_={{"request",enum_name(benchmark_.entry)},{"engine",engine_receipt_},{"regions",ordered},
+     {"input",fixture.at("input_pattern")},{"supported",supported},{"failed_parity",failed_parity},
+     {"windows",std::move(populations)}};
+   if (benchmark_.entry==Entry::Device) {
+    for (auto key:{"engine","regions","input"}) REQUIRE(host_baseline.at(key)==dispatch_receipt_.at(key));
+    REQUIRE(host_baseline.at("request")==enum_name(Entry::Host));
+    REQUIRE(host_baseline.at("windows").size()==perf::capture_window_count);
+    qualified&=supported && !failed_parity && host_baseline.at("supported")==true && host_baseline.at("failed_parity")==false;
+    for (unsigned i=0;i<perf::capture_window_count;++i) {
+     auto& window=dispatch_receipt_["windows"].at(i);
+     const auto& host=host_baseline.at("windows").at(i);
+     REQUIRE(window.at("native_interval_ns")==host.at("native_interval_ns"));
+     REQUIRE(host.at("actual").at("count")==host.at("provider_frames"));
+     window["matched_host"]=host.at("actual");
+     if (qualified) {
+      const auto& reference=host.at("actual").at("gpu_visible_to_all_detections");
+      const auto& generated=window.at("actual").at("gpu_visible_to_all_detections");
+      for (const auto* percentile:{"p50_ns","p95_ns","p99_ns"}) {
+       if (reference.contains(percentile) && generated.contains(percentile))
+        window["device_minus_host_ns"][percentile]=generated.at(percentile).get<std::int64_t>()-reference.at(percentile).get<std::int64_t>();
+      }
+     }
+    }
+    dispatch_receipt_["comparison_qualified"]=qualified;
+    dispatch_receipt_["result"]=failed_parity ? "failed parity" : !supported ? "unsupported" : qualified ? "matched" : "partial dispatch";
+   }
+   comparison["dispatch"]=dispatch_receipt_;
   }
   if (admitted_screen) comparison["fixture"]["screen_source"] = workload.at("screen_source");
   REQUIRE_FALSE(comparison.at("windows").empty());
@@ -3358,6 +3555,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
   }
   if (!retained.is_null()) comparison["retained_reader"]=retained;
   write_report(comparison);
+  if (benchmark_.resolution) REQUIRE(dispatch_receipt_.at("failed_parity")==false);
   if (!screen_ && policy.at("camera").at("active_input")!=true)
    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"active external HDMI timing is unavailable"};
   if (!full) {

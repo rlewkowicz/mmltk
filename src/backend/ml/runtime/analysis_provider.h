@@ -1,6 +1,10 @@
 #pragma once
 #include "src/frameworks/gpu/image/image_geometry.h"
 #include "src/common/math/checked_arithmetic.h"
+#include <array>
+#include <meta>
+#include "mmltk/frameworks/reflection/materializer.h"
+#include <string>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -15,6 +19,34 @@
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/detector_execution.h"
 namespace mmltk::backend::ml::runtime {
+// Optional synchronous observation of operations at their owning sites.
+// No provider stores the observer or submits it with asynchronous work.
+struct AnalysisActivity final {
+ std::uint64_t input_allocations{},input_binding_changes{},result_allocations{},output_allocations{},selection_pools{},count_registrations{};
+ std::uint64_t control_allocations{},control_registrations{},compact_readback_replacements{},compact_replacement_bytes{};
+ std::uint64_t input_reuse_dependencies{},prepared_bindings{},input_writes{};
+ std::uint64_t count_readback_bytes{},descriptor_upload_bytes{},receipt_readback_bytes{},graph_copy_bytes{},graph_input_copy_bytes{};
+ inline static thread_local AnalysisActivity* current{};
+ class Scope final {
+  AnalysisActivity* previous_;
+ public:
+  explicit Scope(AnalysisActivity* observer) noexcept : previous_(std::exchange(current,observer)) {}
+  ~Scope() {current=previous_;}
+  Scope(const Scope&)=delete;
+  Scope& operator=(const Scope&)=delete;
+ };
+};
+inline constexpr auto kAnalysisActivityMembers=frameworks::reflection::materialize<AnalysisActivity>([]<class,class Fields>() consteval {
+ return Fields::members;
+});
+constexpr AnalysisActivity& operator+=(AnalysisActivity& total,const AnalysisActivity& next) noexcept {
+ template for (constexpr auto field:kAnalysisActivityMembers) total.[:field:] += next.[:field:];
+ return total;
+}
+template<class Visitor>
+constexpr void visit_analysis_activity(const AnalysisActivity& activity,Visitor&& visit) {
+ template for (constexpr auto field:kAnalysisActivityMembers) visit(std::meta::identifier_of(field),activity.[:field:]);
+}
 struct AnalysisIdentity final {
  std::uint64_t operation = 0U;
  std::uint64_t source = 0U;
@@ -42,6 +74,19 @@ struct AnalysisCompletion final {
  // A recorded event on the selected device may come from its default stream (handle zero).
  [[nodiscard]] constexpr bool valid() const noexcept { return device >= 0 && event != 0U; }
 };
+// A retained model input belongs to one exclusively installed lane. The Live
+// worker settles every branch before borrowing any of these destinations again.
+struct AnalysisInput final {
+ RuntimeTensorBuffer tensor{};
+ std::array<float,3> mean{}, stddev{};
+};
+struct CapturedAnalysis final {
+ std::uintptr_t inference{}, selection{};
+ std::int64_t* count_readback{};
+ std::shared_ptr<void> scratch{};
+ AnalysisAnnotationStorage product{};
+ std::string refusal{};
+};
 struct AnalysisRequest final {
  AnalysisIdentity identity{};
  std::uint64_t captured_ns = 0U;
@@ -53,6 +98,9 @@ struct AnalysisRequest final {
  std::span<AnalysisAnnotationStorage> annotations{};
  std::stop_token cancellation{};
  bool measure_detector{};
+ // A nonzero address identifies the final input written on the consumer's
+ // ordered stream, never an intermediate crop.
+ const void* prepared_input{};
 };
 class AnalysisProvider;
 class AnalysisResult final {
@@ -111,6 +159,10 @@ public:
  [[nodiscard]] virtual AnalysisCatalog catalog() const noexcept { return {}; }
  // Storage for one admitted region, including only the model's actual output heads.
  [[nodiscard]] virtual AnalysisOutputCapacity capacity(AnalysisRegion) const noexcept { return {}; }
+ [[nodiscard]] virtual AnalysisInput AcquireInput(std::uintptr_t) { return {}; }
+ [[nodiscard]] virtual CapturedAnalysis Capture(const AnalysisInput&, AnalysisAnnotationStorage) {
+  return {.refusal = "Provider does not supply retained TensorRT bindings"};
+ }
  [[nodiscard]] AnalysisResult Analyze(const AnalysisRequest& request) noexcept {
   std::shared_ptr<AnalysisProvider> owner = weak_from_this().lock();
   const std::uint64_t generation = ClaimIssuing(bool(owner), request.annotations);

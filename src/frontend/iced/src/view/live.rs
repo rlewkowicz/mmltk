@@ -4312,6 +4312,40 @@ mod tests {
         assert_eq!(average.y, compact.y);
         assert!(running.labels.iter().any(|label| label == "2s update"));
         assert!(running.labels.iter().any(|label| label == "Compact"));
+        let mut projected = snapshot.clone();
+        let metric = |ms, averageestimated, latestestimated| crate::generated::LiveTimingValue {
+            latestms: Some(ms),
+            averagems: ms,
+            samples: 2,
+            latestestimated,
+            averageestimated,
+        };
+        let span = &mut projected.performance.timing;
+        span.between = metric(20.0, false, false);
+        span.meanintervalms = Some(20.0);
+        span.before = metric(1.0, true, false);
+        span.detector = metric(2.0, false, false);
+        span.post = metric(3.0, true, false);
+        span.sourcetodetector = metric(3.0, true, false);
+        span.sourcetoproduct = metric(6.0, false, false);
+        span.screen = metric(4.0, false, true);
+        span.sourcetodisplay = metric(10.0, false, true);
+        let mut quality = performance::Component::default();
+        for (average, expected) in [
+            (true, ["≈ 1.00 ms", "2.00 ms", "≈ 3.00 ms", "4.00 ms", "≈ 17.00 ms", "14.00 ms", "10.00 ms"]),
+            (false, ["1.00 ms", "2.00 ms", "3.00 ms", "≈ 4.00 ms", "17.00 ms", "14.00 ms", "≈ 10.00 ms"]),
+        ] {
+            quality.set(performance::Preference::Average, average);
+            let observed = tree.visit(quality.view(Some(&projected)), false);
+            for value in expected {
+                assert!(observed.labels.iter().any(|s| s == value), "{value}");
+            }
+        }
+        projected.performance.timing.sourcetodetector.latestestimated = true;
+        projected.performance.timing.sourcetodetector.latestms = None;
+        let missing = tree.visit(quality.view(Some(&projected)), false);
+        assert!(missing.labels.iter().any(|s| s == "—"));
+        assert!(!missing.labels.iter().any(|s| s == "≈ —" || s.contains("17.00 ms")));
         snapshot.performance.timing.screen.samples = 1;
         snapshot.performance.timing.screen.averagems = 73.25;
         snapshot.performance.timing.screen.averageestimated = true;
@@ -4397,6 +4431,7 @@ mod tests {
         draft.workflows.live.enablemodel = true;
         draft.workflows.live.request.weightspath = "/custom/keypoints.pt".into();
         snapshot.admittedmodel = Some(crate::generated::LiveReadyModel {
+            dispatch: None,
             deployment: None,
             model: crate::generated::LiveModelSelection {
                 deployment: None,
@@ -4753,10 +4788,10 @@ mod tests {
             "live.crop.width",
             "live.crop.height",
             "live.crop.center",
-            "live.crop.apply",
         ] {
             assert!(!empty.bounds.contains_key(&widget::Id::new(id)));
         }
+        assert!(empty.bounds.contains_key(&widget::Id::new("live.crop.apply")));
         let Message::Crop(owner, edit @ CropEdit::Add) = picker.click(strip(), "live.crop.add")
         else {
             panic!("add to empty draft")
@@ -5015,7 +5050,7 @@ mod tests {
         else {
             panic!("missing first draw");
         };
-        assert_eq!(initial.region, capture.capture.committed);
+        assert_eq!(initial.regions, [capture.capture.committed.clone()]);
         component
             .update(
                 &model,
@@ -5081,7 +5116,7 @@ mod tests {
         else {
             panic!("same geometry lost draft");
         };
-        assert_eq!(draft.region.width, 319);
+        assert_eq!(draft.regions[0].width, 319);
         let apply = model
             .begin_intent(ApplicationIntentEndpoint::LiveApplyCrop)
             .unwrap();
@@ -5107,7 +5142,7 @@ mod tests {
         else {
             panic!("missing retry");
         };
-        assert_eq!(crop.region.width, 319);
+        assert_eq!(crop.regions[0].width, 319);
         assert_eq!(crop.identity, capture.capture.identity);
         drop(next_read);
         presentation_surface::reset_test_releases();

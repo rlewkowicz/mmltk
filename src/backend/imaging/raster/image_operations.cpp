@@ -1,3 +1,5 @@
+#include <cmath>
+#include <limits>
 #include <cuda_runtime.h>
 #include <cstddef>
 #include <cstdint>
@@ -64,6 +66,27 @@ std::int32_t launch_bgr_split_to_planar_float(const std::uint8_t* src, const std
  const std::uint32_t dst_width, const std::uint32_t dst_height, const std::uintptr_t stream) {
  return static_cast<std::int32_t>(
   detail::launch_bgr_to_planar(src, src_pitch_bytes, src_width, src_height, dst, dst_width, dst_height, PlanarRgbType::Float32, nullptr, reinterpret_cast<cudaStream_t>(stream)));
+}
+bool valid_planar_crops(const PlanarTransform& plan, std::span<const PlanarCrop> regions) noexcept {
+ using Order = frameworks::gpu::SourceChannels;
+ if ((plan.order != Order::Rgb && plan.order != Order::Bgr) || regions.empty() || regions.size() != plan.count || regions.size() > 65535U ||
+     (plan.type != PlanarRgbType::Float16 && plan.type != PlanarRgbType::Float32) || !plan.target ||
+     std::uint64_t{plan.target} * plan.target > UINT32_MAX || !plan.height || !plan.width ||
+     plan.pitch < std::size_t{plan.width} * 3 || plan.pitch > SIZE_MAX / plan.height) return false;
+ for (unsigned i = 0; i < 3; ++i)
+  if (!std::isfinite(plan.mean[i]) || !std::isfinite(plan.stddev[i]) || plan.stddev[i] <= 0) return false;
+ const auto bytes = plan.type == PlanarRgbType::Float16 ? 2U : 4U;
+ const auto span = std::size_t{plan.target} * plan.target * bytes * 3;
+ for (auto i = regions.begin(); i != regions.end(); ++i) {
+  const auto address = reinterpret_cast<std::uintptr_t>(i->output);
+  if (!address || address % bytes || i->bytes < span || address > UINTPTR_MAX - span || !i->width || !i->height ||
+      std::uint64_t{i->x} + i->width > plan.width || std::uint64_t{i->y} + i->height > plan.height) return false;
+  for (auto j = regions.begin(); j != i; ++j) {
+   const auto previous = reinterpret_cast<std::uintptr_t>(j->output);
+   if (address < previous + span && previous < address + span) return false;
+  }
+ }
+ return true;
 }
 std::int32_t launch_bgr_to_normalized_planar_rgb(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, void* dst, std::uint32_t dst_width,
  std::uint32_t dst_height, PlanarRgbType type, PlanarRgbNormalization normalization, std::uintptr_t stream, frameworks::gpu::SourceChannels order) {

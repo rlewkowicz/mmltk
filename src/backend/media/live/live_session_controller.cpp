@@ -67,8 +67,8 @@ void LiveMediaDataPlane::publish_manual_overlay(ManualOverlayDocumentSnapshot sn
 void LiveMediaDataPlane::clear_manual_overlay(const std::uint32_t width, const std::uint32_t height) { impl_->clear_manual_overlay(width, height); }
 LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig config) {
  if (!config.preferred_crop.valid()) throw std::invalid_argument("Live capture crop dimensions must be positive");
- if (config.crop_placements.size() > ml::runtime::kMaximumAnalysisRegions || std::ranges::any_of(config.crop_placements, [](const auto& crop) { return !crop.extent.valid(); }))
-  throw std::invalid_argument("Live crop layout has invalid dimensions or too many regions");
+ if (config.crop_placements.size() > ml::runtime::kMaximumAnalysisRegions)
+  throw std::invalid_argument("Live crop layout has too many regions");
  if (config.source == LiveSource::Screen && !config.output_capacity.valid()) throw std::invalid_argument("Live Screen requires a receiver capacity");
  if (config.source == LiveSource::VideoDevice && !config.output_capacity.valid()) config.output_capacity = {config.capture.width, config.capture.height};
  if (!config.policies || !config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.raw_history_slots == 0U || config.analysis_slots == 0U ||

@@ -120,8 +120,9 @@ TEST_CASE("Packaged selector settings reload the saved model and exact crop plac
    CHECK(std::cmp_equal(live.request.resolution, artifact == generated ? rf::model_presets().front().resolution : 64));
    CHECK(model.at("resolution") == live.request.resolution);
    CHECK(model.at("queries") == (artifact == generated ? 300 : 6));
-   const auto expected = count == 3 ? media::kDefaultLiveCropPlacements : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
-   CHECK(live.capture_regions == expected);
+   const auto expected=count==1 ? std::vector{media::LiveCropPlacement{0,0,media::kDefaultLiveCrop}} :
+      std::vector<media::LiveCropPlacement>{{0,0,{256,256}},{-256,0,{256,256}},{256,0,{256,256}}};
+   CHECK(live.capture_regions==expected);
   }
  }
 }
@@ -178,6 +179,15 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
   timing.seekp(offsetof(Packing, windows));
   timing.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
   timing.close();
+ }
+ using Gpu=backend::media::live::performance::GpuMeasurement;
+ const auto companion=path.string()+".gpu";
+ REQUIRE(std::filesystem::file_size(companion)==sizeof(Gpu));
+ {
+  auto gpu=measurement_file(companion);
+  std::uint64_t version{};
+  gpu.read(reinterpret_cast<char*>(&version),sizeof(version));
+  REQUIRE(version==Gpu::signature);
  }
  using Analysis = backend::media::live::performance::AnalysisMeasurement;
  const auto coverage = measured ? GENERATE(0U, 1U, 9U) : 0U;
@@ -410,9 +420,11 @@ TEST_CASE("Physical evidence pairs preview and analyzed revisions with independe
  if (mode=="lost clock") analyzed.composition=0;
  if (mode!="missing") measurement->releases.add(analyzed);
  if (mode=="duplicate") measurement->releases.add(analyzed);
- const auto result=PerformanceAudit::report_source_frames(*measurement,*interval);
+ const auto result=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
  const auto& frame=result.at("frames").front();
  CHECK(frame.at("external_release_ns")==118);
+ CHECK(frame.at("detector_end_estimated").is_null());
+ CHECK(frame.at("newer_at_detector_estimated").is_null());
  CHECK(frame.at("composition_ns")==110);
  CHECK(frame.at("analyzed_revision")==42);
  CHECK(result.at("coverage_complete")==bool(mode=="none"));
@@ -423,17 +435,142 @@ TEST_CASE("Physical evidence pairs preview and analyzed revisions with independe
   measurement->physical.entries[1].stamp=1200;
   measurement->physical.entries[2].stamp=1201;
   measurement->physical.entries[3].stamp=1202;
-  const auto censored=PerformanceAudit::report_source_frames(*measurement,*interval);
+  const auto censored=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
   CHECK(censored.at("frames").front().at("newer_at_analysis_display").is_null());
   CHECK_FALSE(censored.at("budget_pass").get<bool>());
   measurement->trailing.add({7,2,1100,1090});
   measurement->trailing.add({7,3,1100,1090});
   measurement->trailing.add({8,1,1110,1100});
   measurement->trailing.add({7,4,1300,1290});
-  const auto drained=PerformanceAudit::report_source_frames(*measurement,*interval);
+  const auto drained=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
   CHECK(drained.at("frames").front().at("newer_at_analysis_display")==2);
   CHECK(drained.at("newer_unknown")==0);
  } else CHECK(result.at("budget_pass")==false);
+}
+TEST_CASE("Live benchmark joins each provider and partitions every dispatch observation","[workspace][audit][performance]") {
+ namespace live=backend::media::live;
+ namespace perf=live::performance;
+ using Qualification=live::LiveQualification;
+ auto gpu=std::make_unique<perf::GpuMeasurement::Window>();
+ auto measured=std::make_unique<perf::AnalysisMeasurement::Window>();
+ const perf::AnalysisMeasurement::Treatment treatment{.session=7,.model=5,.installation=3,.count=1};
+ enum class Mode { Qualified, Mixed, Identity, Settled, InvalidIssue, Unsupported, Failed, Overflow, Resources, Slower, Ordinary };
+ const auto mode=GENERATE(Mode::Qualified,Mode::Mixed,Mode::Identity,Mode::Settled,Mode::InvalidIssue,Mode::Unsupported,Mode::Failed,Mode::Overflow,Mode::Resources,Mode::Slower,Mode::Ordinary);
+ for (std::uint64_t ordinal=1;ordinal<=3;++ordinal) {
+  const backend::media::capture::SourceArrival arrival{7,ordinal,100*ordinal,100*ordinal-1};
+  measured->observe(treatment,arrival,arrival.monotonic_ns+20,arrival.monotonic_ns+30,true);
+  auto& frame=gpu->frames[gpu->count++];
+  frame.provider=measured->providers[ordinal-1];
+  measured->arrivals.add(arrival);
+  measured->settled.add(frame.provider);
+  frame.admission.observed=true;
+  frame.admission.sample_requested=true;
+  frame.admission.sample_ns=10*ordinal;
+  frame.admission.result_ns=20*ordinal;
+  frame.admission.arm_ns=30*ordinal;
+  frame.admission.forward_ns=40*ordinal;
+  frame.queue_ns=50*ordinal;
+  frame.submit_ns=60*ordinal;
+  frame.ready_to_dispatch_ns=70*ordinal;
+  frame.elapsed_ns=frame.crop_ns[0]=80*ordinal;
+  frame.crops=1;
+  frame.captured=mode!=Mode::Ordinary;
+  frame.settled=frame.captured ? ordinal : 0;
+  const bool unsupported=mode==Mode::Unsupported || mode==Mode::Ordinary;
+  frame.eligible=!unsupported && mode!=Mode::Failed;
+  frame.qualification=unsupported ? Qualification::Unsupported : mode==Mode::Failed ? Qualification::ParityFailure :
+                      mode==Mode::Slower ? Qualification::Slower : Qualification::Matched;
+  frame.inputs[0]=1024;
+  frame.input_bytes=884736;
+  if (frame.eligible && (mode!=Mode::Mixed || ordinal==1)) {
+   frame.ticket=ordinal;
+   frame.originated_at_source=true;
+   frame.issued=ordinal;
+  }
+  gpu->decisions.add({frame.provider,90*ordinal});
+ }
+ if (mode==Mode::Overflow) gpu->count=gpu->frames.size()+1;
+ if (mode==Mode::Identity) ++gpu->frames[1].provider.frame.arrival.ingress_ns;
+ if (mode==Mode::Settled) ++gpu->frames[1].provider.settled;
+ if (mode==Mode::InvalidIssue) ++gpu->frames[1].issued;
+ if (mode==Mode::Resources) {
+  auto& activity=gpu->frames[1].admission.activity;
+  activity.count_registrations=1;
+  activity.input_allocations=1;
+  activity.graph_input_copy_bytes=512;
+  activity.selection_pools=1;
+ }
+ const auto report=PerformanceAudit::report_gpu(*gpu,*measured);
+ auto interval=std::make_unique<perf::LiveMeasurement::Window>();
+ interval->begin_ns=10;
+ interval->end_ns=1000;
+ const auto source=PerformanceAudit::report_source_frames(*measured,*interval,gpu.get());
+ const auto& frame=source.at("frames").at(1);
+ CHECK(frame.at("detector_end_ns")==220);
+ CHECK(frame.at("newer_at_detector")==0);
+ if (mode==Mode::Overflow || mode==Mode::Identity || mode==Mode::Settled) {
+  CHECK(frame.at("detector_end_estimated").is_null());
+  CHECK(frame.at("newer_at_detector_estimated").is_null());
+ } else {
+  CHECK(frame.at("detector_end_estimated")==bool(mode!=Mode::Ordinary));
+  CHECK(frame.at("newer_at_detector_estimated")==bool(mode!=Mode::Ordinary));
+ }
+ if (mode == Mode::Qualified) {
+  interval->end_ns = 310;
+  const auto censored = PerformanceAudit::report_source_frames(*measured, *interval, gpu.get());
+  const auto& last = censored.at("frames").back();
+  CHECK(last.at("detector_end_estimated") == true);
+  CHECK(last.at("newer_at_detector").is_null());
+  CHECK(last.at("newer_at_detector_estimated").is_null());
+  ++measured->providers[1].settled;
+  const auto mismatched = PerformanceAudit::report_source_frames(*measured, *interval, gpu.get());
+  CHECK(mismatched.at("frames").at(1).at("detector_end_estimated").is_null());
+ }
+ if (mode==Mode::Overflow) {
+  CHECK(report.at("overflow")==true);
+  CHECK(report.at("comparison_qualified")==false);
+  return;
+ }
+ if (mode==Mode::Identity || mode==Mode::Settled || mode==Mode::InvalidIssue) {
+  CHECK(report.at("identity_match")==false);
+  CHECK(report.at("comparison_qualified")==false);
+  return;
+ }
+ REQUIRE(report.at("identity_match")==true);
+ for (auto route : {"host","device"}) {
+  const auto& population=report.at(route);
+  const auto& clocks=population.at("detector_endpoints");
+  CHECK(clocks.at("unknown")==0);
+  CHECK(clocks.at(mode==Mode::Ordinary ? "direct" : "projected")==population.at("count"));
+ }
+ CHECK(report.at("placement").at("writable_bytes")==0);
+ if (mode==Mode::Mixed) {
+  CHECK(report.at("mixed_dispatch")==true);
+  CHECK(report.at("comparison_qualified")==false);
+  for (auto key:{"host_dispatch","gpu_visible_to_all_detections","validated_arrival_to_issue","decision_evaluation",
+                "physical_detector_span","result_reservation","sample_credit_wait","gpu_ready_to_dispatch","dispatched_gpu_span"}) {
+   CHECK(report.at("host").at(key).at("count")==2);
+   CHECK(report.at("device").at(key).at("count")==1);
+  }
+  CHECK(report.at("host").at("gpu_visible_to_crop").front().at("maximum_observed_ns")==240);
+  CHECK(report.at("device").at("gpu_visible_to_crop").front().at("maximum_observed_ns")==80);
+ } else if (mode==Mode::Failed || mode==Mode::Unsupported || mode==Mode::Ordinary) {
+  CHECK(report.at("comparison_qualified")==false);
+  CHECK(report.at(mode==Mode::Failed ? "failed_parity" : "unsupported")==3);
+  CHECK(report.at("host").at("count")==3);
+  CHECK(report.at("device").at("count")==0);
+ } else if (mode==Mode::Resources) {
+  const auto& activity=report.at("device").at("resources");
+  CHECK(activity.at("input_allocations")==1);
+  CHECK(activity.at("input_binding_changes")==0);
+  CHECK(activity.at("count_registrations")==1);
+  CHECK(activity.at("graph_input_copy_bytes")==512);
+  CHECK(activity.at("selection_pools")==1);
+ } else {
+  CHECK(report.at("comparison_qualified")==true);
+  CHECK(report.at("device_issued")==3);
+  CHECK(report.at("slower")==static_cast<unsigned>(mode==Mode::Slower)*3);
+ }
 }
 TEST_CASE("Controlled products join exact operation windows and late physical restoration","[workspace][audit][performance]") {
  namespace perf=backend::media::live::performance;
@@ -472,7 +609,7 @@ TEST_CASE("Controlled products join exact operation windows and late physical re
    w->operations.add({7,fault=="other source"?4U:i,{i,1200,1230,fault=="no timing"?0U:13U,48,48,Restore,4096}});
   }
  }
- const auto report=PerformanceAudit::report_source_frames(*w,*bounds);
+ const auto report=PerformanceAudit::report_source_frames(*w, *bounds, nullptr);
  const auto& evidence=report.at("treatment_evidence");
  CHECK(evidence.at("direct_sample")=="measured");
  CHECK(evidence.at("final_output")=="measured");

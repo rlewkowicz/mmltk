@@ -129,12 +129,21 @@ the last GPU read and returns it through the original stream. Same-device
 conversion writes the required destination once. Cross-device direct capture
 requires verified write-only publication and return.
 
-Screen and camera start with saved crop regions bounded by the source and
-receiver. Each region has independent retained inference execution and input
-storage. The regions share a captured frame; results join in common coordinates
-and overlapping duplicate detections are suppressed. Editing previews the full
-source and pauses inference. Applying or cancelling resumes the combined product
-on the same session, retaining engines for existing regions.
+Screen and camera use the full admitted source until the user configures
+crops. Explicit regions fit the source and receiver and have disjoint interiors.
+Editing previews the full source and pauses inference. Invalid saved layouts
+remain editable with their original offsets and sizes. Applying an empty layout
+restores full-source processing. Applying or cancelling a valid edit resumes
+processing on the same session and retains compatible engines.
+
+Live analyzes one complete source generation at a time and replaces waiting
+input with the newest ready generation. Every region uses the same configuration
+and source. Persistent execution prepares each final model input directly and
+joins results in source coordinates with duplicate suppression. GPU-triggered
+detection requires verified source visibility, complete inference and
+independent capture progress.
+The completed image and detections travel together through decisions and
+publication within ten newer source frames.
 Holding a result preserves it for inspection while capture continues. Stopping
 preserves the last processed image for editing and upscaling. Readers retain
 their images across capture GPU changes.

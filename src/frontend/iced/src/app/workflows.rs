@@ -2594,8 +2594,7 @@ mod tests {
                 if pending == ApplicationIntentEndpoint::LiveApplyCrop {
                     let crop = LiveCrop {
                         identity: state.capture.identity.clone(),
-                        region: state.capture.defaultcrop.clone(),
-                        regions: Vec::new(),
+                        regions: vec![state.capture.defaultcrop.clone()],
                     };
                     assert_eq!(
                         intent,
@@ -2706,8 +2705,7 @@ mod tests {
                 old.correlation,
                 LiveCrop {
                     identity: identity.clone(),
-                    region: draft,
-                    regions: Vec::new(),
+                    regions: vec![draft],
                 }
             )
             .record
@@ -2774,8 +2772,7 @@ mod tests {
         assert_ne!(correlation, old.correlation);
         let committed = LiveCrop {
             identity,
-            region: state.capture.committed,
-            regions: Vec::new(),
+            regions: vec![state.capture.committed],
         };
         assert_eq!(
             sent[0],

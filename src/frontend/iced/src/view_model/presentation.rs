@@ -119,6 +119,7 @@ fn matching_live_image(state: &LiveSnapshot, image: &LiveImageMetadata) -> bool 
             && image.capture.identity == state.capture.identity
             && image.capture.sourceextent == state.capture.sourceextent
             && image.capture.sampled == state.capture.committed
+            && image.capture.cropregions == state.capture.regions
     } else {
         true
     }

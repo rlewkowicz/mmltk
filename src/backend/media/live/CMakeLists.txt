@@ -15,6 +15,8 @@ mmltk_register_ordinary_sources(
     live_held_renderer.cpp
     live_detection_policy.cpp
     live_capture.cpp
+    live_gpu_pipeline.cpp
+    live_gpu_pipeline.cu
     live_measurement.cpp
     live_display_timing.cpp
     live_tracker.cpp
@@ -34,6 +36,7 @@ mmltk_register_private_headers(
     detail/live_decision_worker.h
     detail/live_tracker.h
     detail/live_analyzer_worker.h
+    detail/live_gpu_pipeline.h
     detail/live_performance.h
     detail/analysis_frame.h
     detail/live_compositor_owner.h
@@ -76,6 +79,9 @@ target_link_libraries(mmltk_backend_media_live
         mmltk::common::system
         mmltk::common::types
 )
+
+mmltk_target_cuda_architectures(mmltk_backend_media_live)
+set_target_properties(mmltk_backend_media_live PROPERTIES CUDA_SEPARABLE_COMPILATION ON CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 
 # The opt-in desktop acceptance ingress and owning media cases share one fixture.
 add_library(mmltk_backend_media_live_capture_fixture STATIC EXCLUDE_FROM_ALL)
