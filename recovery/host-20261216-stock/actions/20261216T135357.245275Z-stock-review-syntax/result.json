@@ -1,0 +1,18 @@
+{
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "kernel": "7.3.9-200.fc44.x86_64",
+  "status": "passed",
+  "command": [
+    "/optimize-drivers/scripts/check-syntax"
+  ],
+  "started_utc": "2026-12-16T13:53:57.281401+00:00",
+  "timeout_seconds": 90.0,
+  "log": "/optimize-drivers/state/actions/20261216T135357.245275Z-stock-review-syntax/output.log",
+  "started_monotonic": 1126.510510849,
+  "id": "44ec11f77e9a41bfb6358b20b76af4f1",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:53:57.801398+00:00",
+  "elapsed_seconds": 0.52
+}

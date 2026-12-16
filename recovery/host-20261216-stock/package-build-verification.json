@@ -1,0 +1,37 @@
+{
+  "utc": "2026-12-16T14:12:53.515430+00:00",
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "status": "candidate-built-and-file-identities-verified; not enrolled or runtime-qualified",
+  "build_action": "/optimize-drivers/state/actions/20261216T134044.187427Z-build-dma-current-topology",
+  "directory": "/home/ryan/Repos/win/cplusplusloader/build/gpu-dma/b0c8a8e59106315a5742a8d68906af751f8040c07e377bf8f9f8793f4938213b",
+  "manifest_sha256": "772a6b6bdc873887c6622301a455df3ac24cd41a6f2d3da356cb45ad65236e90",
+  "release": "7.3.9-200.fc44.mmltk.2dd89fb1.x86_64",
+  "binary_selection": "2dd89fb187f985f27dcf620ff4dc103ff340118a019cf183e844692c2d72b13e",
+  "driver": {
+    "abi": 1,
+    "frozen_build_drm_sha256": "47a7ac57a4c73e7c29832d9358d788e332c9ef9dc71617316264388a3a2ff5aa",
+    "frozen_drm_sha256": "d4e0872b2c6be015e5374c4ee36c277530ea8f324d0014699e8da293ef185d1a",
+    "pci": [
+      "0000:01:00.0",
+      "0000:08:00.0"
+    ],
+    "source": "signed RPM Fusion kmod source xorg-x11-drv-nvidia-kmodsrc-3:620.85.02-1.fc44.x86_64",
+    "version": "620.85.02"
+  },
+  "live_gpu_identities": {
+    "GPU-53a65b68-218f-c423-e51f-8f070ceb8312": "0000:01:00.0",
+    "GPU-04b3c307-36b3-2b33-1680-d756bd4d9726": "0000:08:00.0"
+  },
+  "verified_files": 5196,
+  "verified_bytes": 776729658,
+  "old_enrolled_manifest_unchanged": "8c04f9a3b68f1d2764036d7faaa207712f949a976f1ec645c6083d23f1b9fbcd",
+  "grub": {
+    "saved_entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64",
+    "boot_success": "1",
+    "boot_indeterminate": "0"
+  },
+  "enrolled": false,
+  "trial_armed": false,
+  "physical_dma_qualified": false,
+  "application_final_validation": "pending"
+}

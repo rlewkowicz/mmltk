@@ -1,0 +1,19 @@
+{
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "kernel": "7.3.9-200.fc44.x86_64",
+  "status": "passed",
+  "command": [
+    "python3",
+    "state/postboot-review/5dfd0920-6177-44e5-b56d-d0d9eb39f580/verify-built-package.py"
+  ],
+  "started_utc": "2026-12-16T14:12:52.826759+00:00",
+  "timeout_seconds": 600.0,
+  "log": "/optimize-drivers/state/actions/20261216T141252.802235Z-verify-current-topology-package/output.log",
+  "started_monotonic": 2262.055853052,
+  "id": "d4ba05873a274c4aa2230f310e0c2251",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T14:12:53.534058+00:00",
+  "elapsed_seconds": 0.707
+}

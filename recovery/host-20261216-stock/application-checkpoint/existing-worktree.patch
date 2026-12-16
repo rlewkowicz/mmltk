@@ -1,0 +1,1256 @@
+diff --git a/platform/gpu-dma/build-package b/platform/gpu-dma/build-package
+index 99f8c96bc..857b2a85e 100644
+--- a/platform/gpu-dma/build-package
++++ b/platform/gpu-dma/build-package
+@@ -17,6 +17,16 @@ LOCK = json.loads((PACKAGE / "sources.lock.json").read_text())
+ KERNEL = LOCK["sources"]["linux-dmabuf"]
+ DRIVER = LOCK["sources"]["exporter"]
+ JOBS = int(sys.argv[1])
++REQUEST_PATH = Path(sys.argv[3]) if len(sys.argv) > 3 else None
++REQUEST = json.loads(REQUEST_PATH.read_text()) if REQUEST_PATH else None
++STOCK = None
++if REQUEST:
++    request_digest = hashlib.sha256(REQUEST_PATH.read_bytes()).hexdigest()
++    STOCK = CACHE / ("stock-" + request_digest)
++    prepared = json.loads((STOCK / "prepared.json").read_text())
++    if prepared["request_sha256"] != request_digest or prepared["request"] != REQUEST:
++        raise RuntimeError("stock source preparation belongs to another request")
++    DRIVER = dict(DRIVER, version=REQUEST["driver"]["version"], source="signed RPM Fusion kmod source " + REQUEST["driver"]["nevra"])
+ 
+ 
+ def digest(path):
+@@ -56,7 +66,7 @@ def pinned_checkout(name):
+ 
+ 
+ def check_inputs():
+-    for name, expected in (LOCK["input_sha256"] | LOCK["prerequisites"]).items():
++    for name, expected in (LOCK["input_sha256"] | ({} if REQUEST else LOCK["prerequisites"])).items():
+         require(digest(ROOT / name) == expected, "source identity mismatch: " + name)
+     vendor = Path("/usr/share/mmltk/nvidia-payload.json")
+     selected = json.loads(vendor.read_text())
+@@ -68,28 +78,77 @@ def check_inputs():
+     inputs = {name: digest(PACKAGE / name) for name in inventory}
+     inputs["development"] = digest(vendor)
+     inputs["builder"] = sys.argv[2]
++    if STOCK:
++        require(prepared["recipe_sha256"] == digest(PACKAGE / "prepare-stock"), "stale stock source preparation recipe")
++        require(all(digest(STOCK / name) == expected for name, expected in prepared["files"].items()), "stock source preparation changed")
++        inputs["stock"] = digest(REQUEST_PATH)
+     return inputs
+ 
+ 
++def stock_dma_series(destination, linux):
++    def changes(path):
++        sections = path.read_text().split("diff --git ")
++        require(not sections[0], "unexpected kernel patch preamble")
++        result = {}
++        for section in sections[1:]:
++            before, after = section.splitlines()[0].split()
++            require(before.startswith("a/") and after == "b/" + before[2:] and before not in result,
++                    "ambiguous kernel patch path")
++            result[before] = "diff --git " + section
++        return result
++    upstream = changes(STOCK / "dma.patch")
++    stable = changes(PACKAGE / "patches/linux-stock-dmabuf.patch")
++    require(stable.keys() <= upstream.keys(), "stable integration patch is outside the pinned DMA series")
++    # Preserve stable NOWAIT/atomic-write flushing and filesystem-block
++    # alignment fixes while retaining the device-only iterator restrictions.
++    selected = []
++    for name, original in upstream.items():
++        patch = stable.get(name, original)
++        existing = subprocess.run(["git", "apply", "--reverse", "--check", "-"], cwd=linux, input=patch,
++                                  text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
++        require(existing.returncode in (0, 1), "invalid DMA patch: " + existing.stderr)
++        if existing.returncode:
++            selected.append(patch)
++    destination.write_text("".join(selected))
++    return destination
++
++
+ def build(work, stage, sources):
+-    pristine = pinned_checkout("linux-dmabuf")
++    pristine = None if STOCK else pinned_checkout("linux-dmabuf")
+     delta = PACKAGE / "patches/linux-file-dmabuf.patch"
+     require((delta.stat().st_size == 0) == KERNEL["empty_patch"], "kernel delta state changed")
+     linux = pristine
+-    if delta.stat().st_size:
++    if STOCK:
++        linux = work / "linux"
++        linux.mkdir()
++        run("tar", "-xzf", STOCK / "linux.tar.gz", "-C", linux)
++        # Fedora's %prep runs Kconfig and leaves host objects in the source
++        # tree. The kernel requires those removed before an O= build.
++        run("make", "-s", "-C", linux, "mrproper")
++        series = stock_dma_series(stage / "linux-dmabuf-series.patch", linux)
++        if series.stat().st_size:
++            run("git", "apply", "--check", series, cwd=linux)
++            run("git", "apply", series, cwd=linux)
++    elif delta.stat().st_size:
+         linux = work / "linux"
+         shutil.copytree(pristine, linux, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+-        run("git", "apply", "--check", delta, cwd=linux)
+-        run("git", "apply", delta, cwd=linux)
++    if delta.stat().st_size:
++        # Stable Fedora may already include this independent compatibility fix.
++        reversed_delta = subprocess.run(["git", "apply", "--reverse", "--check", str(delta)], cwd=linux,
++                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++        if reversed_delta.returncode != 0:
++            run("git", "apply", "--check", delta, cwd=linux)
++            run("git", "apply", delta, cwd=linux)
+     for uapi in ("linux/io_uring.h", "linux/io_uring/zcrx.h"):
+         require(digest(linux / "include/uapi" / uapi) == digest(PACKAGE / "uapi" / uapi),
+                 "pinned DMA-BUF UAPI changed")
+     out = work / "kernel"
+     out.mkdir()
+     config = out / ".config"
+-    shutil.copyfile(next(Path(name) for name in LOCK["prerequisites"] if name.startswith("/boot/config-")), config)
++    shutil.copyfile(STOCK / "config" if STOCK else next(Path(name) for name in LOCK["prerequisites"] if name.startswith("/boot/config-")), config)
++    suffix = "-" + REQUEST["kernel"]["rpm_release"] + ".mmltk." + binary_identity[:8] + "." + REQUEST["architecture"] if REQUEST else "-mmltk"
+     run(linux / "scripts/config", "--file", config, "--disable", "LOCALVERSION_AUTO",
+-        "--set-str", "LOCALVERSION", "-mmltk", "--enable", "MODULE_SIG_KEY_TYPE_RSA",
++        "--set-str", "LOCALVERSION", suffix, "--enable", "MODULE_SIG_KEY_TYPE_RSA",
+         "--disable", "MODULE_SIG_KEY_TYPE_MLDSA_87", "--disable", "DEBUG_INFO_BTF",
+         "--enable", "CRYPTO_LIB_SHA256", "--disable", "RUST", "--disable", "DEBUG_INFO_DWARF5", "--disable", "MODULE_COMPRESS",
+         "--enable", "DEBUG_INFO_NONE", "--enable", "MODULE_COMPRESS_NONE",
+@@ -99,7 +158,8 @@ def build(work, stage, sources):
+         return run("make", "-s", "-C", linux, f"O={out}", f"-j{JOBS}", "CC=gcc", "LOCALVERSION=", *args, **kwargs)
+     make("olddefconfig")
+     release = make("kernelrelease", capture=True)
+-    require(release == KERNEL["release"], "unexpected kernel release " + release)
++    expected_release = REQUEST["kernel"]["version"] + suffix if REQUEST else KERNEL["release"]
++    require(release == expected_release, "unexpected kernel release " + release)
+     for option in ("DMA_SHARED_BUFFER", "IO_URING", "PCI_P2PDMA", "MODULE_SIG", "CRYPTO_LIB_SHA256"):
+         require(f"CONFIG_{option}=y" in config.read_text().splitlines(), "missing kernel prerequisite " + option)
+     make("bzImage", "modules")
+@@ -115,13 +175,14 @@ def build(work, stage, sources):
+                            (linux / "include/uapi/linux/io_uring.h", "io_uring.h")):
+         shutil.copyfile(source, stage / target)
+     shutil.copytree(linux / "LICENSES", stage / "licenses/Linux-kernel")
+-    archive = next(Path(name) for name in LOCK["prerequisites"] if name.endswith(".tar.xz"))
++    archive = STOCK / "nvidia.tar.xz" if STOCK else next(Path(name) for name in LOCK["prerequisites"] if name.endswith(".tar.xz"))
+     run("tar", "-xJf", archive, "-C", work, "kernel-open")
+     nv = work / "kernel-open"
+     for patch in ("nvidia-peer-dmabuf.patch", "nvidia-build-compat.patch"):
+         run("patch", "--batch", "--fuzz=0", "-p1", "-i", PACKAGE / "patches" / patch, cwd=work)
+-    for name, expected in LOCK["patched_sha256"].items():
+-        require(digest(nv / name) == expected, "exporter source differs from reviewed build: " + name)
++    if DRIVER["version"] == LOCK["sources"]["exporter"]["version"]:
++        for name, expected in LOCK["patched_sha256"].items():
++            require(digest(nv / name) == expected, "exporter source differs from reviewed build: " + name)
+     require(digest(nv / "nvidia-drm/nv_drm_common_ioctl.h") == digest(PACKAGE / "uapi/nv_drm_common_ioctl.h"),
+             "NVIDIA DRM UAPI drift")
+     modules = ("nvidia", "nvidia-modeset", "nvidia-uvm", "nvidia-drm")
+@@ -132,7 +193,9 @@ def build(work, stage, sources):
+     symbols = {line.split()[1] for file in (out / "Module.symvers", nv / "Module.symvers")
+                for line in file.read_text().splitlines()}
+     def stage_module(source, name, version, license_name):
+-        module = directory / (name + ".ko")
++        destination = directory / "nvidia" if source == nv else directory
++        destination.mkdir(exist_ok=True)
++        module = destination / (name + ".ko")
+         shutil.copyfile(source / module.name, module)
+         def info(key):
+             return run("modinfo", "-F", key, module, capture=True)
+@@ -173,27 +236,60 @@ def build(work, stage, sources):
+     require(selection["probe_sha256"] == digest(Path(selection["probe"])), "wrong publication probe")
+     for source_name in ("nccl_source.py", "nccl_publication_check.cpp"):
+         shutil.copyfile(PACKAGE / source_name, stage / source_name)
+-    shutil.copyfile("/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
++    shutil.copyfile(STOCK / "NVIDIA-LICENSE" if STOCK and (STOCK / "NVIDIA-LICENSE").exists() else
++                    "/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
++    return dict(release=release, driver=DRIVER, nccl=selection, modules=identities, producers=producers)
++
++
++def publish_package(stage, sources, metadata):
+     for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", *(producer["source"] for producer in LOCK["producers"].values())):
+         shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
+     for name in ("sources.lock.json", "storage-layout.json", "storage-format.md", "package-files.txt"):
+         shutil.copyfile(PACKAGE / name, stage / name)
+     shutil.copyfile("/usr/share/mmltk/nvidia-payload.json", stage / "development.json")
++    if REQUEST:
++        shutil.copyfile(REQUEST_PATH, stage / "stock.json")
++        shutil.copyfile(STOCK / "dma.patch", stage / "linux-dmabuf-upstream.patch")
++        shutil.copytree(STOCK / "stock-kmods", stage / "stock-kmods")
++        metadata = dict(metadata, stock=REQUEST)
+     files = {str(path.relative_to(stage)): digest(path) for path in sorted(stage.rglob("*")) if path.is_file()}
+     require(not any(path.is_symlink() for path in stage.rglob("*")), "symlink in package")
+-    (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, release=release,
++    (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, binary_selection=binary_identity,
+         selection=hashlib.sha256("".join(sources[name] for name in (PACKAGE / "package-files.txt").read_text().splitlines()).encode()).hexdigest(),
+-        driver=DRIVER, nccl=selection, modules=identities, producers=producers, files=files), sort_keys=True) + "\n")
++        **metadata, files=files), sort_keys=True) + "\n")
+ 
+ 
+ inputs = check_inputs()
++binary_inputs = {name: value for name, value in inputs.items()
++                 if not name.startswith(("host/", "systemd/")) and
++                 name not in ("README.md", "storage-layout.json", "storage-format.md", "package-files.txt")}
++if STOCK:
++    binary_inputs["stock"] = hashlib.sha256(json.dumps(dict(
++        kernel=REQUEST["kernel"], driver=DRIVER, architecture=REQUEST["architecture"],
++        sources={name: prepared["files"][name] for name in ("linux.tar.gz", "config", "dma.patch", "nvidia.tar.xz", "NVIDIA-LICENSE")}),
++        sort_keys=True).encode()).hexdigest()
++binary_identity = hashlib.sha256(json.dumps(binary_inputs, sort_keys=True).encode()).hexdigest()
++binary = CACHE / ("binary-" + binary_identity)
++if not binary.exists():
++    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
++        workspace = Path(temporary)
++        destination = workspace / "binary"
++        destination.mkdir()
++        metadata = build(workspace, destination, inputs)
++        record = dict(inputs=binary_inputs, metadata=metadata,
++                      files={str(path.relative_to(destination)): digest(path) for path in destination.rglob("*") if path.is_file()})
++        (destination / "binary.json").write_text(json.dumps(record, sort_keys=True) + "\n")
++        destination.rename(binary)
++binary_record = json.loads((binary / "binary.json").read_text())
++require(binary_record["inputs"] == binary_inputs and all(digest(binary / name) == expected for name, expected in binary_record["files"].items()),
++        "cached kernel/module artifacts changed")
+ target = CACHE / hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+ if not target.exists():
+     with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+         workspace = Path(temporary)
+         destination = workspace / "package"
+-        destination.mkdir()
+-        build(workspace, destination, inputs)
++        shutil.copytree(binary, destination, ignore=shutil.ignore_patterns("binary.json"))
++        publish_package(destination, inputs, binary_record["metadata"])
+         destination.rename(target)
+ record = json.loads((target / "manifest.json").read_text())
+ require(record["sources"] == inputs and all(digest(target / f) == h for f, h in record["files"].items()),
+diff --git a/platform/gpu-dma/host/check b/platform/gpu-dma/host/check
+index 715e88346..04c4a5b05 100644
+--- a/platform/gpu-dma/host/check
++++ b/platform/gpu-dma/host/check
+@@ -16,6 +16,7 @@ import tempfile
+ import uuid
+ 
+ BASE = Path("/var/lib/mmltk-dma")
++MAINTENANCE = BASE / "maintenance"
+ PREFIX = Path("/usr/local/lib/mmltk-dma")
+ BOOT_ROOT = Path("/boot")
+ MACHINE_ID = Path("/etc/machine-id")
+@@ -170,9 +171,12 @@ def package(active=True):
+     manifest = json.loads(path.read_text())
+     require(manifest["schema"] == 1 and manifest["driver"]["abi"] == 1, "unsupported DMA package")
+     names = (PREFIX / "package-files.txt").read_text().splitlines()
+-    require(set(manifest["sources"]) == set(names) | {"builder", "development"} and
++    require(set(manifest["sources"]) == set(names) | {"builder", "development"} | ({"stock"} if "stock" in manifest else set()) and
+             hashlib.sha256("".join(manifest["sources"][name] for name in names).encode()).hexdigest() == manifest["selection"],
+             "changed source identity")
++    if "stock" in manifest:
++        require(digest(PREFIX / "stock.json") == manifest["sources"]["stock"] and
++                json.loads((PREFIX / "stock.json").read_text()) == manifest["stock"], "changed stock source provenance")
+     for name, expected in manifest["files"].items():
+         trusted(PREFIX / name)
+         require(digest(PREFIX / name) == expected, "changed installed artifact: " + name)
+@@ -184,18 +188,15 @@ def selection():
+     return dict(line.split("=", 1) for line in run("grub2-editenv", "-", "list").splitlines() if "=" in line)
+ 
+ 
+-def stock():
++def stock_entry(entry):
+     fields = selection()
+-    saved = fields.get("saved_entry", "")
+-    if (BASE / "install-started.json").exists():
+-        baseline = read_receipt("install-started")["stock"]["release"]
+-    else:
+-        baseline = next(name for name in json.loads((PREFIX / "sources.lock.json").read_text())["prerequisites"]
+-                        if name.startswith("/boot/config-")).removeprefix("/boot/config-")
+     machine = MACHINE_ID.read_text().strip()
+-    require(re.fullmatch("[0-9a-f]{32}", machine) and saved == machine + "-" + baseline,
+-            "saved entry is not the machine's stock kernel")
+-    bls = BLS / (saved + ".conf")
++    require(re.fullmatch("[0-9a-f]{32}", machine) and entry.startswith(machine + "-"),
++            "entry is not the machine's stock kernel")
++    baseline = entry[len(machine) + 1:]
++    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+-[0-9]+\.fc[0-9]+\.(?:x86_64|aarch64)", baseline),
++            "not an ordinary Fedora stock release")
++    bls = BLS / (entry + ".conf")
+     require(trusted(bls).st_size <= 16384, "oversized stock BLS entry")
+     lines = [line.split() for line in bls.read_text().splitlines() if line.strip()]
+     require(not any(line[0] in ("efi", "devicetree", "linuxefi", "initrdefi") for line in lines),
+@@ -215,7 +216,7 @@ def stock():
+     kernel = tokens("linux")
+     image = tokens("initrd", "tuned_initrd")
+     require(tokens("version") == [baseline] and kernel == ["/vmlinuz-" + baseline] and
+-            image == ["/initramfs-" + baseline + ".img"], "saved entry is not the pinned stock image")
++            image == ["/initramfs-" + baseline + ".img"], "entry is not the matching stock image")
+     files = {str(bls): digest(bls)}
+     for name in (kernel[0], image[0]):
+         path = BOOT_ROOT / name.lstrip("/")
+@@ -226,7 +227,62 @@ def stock():
+     require(all(word not in options.replace("-", "_") for word in
+                 ("mmltk_dma", "peer_vidmem", "gpu_unlock", "optimize_", "systemd.run", "systemd.unit=",
+                  "initrd=", "BOOT_IMAGE=", "init=")), "experimental or recovery stock arguments")
+-    return {"release": baseline, "entry": saved, "options": options, "files": files}
++    return {"release": baseline, "entry": entry, "options": options, "files": files}
++
++
++def stock_package(state):
++    release = state["release"]
++    kernel = BOOT_ROOT / ("vmlinuz-" + release)
++    fields = run("rpm", "-qf", str(kernel), "--qf", "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}").split("\t")
++    require(len(fields) == 5 and fields[0] == "kernel-core" and
++            fields[2] + "-" + fields[3] + "." + fields[4] == release, "kernel is not owned by the matching Fedora stock package")
++    os_release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
++    require(os_release.get("ID", "").strip('"') == "fedora" and
++            fields[3].endswith(".fc" + os_release["VERSION_ID"].strip('"')) and fields[4] == os.uname().machine,
++            "stock kernel belongs to a different Fedora release or architecture")
++    modules = Path("/usr/lib/modules") / release
++    for path in (modules / "modules.dep", BOOT_ROOT / ("config-" + release)):
++        require(path.is_file(), "stock kernel is incomplete: " + str(path))
++    words = state["options"].split()
++    roots = [word.removeprefix("root=") for word in words if word.startswith("root=")]
++    require(roots == ["UUID=" + run("findmnt", "-n", "-o", "UUID", "/")], "stock entry targets a different root filesystem")
++    if run("findmnt", "-n", "-o", "FSTYPE", "/") == "btrfs":
++        flags = [value for word in words if word.startswith("rootflags=")
++                 for value in word.removeprefix("rootflags=").split(",")]
++        actual = run("findmnt", "-n", "-o", "FS-OPTIONS", "/").split(",")
++        selected = [value for value in flags if value.startswith(("subvol=", "subvolid="))]
++        require(selected and all(value in actual or
++                (value.startswith("subvol=") and "subvol=/" + value.removeprefix("subvol=").lstrip("/") in actual)
++                for value in selected), "stock entry targets a recovery root instead of the current system")
++    return fields[1:4]
++
++
++def latest_stock():
++    candidates, rejected = [], []
++    machine = MACHINE_ID.read_text().strip()
++    for path in sorted(BLS.glob(machine + "-*.conf")):
++        try:
++            state = stock_entry(path.stem)
++            evr = stock_package(state)
++            candidates.append((state, evr))
++        except (OSError, RuntimeError) as error:
++            rejected.append({"entry": path.stem, "reason": str(error)})
++    require(candidates, "no complete ordinary Fedora stock boot entry: " + json.dumps(rejected))
++    # Eligible Fedora stable releases contain only numeric version components.
++    # The package epoch precedes the numeric upstream and Fedora release fields.
++    def order(candidate):
++        epoch, version, release = candidate[1]
++        return (int(epoch), tuple(map(int, version.split("."))), tuple(map(int, re.findall(r"[0-9]+", release))))
++    return max(candidates, key=order)[0], rejected
++
++
++def stock():
++    if (BASE / "install-started.json").exists():
++        baseline = read_receipt("install-started")["stock"]
++        current = stock_entry(baseline["entry"])
++        require(current == baseline, "recorded stock recovery artifacts changed")
++        return current
++    return latest_stock()[0]
+ 
+ 
+ def recovery_selection(fields, trial):
+@@ -239,6 +295,21 @@ def recovery_selection(fields, trial):
+ 
+ 
+ def restore_selection():
++    default_path = BASE / "default.json"
++    if default_path.exists() or (BASE / "default-pending.json").exists():
++        default = read_receipt("default" if default_path.exists() else "default-pending")
++        state = default["recovery"]
++        require(stock_entry(state["entry"]) == state, "persistent recovery artifacts changed")
++        fields = selection()
++        require(fields.get("saved_entry") in (TRIAL, state["entry"], default["stock"]["entry"]) and
++                fields.get("next_entry", "") in ("", TRIAL), "another tool owns boot selection")
++        if fields.get("next_entry"):
++            require(fingerprint(TRIAL_ENTRY) == default["entry"], "changed owned boot entry")
++            run("grub2-editenv", "-", "unset", "next_entry")
++        run("grub2-set-default", state["entry"])
++        require(selection().get("saved_entry") == state["entry"] and not selection().get("next_entry"),
++                "could not restore persistent recovery boot")
++        return state
+     selected, disarm = recovery_selection(selection(), TRIAL)
+     started = read_receipt("install-started")
+     require(stock() == started["stock"], "saved stock identity changed")
+@@ -264,9 +335,8 @@ def running_stock(state, release, args):
+             state["options"].split(), "not running saved stock boot")
+ 
+ 
+-def preflight(armed=False):
+-    current = stock()
+-    running_stock(current, os.uname().release, Path("/proc/cmdline").read_text().split())
++def preflight(armed=False, current=None):
++    current = stock() if current is None else current
+     require(selection().get("next_entry", "") == (TRIAL if armed else ""), "another one-shot entry is armed")
+     require(Path("/var/log/journal").is_dir(), "persistent journal unavailable")
+     require(run("systemctl", "is-active", "display-manager") == "active", "desktop unavailable")
+diff --git a/platform/gpu-dma/host/install b/platform/gpu-dma/host/install
+index 92cf6ae4a..a7d8e73ff 100644
+--- a/platform/gpu-dma/host/install
++++ b/platform/gpu-dma/host/install
+@@ -69,6 +69,38 @@ def enroll():
+         print(json.dumps({"enrolled": expected, "reboot": False, **binding}))
+ 
+ 
++def inspect_initramfs(image, manifest):
++    with tempfile.TemporaryDirectory(dir=BASE) as temporary:
++        result = subprocess.run(["lsinitrd", "--unpack", str(image)], cwd=temporary, env=ENV,
++                                capture_output=True, text=True, timeout=120)
++        require(result.returncode == 0, "cannot inspect candidate initramfs: " + result.stderr[-512:])
++        root = Path(temporary)
++        for name, module in manifest["modules"].items():
++            installed = Path(run("modinfo", "-k", manifest["release"], "-n", name))
++            matches = list(root.glob("**/" + installed.name))
++            require(len(matches) == 1 and digest(matches[0]) == module["sha256"],
++                    "initramfs lacks the exact signed module " + name)
++        for name in ("nvme", "nvme_core", "btrfs"):
++            installed = run("modinfo", "-k", manifest["release"], "-n", name)
++            require(installed == "(builtin)" or any(root.glob("**/" + Path(installed).name)),
++                    "initramfs lacks root-device module " + name)
++        for name in run("modinfo", "-k", manifest["release"], "-F", "firmware", "nvidia").splitlines():
++            candidates = [root / "usr/lib/firmware" / (name + suffix) for suffix in ("", ".xz", ".zst")]
++            require(any(path.is_file() for path in candidates), "initramfs lacks NVIDIA firmware " + name)
++        for path in root.glob("etc/cmdline.d/*.conf"):
++            contents = path.read_text().replace("-", "_")
++            require(not any(token in contents for token in ("optimize_", "gpu_unlock", "systemd.unit=", "nvidia_drm,")),
++                    "initramfs inherited diagnostic boot arguments")
++
++
++def build_initramfs(image, manifest, options):
++    run("dracut", "--hostonly", "--no-hostonly-cmdline", "--kernel-cmdline", options,
++        "--nostrip", "--omit-drivers", "gpu_unlock", "--add-drivers",
++        "nvidia nvidia-modeset nvidia-uvm nvidia-drm nvme nvme_core btrfs", "--kver", manifest["release"],
++        str(image), seconds=600)
++    inspect_initramfs(image, manifest)
++
++
+ def install():
+     state = preflight()
+     manifest = package()
+@@ -76,25 +108,75 @@ def install():
+     modules = Path("/usr/lib/modules") / release
+     kernel = Path("/boot") / ("vmlinuz-" + release)
+     image = Path("/boot") / ("initramfs-" + release + ".img")
+-    record = transaction("install-started", [modules, kernel, image, TRIAL_ENTRY], stock=state)
+-    if not image.exists():
+-        require(shutil.disk_usage("/boot").free > (PREFIX / "vmlinuz").stat().st_size + (128 << 20),
+-                "insufficient room for a separate boot image")
++    config = BOOT_ROOT / ("config-" + release)
++    symbols = BOOT_ROOT / ("System.map-" + release)
++    destinations = [modules, kernel, config, symbols, image, TRIAL_ENTRY]
++    if not (BASE / "install-started.json").exists() and (BASE / "predecessor.json").exists():
++        previous = read_receipt("predecessor")["identity"]
++        archived = PREFIX.parent / ("mmltk-dma-" + previous)
++        require(digest(archived / "manifest.json") == previous, "previous deployment manifest changed")
++        old = json.loads((archived / "manifest.json").read_text())
++        old_start = BASE / "history" / previous / "install-started.json"
++        if old["release"] == release and old_start.exists():
++            before = json.loads(old_start.read_text())
++            relevant = [name for name in manifest["files"] if name.startswith("lib/modules/") or
++                        name in ("vmlinuz", "config", "System.map")]
++            require(all(old["files"].get(name) == manifest["files"][name] for name in relevant),
++                    "same-release kernel or modules changed")
++            require(before["stock"]["options"] == state["options"], "same-release initramfs root options changed")
++            owned = {}
++            for path in destinations[:-1]:
++                if path.exists():
++                    actual = fingerprint(path)
++                    require(before["owned"].get(str(path)) == actual, "previous installation changed: " + str(path))
++                    owned[str(path)] = actual
++            receipt("install-started", paths=list(map(str, destinations)), owned=owned, stock=state)
++    record = transaction("install-started", destinations, stock=state)
+     # depmod indices are already included in the reviewed module tree.
+     place(record, modules, lambda stage: shutil.copytree(PREFIX / "lib/modules" / release, stage))
+-    place(record, kernel, lambda stage: shutil.copyfile(PREFIX / "vmlinuz", stage))
+-    place(record, image, lambda stage: run("dracut", "--hostonly", "--add-drivers",
+-          "nvidia nvidia-modeset nvidia-uvm nvidia-drm", "--kver", release, str(stage), seconds=360))
++    run("restorecon", "-R", str(modules), seconds=120)
++    if not image.exists():
++        with tempfile.TemporaryDirectory(dir=BASE) as temporary:
++            staged_image = Path(temporary) / image.name
++            build_initramfs(staged_image, manifest, state["options"])
++            required = staged_image.stat().st_size + sum((PREFIX / name).stat().st_size
++                       for path, name in ((kernel, "vmlinuz"), (config, "config"), (symbols, "System.map")) if not path.exists())
++            require(shutil.disk_usage(BOOT_ROOT).free > required + (32 << 20), "insufficient room for verified boot files")
++            place(record, image, lambda stage: shutil.copyfile(staged_image, stage))
++    for path, name in ((kernel, "vmlinuz"), (config, "config"), (symbols, "System.map")):
++        place(record, path, lambda stage, name=name: shutil.copyfile(PREFIX / name, stage))
+     targets = ",".join(manifest["driver"]["pci"])
+     options = (state["options"] + " mmltk_dma=" + IDENTITY + " nvidia-drm.peer_vidmem_dmabuf=1"
+                " nvidia-drm.peer_vidmem_target=" + targets + " panic_on_oops=1 panic=30")
+-    place(record, TRIAL_ENTRY, lambda stage: stage.write_text(f"title mmltk DMA diagnostic\nversion {release}\nlinux /{kernel.name}\ninitrd /{image.name}\noptions {options}\n"))
++    place(record, TRIAL_ENTRY, lambda stage: stage.write_text(f"title Fedora Linux with mmltk DMA\nversion {release}\nlinux /{kernel.name}\ninitrd /{image.name}\noptions {options}\n"))
++    run("restorecon", "-R", *map(str, destinations[1:]), seconds=120)
+     os.sync()
+     require(stock() == state and not selection().get("next_entry"), "stock boot changed during install")
+-    return receipt("install", stock=state, files={str(f): digest(f) for f in (image, kernel, TRIAL_ENTRY)},
++    return receipt("install", stock=state, files={str(f): digest(f) for f in (image, kernel, config, symbols, TRIAL_ENTRY)},
+                    reboot_required=True)
+ 
+ 
++def activate_default(recovery):
++    verify_files()
++    state = stock()
++    entry = fingerprint(TRIAL_ENTRY)
++    nonce = str(uuid.uuid4())
++    require(not selection().get("next_entry"), "another tool owns the next boot")
++    receipt("trial-pending", stock=state, entry=entry, nonce=nonce)
++    receipt("default-pending", stock=state, recovery=recovery, entry=entry, nonce=nonce)
++    try:
++        run("grub2-set-default", TRIAL)
++        require(selection().get("saved_entry") == TRIAL and not selection().get("next_entry"),
++                "persistent DMA boot selection failed")
++        receipt("trial", stock=state, nonce=nonce, reboot_required=not trial_boot())
++        receipt("default", stock=state, recovery=recovery, entry=entry, nonce=nonce)
++        (BASE / "default-pending.json").unlink()
++        sync_parent(BASE / "default-pending.json")
++    except BaseException:
++        restore_selection()
++        raise
++
++
+ def arm(nonce):
+     require(not ARMING.exists(), "uncertain one-shot must be restored")
+     state = preflight()
+diff --git a/platform/gpu-dma/host/restore b/platform/gpu-dma/host/restore
+index 55a8275b7..25c2ee65e 100644
+--- a/platform/gpu-dma/host/restore
++++ b/platform/gpu-dma/host/restore
+@@ -94,6 +94,10 @@ def fixture_complete(trial):
+ 
+ def recover():
+     recover_capture()
++    if (BASE / "default-pending.json").exists():
++        failed("interrupted persistent boot activation")
++        (BASE / "default-pending.json").unlink()
++        return
+     if ARMING.exists() or CHECKING.exists():
+         failed("interrupted trial request")
+         return
+@@ -102,6 +106,27 @@ def recover():
+     pending = read_receipt("trial-pending")
+     if pending["boot"] == BOOT:
+         return
++    if (BASE / "default.json").exists():
++        if (BASE / "closed.json").exists() and read_receipt("closed")["nonce"] == pending["nonce"]:
++            revoke()
++            return
++        if (BASE / "boot-health.json").exists():
++            checked = read_receipt("boot-health")
++            if checked["boot"] == BOOT and checked["nonce"] == pending["nonce"]:
++                return
++        try:
++            if not trial_boot():
++                restore_selection()
++                receipt("closed", nonce=pending["nonce"])
++                revoke()
++                return
++            verify_boot(verify_files())
++            current_trial()
++            receipt("boot-health", nonce=pending["nonce"], desktop=True, runtime_qualified=False)
++        except Exception as error:
++            failed(str(error)[:512])
++            raise
++        return
+     if not trial_boot():
+         if (BASE / "returned.json").exists() and read_receipt("returned")["nonce"] == pending["nonce"]:
+             return
+diff --git a/platform/gpu-dma/host/verify b/platform/gpu-dma/host/verify
+index 41f59a9e1..cda5aa4f8 100644
+--- a/platform/gpu-dma/host/verify
++++ b/platform/gpu-dma/host/verify
+@@ -76,17 +76,25 @@ def health():
+ 
+ def current_trial():
+     trial = read_receipt("trial")
+-    require(trial_boot() and trial["boot"] != BOOT and trial["stock"] == stock() and
++    persistent = (BASE / "default.json").exists()
++    require(trial_boot() and (persistent or trial["boot"] != BOOT) and trial["stock"] == stock() and
+             trial["nonce"] == read_receipt("trial-pending")["nonce"] and not ARMING.exists(), "unacknowledged trial")
+     if (BASE / "closed.json").exists():
+         require(read_receipt("closed")["nonce"] != trial["nonce"], "closed trial")
++    if persistent:
++        default = read_receipt("default")
++        require(default["nonce"] == trial["nonce"] and default["entry"] == fingerprint(TRIAL_ENTRY) and
++                selection().get("saved_entry") == TRIAL, "persistent boot selection changed")
+     if (BASE / "active.json").exists():
+         active = read_receipt("active")
+         if active["nonce"] == trial["nonce"]:
+-            require(active["boot"] == BOOT, "stale trial")
+-            return trial
+-    require(run("journalctl", "--list-boots", "--no-pager", "-n", "2").splitlines()[-2].split()[1] ==
+-            trial["boot"].replace("-", ""), "not the next boot")
++            if active["boot"] == BOOT:
++                return trial
++            require(persistent, "stale trial")
++            revoke()
++    if not persistent:
++        require(run("journalctl", "--list-boots", "--no-pager", "-n", "2").splitlines()[-2].split()[1] ==
++                trial["boot"].replace("-", ""), "not the next boot")
+     receipt("active", nonce=trial["nonce"])
+     return trial
+ 
+@@ -96,22 +104,35 @@ def baseline(manifest, notes, unlock):
+     require(not unlock, "optional GPU unlock requires separate boot qualification")
+ 
+ 
+-def verify(previous=None):
+-    if previous is None:
+-        revoke()
+-    manifest = verify_files()
++def verify_boot(manifest):
+     require(trial_boot() and os.uname().release == manifest["release"], "reboot into the reviewed trial first")
+     require(not selection().get("next_entry"), "nonstock next entry")
+-    trial = current_trial()
+     notes = digest(Path("/sys/kernel/notes"))
+     unlock = Path("/sys/module/gpu_unlock").exists() or any(
+         word.startswith(("gpu_unlock.", "gpu-unlock.")) for word in Path("/proc/cmdline").read_text().split())
+     baseline(manifest, notes, unlock)
+     for name, module in manifest["modules"].items():
+         directory = Path("/sys/module") / name
++        if name == "nvidia_uvm" and not directory.is_dir():
++            # CUDA loads UVM on demand; the desktop can boot successfully
++            # before any CUDA client has started. Runtime proof still needs it.
++            continue
+         require(digest(directory / "notes/.note.gnu.build-id") == module["note"], "loaded module mismatch: " + name)
+         require((directory / "version").read_text().strip() == manifest["driver"]["version"], "wrong live driver")
+         require("E" not in (directory / "taint").read_text(), "unsigned module " + name)
++    require(run("systemctl", "is-active", "display-manager") == "active", "desktop failed to return")
++    require(not int(Path("/proc/sys/kernel/tainted").read_text()) & ((1 << 7) | (1 << 9)), "kernel Oops or warning")
++    return notes
++
++
++def verify(previous=None):
++    if previous is None:
++        revoke()
++    manifest = verify_files()
++    notes = verify_boot(manifest)
++    require(Path("/sys/module/nvidia_uvm").is_dir(), "CUDA UVM module is not loaded")
++    trial = current_trial()
++    unlock = False
+     parameters = Path("/sys/module/nvidia_drm/parameters")
+     require((parameters / "peer_vidmem_dmabuf").read_text().strip() == "Y", "exporter inactive")
+     targets = manifest["driver"]["pci"]
+diff --git a/platform/gpu-dma/package-files.txt b/platform/gpu-dma/package-files.txt
+index 1baf683de..073e3f50c 100644
+--- a/platform/gpu-dma/package-files.txt
++++ b/platform/gpu-dma/package-files.txt
+@@ -1,4 +1,5 @@
+ Dockerfile
++Dockerfile.stock
+ README.md
+ build-package
+ host/admit-raw-target
+@@ -7,6 +8,7 @@ host/helper
+ host/install
+ host/org.mmltk.dma.policy
+ host/restore
++host/upgrade
+ host/verify
+ licenses/Linux
+ licenses/NCCL
+@@ -16,14 +18,16 @@ nccl_publication_check.cpp
+ nccl_source.py
+ nvme/Makefile
+ nvme/nvme_vram.c
+-nvme/nvme_vram_uapi.h
+ nvme/nvme_vram_records.h
++nvme/nvme_vram_uapi.h
+ package-files.txt
+ patches/linux-file-dmabuf.patch
++patches/linux-stock-dmabuf.patch
+ patches/nccl-distributed.patch
+ patches/nccl-write-publication.patch
+ patches/nvidia-build-compat.patch
+ patches/nvidia-peer-dmabuf.patch
++prepare-stock
+ provenance/nccl-source.sha256
+ provenance/nvidia-payload-26.08.json
+ sources.lock.json
+diff --git a/platform/gpu-dma/sources.lock.json b/platform/gpu-dma/sources.lock.json
+index 1f5152d12..69ee911a0 100644
+--- a/platform/gpu-dma/sources.lock.json
++++ b/platform/gpu-dma/sources.lock.json
+@@ -37,7 +37,9 @@
+       "status": "requires complete pinned source and independent boot verification",
+       "tree": "d21159a38820cf2334b628d097a63b7970d25288",
+       "release": "7.3.0-rc3-mmltk",
+-      "empty_patch": false
++      "empty_patch": false,
++      "base_url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
++      "base_commit": "fd73f4a6659897191fa0d40695fe370925dd3780"
+     },
+     "exporter": {
+       "version": "620.73.04",
+@@ -46,7 +48,7 @@
+       "frozen_drm_sha256": "d4e0872b2c6be015e5374c4ee36c277530ea8f324d0014699e8da293ef185d1a",
+       "pci": [
+         "0000:01:00.0",
+-        "0000:09:00.0"
++        "0000:08:00.0"
+       ],
+       "abi": 1
+     }
+diff --git a/platform/gpu-dma/systemd/mmltk-dma-recovery.service b/platform/gpu-dma/systemd/mmltk-dma-recovery.service
+index ca8457e64..e16c72c23 100644
+--- a/platform/gpu-dma/systemd/mmltk-dma-recovery.service
++++ b/platform/gpu-dma/systemd/mmltk-dma-recovery.service
+@@ -1,5 +1,5 @@
+ [Unit]
+-Description=Check the one-shot DMA trial and retain the saved stock boot
++Description=Check the DMA boot and retain its verified recovery entry
+ ConditionPathExists=/var/lib/mmltk-dma/enrolled
+ After=local-fs.target
+ 
+diff --git a/src/entrypoints/tools/tests/gpu_dma_package.test.cpp b/src/entrypoints/tools/tests/gpu_dma_package.test.cpp
+index c4c9d74d8..22315b280 100644
+--- a/src/entrypoints/tools/tests/gpu_dma_package.test.cpp
++++ b/src/entrypoints/tools/tests/gpu_dma_package.test.cpp
+@@ -187,6 +187,7 @@ with tempfile.TemporaryDirectory() as tmp:
+                   f"initrd /initramfs-{release}.img $tuned_initrd\n"
+                   "options root=UUID=abc ro rootflags=subvol=root quiet $tuned_params\n")
+     bls.write_text(stock_text)
++    stock_package = lambda value: ("0", value["release"].split("-")[0], "200.fc44")
+     state = stock()
+     assert state["options"] == "root=UUID=abc ro rootflags=subvol=root quiet"
+     assert len(state["files"]) == 3 and state["files"][str(bls)] == digest(bls)
+@@ -197,13 +198,14 @@ with tempfile.TemporaryDirectory() as tmp:
+         refuses(stock, "unsupported nonempty")
+         fields[key] = ""
+     fields["saved_entry"] = saved + "-storage-recovery"
+-    refuses(stock, "machine's stock kernel")
++    assert stock() == state
++    refuses(lambda: stock_entry(fields["saved_entry"]), "ordinary Fedora stock release")
+     fields["saved_entry"] = saved
+     for value in ("$unknown","optimize_storage_recovery=1","optimize_dma_test=1","gpu_unlock.targets=1"):
+         bls.write_text(stock_text.replace("$tuned_params", value))
+         refuses(stock)
+     bls.write_text(stock_text.replace("$tuned_initrd","/second.img"))
+-    refuses(stock,"pinned stock image")
++    refuses(stock,"matching stock image")
+     bls.write_text(stock_text)
+     assert stock() == state
+     trial_boot = lambda: False
+@@ -337,7 +339,7 @@ with tempfile.TemporaryDirectory() as tmp:
+     refuses(lambda: application_identity(os.getpid(), staged))
+     # Exercise the actual receipt, confirmation and recovery functions in
+     # temporary custody. Only the physical host inventory is substituted.
+-    verify_boot, identify = verify, application_identity
++    verify_operation, identify = verify, application_identity
+     verify = lambda prior: prior
+     application_identity = lambda pid, current: ("1"*64, "2"*64)
+     staged.update(selection="selected",driver="driver",devices={"pci":dict(uuid="gpu",bar_start=1,bar_bytes=2,domain="none")},
+@@ -402,7 +404,7 @@ with tempfile.TemporaryDirectory() as tmp:
+         recover_capture()
+         assert not marker.exists() and not proof.exists() and (LIVE/"desktop.json").read_bytes()==independent
+         assert verified_trial()=="trial"
+-    verify,application_identity = verify_boot,identify
++    verify,application_identity = verify_operation,identify
+     for route in ("desktop", "usb"):
+         publish(LIVE/(route+".json"), "{}")
+     revoke()
+@@ -429,6 +431,208 @@ with tempfile.TemporaryDirectory() as tmp:
+  INFO(result.output_text);
+  REQUIRE(result.exit_code == 0);
+ }
++TEST_CASE("kernel maintenance selects complete stock entries and persists recoverable boot ownership", "[dma_package]") {
++ auto result = mmltk::testsupport::run_subprocess_capture_output(
++  {"python3", "-I", "-c", R"(
++import sys
++from pathlib import Path
++for file in ("check", "verify", "install", "restore"):
++    exec((Path(sys.argv[1]) / file).read_text())
++with tempfile.TemporaryDirectory() as tmp:
++    BASE = Path(tmp)
++    LIVE = BASE / "run"
++    ARMING = BASE / "arming.json"
++    CHECKING = BASE / "checking.json"
++    IDENTITY = "test"
++    BOOT_ROOT = BASE / "boot"
++    BLS = BOOT_ROOT / "loader/entries"
++    BLS.mkdir(parents=True)
++    MACHINE_ID = BASE / "machine-id"
++    MACHINE_ID.write_text("b" * 32)
++    TRIAL_ENTRY = BLS / (TRIAL + ".conf")
++    trusted = lambda path: path.lstat()
++    stock_package = lambda value: ("0", value["release"].split("-")[0], "200.fc44")
++    fields = {"saved_entry":TRIAL}
++    selection = lambda: fields.copy()
++    def ordinary(version):
++        release = version + "-200.fc44.x86_64"
++        entry = MACHINE_ID.read_text() + "-" + release
++        (BLS / (entry + ".conf")).write_text(f"version {release}\nlinux /vmlinuz-{release}\ninitrd /initramfs-{release}.img\noptions root=UUID=test ro rootflags=subvol=root\n")
++        for name in ("vmlinuz-" + release, "initramfs-" + release + ".img"):
++            (BOOT_ROOT / name).write_text(name)
++        return stock_entry(entry)
++    older, newer = ordinary("7.3.9"), ordinary("7.3.10")
++    assert latest_stock()[0] == newer
++    broken = ordinary("7.3.11")
++    (BOOT_ROOT / ("initramfs-" + broken["release"] + ".img")).unlink()
++    (BLS / (newer["entry"] + "-dma-test.conf")).write_text("diagnostic")
++    selected, rejected = latest_stock()
++    assert selected == newer and len(rejected) == 2
++    TRIAL_ENTRY.write_text("candidate")
++    receipt("install-started",stock=newer,paths=[str(TRIAL_ENTRY)],owned={str(TRIAL_ENTRY):fingerprint(TRIAL_ENTRY)})
++    verify_files = lambda: {}
++    trial_boot = lambda: False
++    def command(*args, **kwargs):
++        assert args[0] == "grub2-set-default"
++        fields["saved_entry"] = args[1]
++        return ""
++    run = command
++    activate_default(older)
++    nonce = read_receipt("default")["nonce"]
++    assert fields["saved_entry"] == TRIAL and not (BASE / "default-pending.json").exists()
++    assert not (LIVE / "verified.json").exists()
++    trial_boot = lambda: True
++    BOOT = "first-custom-boot"
++    assert current_trial()["nonce"] == nonce and read_receipt("active")["boot"] == BOOT
++    publish(LIVE / "verified.json", "{}")
++    BOOT = "second-custom-boot"
++    assert current_trial()["nonce"] == nonce and read_receipt("active")["boot"] == BOOT
++    assert not (LIVE / "verified.json").exists()
++    verify_boot = lambda manifest: None
++    recover()
++    assert read_receipt("boot-health")["runtime_qualified"] is False
++    assert not (BASE / "verify.json").exists() and fields["saved_entry"] == TRIAL
++    fields["next_entry"] = "foreign"
++    try:
++        restore_selection()
++    except RuntimeError:
++        pass
++    else:
++        raise AssertionError("foreign one-shot was overwritten")
++    assert fields["next_entry"] == "foreign"
++    fields.pop("next_entry")
++    assert restore_selection() == older and fields["saved_entry"] == older["entry"]
++    (BASE / "default.json").unlink()
++    def fail_selection(*args, **kwargs):
++        if args == ("grub2-set-default", TRIAL):
++            raise RuntimeError("controlled default failure")
++        return command(*args, **kwargs)
++    run = fail_selection
++    try:
++        activate_default(older)
++    except RuntimeError as error:
++        assert "controlled default failure" in str(error)
++    else:
++        raise AssertionError("failed activation was accepted")
++    assert fields["saved_entry"] == older["entry"] and (BASE / "default-pending.json").exists()
++)", (checkout() / "platform/gpu-dma/host").string()});
++ INFO(result.output_text);
++ REQUIRE(result.exit_code == 0);
++}
++TEST_CASE("kernel maintenance retains two boot choices and recovers interrupted copies", "[dma_package]") {
++ auto result = mmltk::testsupport::run_subprocess_capture_output(
++  {"python3", "-I", "-c", R"(
++import hashlib, json, os, runpy, sys, tempfile
++from pathlib import Path
++scope = runpy.run_path(str(Path(sys.argv[1]) / "upgrade"))
++state = scope["prune_boot"].__globals__
++with tempfile.TemporaryDirectory() as tmp:
++    base = Path(tmp)
++    boot = base / "boot"
++    bls = boot / "loader/entries"
++    bls.mkdir(parents=True)
++    machine = base / "machine-id"
++    machine.write_text("c" * 32)
++    state.update(BASE=base / "state", MAINTENANCE=base / "state/maintenance", BOOT_ROOT=boot,
++                 BLS=bls, MACHINE_ID=machine, TRIAL_ENTRY=bls / "mmltk-dma.conf")
++    state["trusted"] = lambda path: path.lstat()
++    stable = "7.3.9-200.fc44.x86_64"
++    candidate = "7.3.9-200.fc44.mmltk.test.x86_64"
++    entry = machine.read_text() + "-" + stable
++    state["selection"] = lambda: dict(saved_entry=entry)
++    (bls / (entry + ".conf")).write_text("stable")
++    (bls / "mmltk-dma.conf").write_text("version " + candidate + "\n")
++    obsolete = [boot / "vmlinuz-7.3.6-200.fc44.x86_64", boot / "initramfs-0-rescue-test.img",
++                boot / "tmpabcdefgh", bls / (machine.read_text() + "-0-rescue.conf")]
++    for path in obsolete:
++        path.write_bytes(path.name.encode())
++    for release in (stable, candidate):
++        (boot / ("vmlinuz-" + release)).write_text(release)
++    (boot / "notes.txt").write_text("retained")
++    archived = state["prune_boot"](dict(release=stable, entry=entry))
++    assert len(archived) == len(obsolete) and all(not path.exists() for path in obsolete)
++    assert {path.stem for path in bls.glob("*.conf")} == {entry, "mmltk-dma"}
++    assert (boot / "notes.txt").read_text() == "retained"
++    for record in archived:
++        assert hashlib.sha256(Path(record["backup"]).read_bytes()).hexdigest() == record["sha256"]
++    assert state["prune_boot"](dict(release=stable, entry=entry)) == []
++    source = boot / ("vmlinuz-" + stable)
++    copied = base / "copied"
++    checksum = hashlib.sha256(source.read_bytes()).hexdigest()
++    state["copy_verified"](source, copied, checksum)
++    inode = copied.stat().st_ino
++    state["copy_verified"](source, copied, checksum)
++    assert copied.stat().st_ino == inode
++    before = set(base.iterdir())
++    original = state["shutil"].copyfileobj
++    def no_space(incoming, outgoing):
++        outgoing.write(b"partial")
++        raise OSError(28, "controlled full filesystem")
++    state["shutil"].copyfileobj = no_space
++    try:
++        state["copy_verified"](source, base / "failed", checksum)
++    except OSError as error:
++        assert error.errno == 28
++    else:
++        raise AssertionError("incomplete copy was accepted")
++    finally:
++        state["shutil"].copyfileobj = original
++    assert set(base.iterdir()) == before
++    def consuming_transaction(*args, **kwargs):
++        assert args[0] == "dnf5" and "--setopt=keepcache=1" in args
++        for name in args[args.index("install") + 1:]:
++            Path(name).unlink()
++    state["maintenance_command"] = consuming_transaction
++    state["install_updates"]([source])
++    assert hashlib.sha256(source.read_bytes()).hexdigest() == checksum
++    downloaded = base / "same-version.rpm"
++    downloaded.write_bytes(b"another repository signature")
++    state["stable_options"] = lambda: []
++    locations = []
++    def repository_download(*args, **kwargs):
++        if args[0] == "dnf5":
++            return "http://insecure/package\nhttps://first/package\nhttps://original/package\n"
++        assert args[0] == "curl" and "=https" in args
++        locations.append(args[-1])
++        downloaded.write_bytes(source.read_bytes() if args[-1] == "https://original/package" else b"other bytes")
++        return ""
++    state["maintenance_command"] = repository_download
++    state["recover_rpm_identity"](downloaded, checksum)
++    assert downloaded.read_bytes() == source.read_bytes()
++    assert locations == ["https://first/package", "https://original/package"]
++    locations.clear()
++    state["recover_rpm_identity"](downloaded, checksum)
++    assert not locations
++    try:
++        state["recover_rpm_identity"](downloaded, "0" * 64)
++    except RuntimeError as error:
++        assert "original package bytes unavailable" in str(error)
++    else:
++        raise AssertionError("different package bytes were accepted")
++    backup = base / "original-entry"
++    backup.write_text("title Fedora\noptions root=UUID=test ro rootflags=subvol=root\n")
++    expected_entry = "title Fedora (mmltk recovery)\noptions root=UUID=test ro rootflags=subvolid=123\n"
++    recovery_entry = bls / "recovered.conf"
++    recovery_entry.write_text("replaced during package update")
++    original_image = base / "original-image"
++    original_image.write_text("verified image")
++    restored_image = boot / "restore-image"
++    restored_image.write_text("partial")
++    record = dict(entry="recovered", original=dict(options="root=UUID=test ro rootflags=subvol=root"), subvolume="123",
++                  entry_sha256=hashlib.sha256(expected_entry.encode()).hexdigest(), boot_files={
++                    str(recovery_entry):dict(path=str(backup), sha256=hashlib.sha256(backup.read_bytes()).hexdigest()),
++                    str(restored_image):dict(path=str(original_image), sha256=hashlib.sha256(original_image.read_bytes()).hexdigest())})
++    state["check_recovery"] = lambda value: None
++    state["run"] = lambda *args, **kwargs: ""
++    state["restore_recovery_images"](record)
++    assert recovery_entry.read_text() == expected_entry and restored_image.read_bytes() == original_image.read_bytes()
++    ready = state["MAINTENANCE"] / "ready.json"
++    ready.write_text(json.dumps(dict(kernel=os.uname().release, reboot_required=True)))
++    assert state["read_ready"]()["reboot_required"] is False
++)", (checkout() / "platform/gpu-dma/host").string()});
++ INFO(result.output_text);
++ REQUIRE(result.exit_code == 0);
++}
+ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed build", "[dma_package]") {
+  const fs::path state("/host/var/lib/mmltk-dma"), installed("/host/usr/local/lib/mmltk-dma");
+  const auto identity = scalar(state / "enrolled");
+@@ -438,14 +642,20 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
+  const auto manifest = read(installed / "manifest.json");
+  const auto lock = read(installed / "sources.lock.json");
+  REQUIRE(manifest.at("schema") == 1);
+- REQUIRE(manifest.at("driver") == lock.at("sources").at("exporter"));
++ if (manifest.contains("stock")) {
++  CHECK(manifest.at("driver").at("version") == manifest.at("stock").at("driver").at("version"));
++  CHECK(manifest.at("driver").at("pci") == lock.at("sources").at("exporter").at("pci"));
++ } else {
++  REQUIRE(manifest.at("driver") == lock.at("sources").at("exporter"));
++ }
+  REQUIRE(manifest.at("driver").at("abi") == 1);
+  for (const auto& [file, expected] : manifest.at("files").items()) {
+   INFO(file);
+   REQUIRE(expected == digest(installed / file));
+  }
+  for (const auto& [name, expected] : manifest.at("sources").items()) {
+-  if (name != "development" && name != "builder") CHECK(expected == digest(checkout() / "platform/gpu-dma" / name));
++  if (name == "stock") CHECK(expected == digest(installed / "stock.json"));
++  else if (name != "development" && name != "builder") CHECK(expected == digest(checkout() / "platform/gpu-dma" / name));
+  }
+  const auto live = read("/host/run/mmltk-dma/verified.json");
+  REQUIRE(live == read(state / "verify.json"));
+diff --git a/tools/mmltk.cpp b/tools/mmltk.cpp
+index d4f523f0a..ce1be420e 100644
+--- a/tools/mmltk.cpp
++++ b/tools/mmltk.cpp
+@@ -356,6 +356,7 @@ class Wrapper {
+  Args original, passthrough, rewritten, test_args, test_environment, debugger_commands, declaration_args, nvidia_args, nvidia_configuration;
+  Args mounts, groups, execution_args, container_command, active_container_names;
+  std::string runtime_program;
++ bool runtime_no_gpu = false;
+  std::string gui_platform, gui_runtime = "/tmp/mmltk-gui-runtime", wayland_host, wayland_container, dbus_host, dbus_container, runtime_label;
+  std::string trace_file, ccache_stats, sccache_stats, container_trace, container_ccache_stats, container_sccache_stats, firefox_trace, container_firefox_trace;
+  std::string operation_log, test_registration, runtime_registration;
+@@ -1163,7 +1164,6 @@ class Wrapper {
+  }
+  void prepare_producers() {
+   nvidia_inputs();
+-  ensure_builder();
+   ensure_builder(true);
+   ensure_ubuntu();
+   traced("gcc16", [&] { ensure_gcc(); });
+@@ -1179,7 +1179,7 @@ class Wrapper {
+   });
+   wait_tasks();
+  }
+- void ensure_build_image() {
++ void ensure_build_image(bool refresh_tools = true) {
+   nvidia_inputs();
+   if (!producers_prepared) {
+    prepare_producers();
+@@ -1191,6 +1191,14 @@ class Wrapper {
+   verify_ort();
+   const auto da = image_alias("dependencies", dependency), pa = image_alias("nvidia-payload", payload), oa = image_alias("onnxruntime", ort);
+   const auto compilation = "sha256:" + fingerprint({"compilation", dependency, payload, ort}, {"docker/Dockerfile.toolchain", "docker/patches/gcc16-nvcc-string-substr.patch"});
++  const std::map<std::string, std::string> identities{
++   {"toolchain-base-identity", base}, {"compilation-identity", compilation}, {"dependencies-identity", dependency}, {"onnxruntime-identity", ort}, {"nvidia-payload-identity", payload}
++  };
++  if (!refresh_tools && docker_ok({"image", "inspect", build_image}) &&
++      std::ranges::all_of(identities, [&](const auto& item) { return image_label(build_image, item.first) == item.second; })) {
++   verify_nvidia(build_image, "development");
++   return;
++  }
+   Args args{
+    "--build-context", "mmltk_dependencies=docker-image://" + da, "--build-context", "mmltk_nvidia_payload=docker-image://" + pa, "--build-context", "mmltk_onnxruntime=docker-image://" + oa,
+    "--build-arg", "MMLTK_COMPILATION_IDENTITY=" + compilation, "--build-arg", "MMLTK_TOOLCHAIN_BASE_IDENTITY=" + base, "--build-arg", "MMLTK_DEPENDENCIES_IDENTITY=" + dependency, "--build-arg",
+@@ -1205,13 +1213,18 @@ class Wrapper {
+   verify_alias(da, dependency);
+   verify_alias(pa, payload);
+   verify_alias(oa, ort);
+-  for (const auto& [key, id] : std::map<std::string, std::string>{
+-        {"toolchain-base-identity", base}, {"compilation-identity", compilation}, {"dependencies-identity", dependency}, {"onnxruntime-identity", ort}, {"nvidia-payload-identity", payload}
+-       })
++  for (const auto& [key, id] : identities)
+    verify_label(build_image, key, id);
+   verify_nvidia(build_image, "development");
+  }
+- void build_dma_package() {
++ void build_dma_package(std::string maintenance = {}) {
++  if (maintenance.empty() && fs::is_regular_file(repo + "/build/gpu-dma/current")) {
++   const auto selected = trim(read_text(repo + "/build/gpu-dma/current"));
++   require(matches(selected, "[a-f0-9]{64}"), "invalid selected DMA package");
++   const auto prior = support::read_json(fs::path(repo) / "build/gpu-dma" / selected / "manifest.json");
++   if (prior.contains("stock")) maintenance = prior.at("stock").at("directory").get<std::string>();
++  }
++  if (!maintenance.empty()) require(starts(maintenance, "/var/lib/mmltk-dma/maintenance/inputs/") && fs::canonical(maintenance) == maintenance, "invalid stock build inputs");
+   const auto lock = support::dma::sources(repo);
+   const auto base = image_id(build_image);
+   const auto alias = image_alias("dma-development", base);
+@@ -1227,15 +1240,72 @@ class Wrapper {
+    "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source/platform/gpu-dma:ro", "--volume", repo + "/docker:/source/docker:ro"
+   };
+   for (const auto& [path, expected] : lock.at("prerequisites").items()) {
++   if (!maintenance.empty()) continue;
+    require(fs::is_regular_file(path) && fs::canonical(path) == path, "missing DMA build input " + path);
+    append(args, {"--volume", path + ":" + path + ":ro"});
+   }
++  if (!maintenance.empty()) append(args, {"--volume", maintenance + ":/maintenance:ro"});
+   labels(args, "gpu-dma-build");
+   const auto id = image_id(builder_image);
+   append(args, {id, std::to_string(jobs), id});
++  if (!maintenance.empty()) args.push_back("/maintenance/request.json");
+   const auto status = owned_docker(name, args).status;
+   if (status) throw Exit{status};
+  }
++ int kernel_maintenance(const Args& arguments) {
++  if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
++   std::cout << "Usage: ./mmltk kernel --upgrade|--status|--restore|--reboot\n"
++                "Upgrade stable Fedora packages, build the matching DMA kernel and NVIDIA modules in containers,\n"
++                "install a verified initramfs and select the persistent default. The running boot need not be stock.\n"
++                "--restore selects the retained recovery deployment. --reboot requires a verified prepared boot.\n";
++   return arguments.empty() ? 2 : 0;
++  }
++  require(arguments.size() == 1 && geteuid() == 0, "kernel maintenance requires root and one operation");
++  const auto operation = first(arguments);
++  require(operation == "--upgrade" || operation == "--status" || operation == "--restore" || operation == "--reboot", "unknown kernel maintenance operation");
++  if (operation != "--status") prepare_logging(env("MMLTK_KERNEL_LOG_FILE"));
++  const Args helper{"/usr/bin/python3", "-I", repo + "/platform/gpu-dma/host/upgrade"};
++  auto invoke = [&](const Args& values) {
++   auto command = helper;
++   append(command, values);
++   const auto result = run(command);
++   if (result.status) throw Exit{result.status};
++  };
++  if (operation != "--upgrade") {
++   invoke({operation.substr(2)});
++   return 0;
++  }
++  acquire_mutation();
++  invoke({"prepare"});
++  const auto pending = support::read_json("/var/lib/mmltk-dma/maintenance/pending.json");
++  const auto directory = pending.at("directory").get<std::string>();
++  const auto request = support::read_json(fs::path(directory) / "request.json");
++  require(fs::canonical(directory) == directory && starts(directory, "/var/lib/mmltk-dma/maintenance/inputs/"), "invalid kernel maintenance input directory");
++  const auto fedora = request.at("fedora").get<std::string>();
++  require(matches(fedora, "[0-9]+"), "invalid Fedora release");
++  ensure_docker();
++  cache_layout();
++  const auto source_image = build_image + "-stock-" + fedora;
++  cached_image("default", "-", source_image, repo + "/platform/gpu-dma/Dockerfile.stock", "stock-kernel-source",
++   fingerprint({"stock-kernel-source", fedora, pending.at("request_sha256").get<std::string>()}, {"platform/gpu-dma/Dockerfile.stock", "platform/gpu-dma/prepare-stock"}), repo,
++   {"--build-arg", "FEDORA_RELEASE=" + fedora, "--build-context", "kernel_inputs=" + directory});
++  const auto output = repo + "/build/gpu-dma";
++  owned_dirs({output});
++  const auto name = release_container + "-stock";
++  Args prepare{
++   "run", "--rm", "--init", "--name", name, "--user", user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:exec,nosuid,nodev",
++   "--env", "HOME=/tmp", "--volume", directory + ":/maintenance:ro", "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source:ro"
++  };
++  labels(prepare, "kernel-source");
++  prepare.push_back(image_id(source_image));
++  const auto prepared = owned_docker(name, prepare).status;
++  if (prepared) throw Exit{prepared};
++  ensure_build_image(false);
++  build_dma_package(directory);
++  invoke({"activate", repo, release_stage, pending.at("request_sha256").get<std::string>()});
++  release_mutation();
++  return 0;
++ }
+  int gpu_dma(const Args& arguments) {
+   using support::dma::Action;
+   if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
+@@ -1651,9 +1721,13 @@ class Wrapper {
+  }
+  Args runtime_args() {
+   Args args{
+-   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--gpus", "all", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home", "--env",
++   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home", "--env",
+    "NVIDIA_DRIVER_CAPABILITIES=all", "--label", "com.mmltk.runtime=" + runtime_label, "--volume", "/:/host:rw", "--workdir", "/host" + repo
+   };
++  if (runtime_no_gpu)
++   append(args, {"--env", "NVIDIA_VISIBLE_DEVICES=void"});
++  else
++   append(args, {"--gpus", "all"});
+   if (compilation_container || gui)
+    compiler_devices(args, gui);
+   else
+@@ -1674,6 +1748,7 @@ class Wrapper {
+   ensure_image();
+   prepare_mounts();
+   Args specs{"image=" + image_id(image_name), (compilation_container || gui) ? "privileged=0,scoped-compiler=2" : "privileged=1", "user=" + user(), "home=/tmp/mmltk-home"};
++  specs.push_back(runtime_no_gpu ? "gpu=0" : "gpu=1");
+   if (gui)
+    append(specs, {"gui=1", "gui_platform=" + gui_platform, "tmpfs=" + tmpfs()});
+   else
+@@ -1979,7 +2054,6 @@ class Wrapper {
+    });
+    prepare_producers();
+    producers_prepared = true;
+-   builder_ready = true;
+    default_builder_ready = true;
+    active_container_names = {release_container};
+    remove_selected(release_container);
+@@ -4469,6 +4543,10 @@ public:
+  int execute() {
+   const auto initial = first(original);
+   const auto arguments = tail(original);
++  if (initial == "kernel") {
++   mode = "kernel";
++   return kernel_maintenance(arguments);
++  }
+   if (initial == "--gpu-dma") {
+    mode = "gpu-dma";
+    return gpu_dma(arguments);
+@@ -4511,13 +4589,16 @@ public:
+   }
+   if (initial == "--exec") {
+    if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
+-    std::cout << "Usage: ./mmltk --exec PROGRAM [ARGS...]\nRun a program from the runtime container, with normal mounts, user, runtime admission, and cleanup.\n"
++    std::cout << "Usage: ./mmltk --exec [--no-gpu] PROGRAM [ARGS...]\nRun a program from the runtime container, with normal mounts, user, runtime admission, and cleanup.\n"
++                 "--no-gpu omits NVIDIA injection for diagnostics during driver maintenance.\n"
+                  "PROGRAM is a container executable or PATH name; host path arguments use normal wrapper translation.\n";
+     return arguments.empty() ? 2 : 0;
+    }
+-   runtime_program = first(arguments);
++   runtime_no_gpu = first(arguments) == "--no-gpu";
++   const auto execution = runtime_no_gpu ? tail(arguments) : arguments;
++   runtime_program = first(execution);
+    require(!runtime_program.empty(), "--exec requires a container program");
+-   passthrough = tail(arguments);
++   passthrough = tail(execution);
+   } else
+    parse();
+   if (export_shiftlut) {
+diff --git a/tools/runtime/gpu_dma_package.cpp b/tools/runtime/gpu_dma_package.cpp
+index 704d734c5..e088deb88 100644
+--- a/tools/runtime/gpu_dma_package.cpp
++++ b/tools/runtime/gpu_dma_package.cpp
+@@ -23,37 +23,49 @@ json sources(const fs::path& root) {
+  return lock;
+ }
+ json candidate(const fs::path& root, bool preflight) {
+- const auto lock = sources(root);
++ const nlohmann::json lock = sources(root);
+  json result{{"qualified", false}, {"raw_admitted", false}, {"prerequisites", json::array()}, {"enrolled", false}};
+- if (preflight) {
++ const auto current = root / "build/gpu-dma/current";
++ bool stock_build = false;
++ if (fs::is_regular_file(current)) {
++  const auto directory = trim(read_text(current));
++  if (!std::regex_match(directory, std::regex("[0-9a-f]{64}"))) throw ToolError("invalid GPU DMA package directory");
++  stock_build = read_json(current.parent_path() / directory / "manifest.json").contains("stock");
++ }
++ if (preflight && !stock_build) {
+   FileHasher hash;
+   for (const auto& [name, digest] : lock.at("prerequisites").items()) {
+    if (!fs::is_regular_file(name) || digest != hash(name)) throw ToolError("missing or different GPU DMA prerequisite: " + name);
+    result["prerequisites"].push_back(name);
+   }
+  }
+- const auto current = root / "build/gpu-dma/current";
+  if (fs::is_regular_file(current)) {
+   const auto directory = trim(read_text(current));
+   if (!std::regex_match(directory, std::regex("[0-9a-f]{64}"))) throw ToolError("invalid GPU DMA package directory");
+   const auto path = current.parent_path() / directory / "manifest.json";
+-  const auto record = read_json(path);
++  const nlohmann::json record = read_json(path);
+   FileHasher hash;
+   for (const auto& [name, expected] : record.at("sources").items()) {
+    if (name == "development" || name == "builder") continue;
++   if (name == "stock") {
++    if (!stock_build || expected != hash(path.parent_path() / "stock.json")) throw ToolError("changed Fedora stock build inputs");
++    continue;
++   }
+    const fs::path relative(name);
+    if (relative.is_absolute() || std::find(relative.begin(), relative.end(), fs::path("..")) != relative.end() || expected != hash(root / "platform/gpu-dma" / relative))
+     throw ToolError("stale GPU DMA package source: " + name);
+   }
+   std::istringstream inventory(read_text(root / "platform/gpu-dma/package-files.txt"));
+-  std::size_t count = 2;
++  std::size_t count = stock_build ? 3 : 2;
+   for (std::string file; std::getline(inventory, file); ++count)
+    if (!record.at("sources").contains(file)) throw ToolError("missing DMA source " + file);
+   if (count != record.at("sources").size() || !record.at("sources").contains("builder") || !record.at("sources").contains("development")) throw ToolError("incomplete DMA source inventory");
+   const auto& nccl = record.at("nccl");
+-  if (nccl.at("patch") != lock.at("input_sha256").at("platform/gpu-dma/patches/nccl-distributed.patch") || nccl.at("sources") != lock.at("distributed_sha256") ||
+-      nccl.at("sha256") == nccl.at("donor").at("sha256") || nccl != read_json(path.parent_path() / "development.json").at("nccl"))
+-   throw ToolError("stale distributed NCCL selection");
++  if (nccl.at("patch") != lock.at("input_sha256").at("platform/gpu-dma/patches/nccl-distributed.patch")) throw ToolError("stale distributed NCCL patch identity");
++  if (nccl.at("sources") != lock.at("distributed_sha256")) throw ToolError("stale distributed NCCL source identities");
++  if (nccl.at("sha256") == nccl.at("donor").at("sha256")) throw ToolError("distributed NCCL still selects the donor library");
++  const nlohmann::json development = read_json(path.parent_path() / "development.json");
++  if (nccl != development.at("nccl")) throw ToolError("distributed NCCL differs from the development payload");
+   result["nccl"] = nccl;
+   result["manifest_sha256"] = hash(path);
+  }
+@@ -68,13 +80,14 @@ bool usb_supervision_available() {
+   if (::lstat(path.c_str(), &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0022) || fs::canonical(path) != path) return false;
+  }
+  if (!fs::is_character_file(USB_VRAM_NODE)) return false;
+- const auto receipt = read_json(live);
++ const nlohmann::json receipt = read_json(live);
+  const auto enrolled = trim(read_text(marker));
+  if (receipt.at("action") != "verify" || receipt.at("boot") != trim(read_text("/proc/sys/kernel/random/boot_id")) || receipt.at("package") != enrolled || FileHasher{}(manifest) != enrolled ||
+      !receipt.at("producers").contains("usb_vram"))
+   return false;
+  const auto& producer = receipt.at("producers").at("usb_vram");
+- return producer.at("abi") == USB_VRAM_ABI && producer == read_json(manifest).at("producers").at("usb_vram") && producer.at("note") == FileHasher{}("/sys/module/usb_vram/notes/.note.gnu.build-id");
++ const nlohmann::json installed = read_json(manifest);
++ return producer.at("abi") == USB_VRAM_ABI && producer == installed.at("producers").at("usb_vram") && producer.at("note") == FileHasher{}("/sys/module/usb_vram/notes/.note.gnu.build-id");
+ }
+ json request(Action action, const fs::path& root, std::function<int()> fixture = {}) {
+  const auto base = fs::path("/var/lib/mmltk-dma");

@@ -1,0 +1,20 @@
+{
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "kernel": "7.3.9-200.fc44.x86_64",
+  "status": "passed",
+  "command": [
+    "/home/ryan/Repos/win/cplusplusloader/mmltk",
+    "--gpu-dma",
+    "preflight"
+  ],
+  "started_utc": "2026-12-16T13:39:56.957214+00:00",
+  "timeout_seconds": 90.0,
+  "log": "/optimize-drivers/state/actions/20261216T133956.943522Z-stock-dma-package-preflight/output.log",
+  "started_monotonic": 286.186327364,
+  "id": "04b3d360e2424b58becb8bf7998867d2",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:39:57.364035+00:00",
+  "elapsed_seconds": 0.407
+}

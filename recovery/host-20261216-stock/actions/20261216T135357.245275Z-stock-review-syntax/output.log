@@ -1,0 +1,2 @@
+PASS: 40 python, 5 embedded_python, 16 bash, 6 systemd
+C/C++ validation is performed by the small harness builds; this check makes no hardware calls.

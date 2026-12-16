@@ -1,0 +1,265 @@
+{
+  "utc": "2026-12-16T13:40:29.612417+00:00",
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "kernel": "7.3.9-200.fc44.x86_64",
+  "status": "stock-recovery-verified; corrected candidate built, installed package still stale",
+  "kernel_taint": 12288,
+  "storage": [
+    {
+      "slot": 0,
+      "disk": "/dev/nvme1n1",
+      "data": "/dev/nvme1n1p4",
+      "retained": "/dev/nvme1n1p3",
+      "uuid": "78eb9c4e-527a-48de-92a0-1492a50d9c4e",
+      "serial": "S5P2NC0R806379D",
+      "mount": "/mnt/mmltk-dma/drive0",
+      "available_bytes": 492484763648,
+      "device_stats": {
+        "write_io_errs": 0,
+        "read_io_errs": 0,
+        "flush_io_errs": 0,
+        "corruption_errs": 0,
+        "generation_errs": 0
+      },
+      "smart": {
+        "critical_warning": 0,
+        "media_errors": 0,
+        "num_err_log_entries": 0,
+        "temperature": 35
+      }
+    },
+    {
+      "slot": 1,
+      "disk": "/dev/nvme3n1",
+      "data": "/dev/nvme3n1p2",
+      "retained": "/dev/nvme3n1p1",
+      "uuid": "72e51979-9347-4a55-87d6-6708ba5bf77c",
+      "serial": "S5P2NC0R806380Y",
+      "mount": "/mnt/mmltk-dma/drive1",
+      "available_bytes": 494187159552,
+      "device_stats": {
+        "write_io_errs": 0,
+        "read_io_errs": 0,
+        "flush_io_errs": 0,
+        "corruption_errs": 0,
+        "generation_errs": 0
+      },
+      "smart": {
+        "critical_warning": 0,
+        "media_errors": 0,
+        "num_err_log_entries": 0,
+        "temperature": 38
+      }
+    },
+    {
+      "slot": 2,
+      "disk": "/dev/nvme2n1",
+      "data": "/dev/nvme2n1p2",
+      "retained": "/dev/nvme2n1p1",
+      "uuid": "db192397-981c-4f8f-bde3-be3f92ac28df",
+      "serial": "S5P2NC0R806375P",
+      "mount": "/mnt/mmltk-dma/drive2",
+      "available_bytes": 494187159552,
+      "device_stats": {
+        "write_io_errs": 0,
+        "read_io_errs": 0,
+        "flush_io_errs": 0,
+        "corruption_errs": 0,
+        "generation_errs": 0
+      },
+      "smart": {
+        "critical_warning": 0,
+        "media_errors": 0,
+        "num_err_log_entries": 0,
+        "temperature": 35
+      }
+    },
+    {
+      "slot": 3,
+      "disk": "/dev/nvme0n1",
+      "data": "/dev/nvme0n1p2",
+      "retained": "/dev/nvme0n1p1",
+      "uuid": "181b29f8-d6bd-4e38-8be4-2dbeaf392a23",
+      "serial": "S5P2NG0N902216P",
+      "mount": "/mnt/mmltk-dma/drive3",
+      "available_bytes": 494187159552,
+      "device_stats": {
+        "write_io_errs": 20580,
+        "read_io_errs": 910,
+        "flush_io_errs": 0,
+        "corruption_errs": 0,
+        "generation_errs": 2
+      },
+      "smart": {
+        "critical_warning": 0,
+        "media_errors": 0,
+        "num_err_log_entries": 0,
+        "temperature": 37
+      }
+    }
+  ],
+  "storage_operations": "none",
+  "dataset": "exists; no new inventory or payload hash performed",
+  "stock": {
+    "entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64",
+    "files": {
+      "/boot/initramfs-7.3.9-200.fc44.x86_64.img": "170545d5ae71444f586acac11283481d82f6f4ffb34dfd54c8e587810b123be2",
+      "/boot/loader/entries/d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64.conf": "2fd46cf585db6715a899ae8222af94bb2d98a13c8d3c250f065f5779ccad0f2b",
+      "/boot/vmlinuz-7.3.9-200.fc44.x86_64": "16ea6a64d8891da98b6448c11a2c3f617f95efe630c1b3c855334e27150f12a9"
+    },
+    "options": "root=UUID=15700ae8-afdc-48c4-9253-59e566c15f7e ro rootflags=subvol=root rhgb quiet rd.driver.blacklist=nouveau,nova_core modprobe.blacklist=nouveau,nova_core nvidia-drm.modeset=1 nvidia_drm.fbdev=1 nvidia-modeset.disable_hdmi_frl=1",
+    "release": "7.3.9-200.fc44.x86_64"
+  },
+  "grub": {
+    "saved_entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64",
+    "boot_success": "1",
+    "boot_indeterminate": "0"
+  },
+  "stock_driver_versions": {
+    "nvidia": "620.85.02",
+    "nvidia_modeset": "620.85.02",
+    "nvidia_uvm": "620.85.02",
+    "nvidia_drm": "620.85.02"
+  },
+  "desktop": "active",
+  "direct_root_resume": {
+    "pid": 5828,
+    "uid": 0,
+    "cwd": "/optimize-drivers",
+    "stdin": "/dev/pts/2",
+    "session_id": "01a270b0-5b4b-7771-a093-3d60616bab95"
+  },
+  "firmware": {
+    "plan": "/var/lib/optimize-drivers/firmware-plans/f091fe05a3f646848479ed74d9b67536/plan.json",
+    "status": "persisted-after-reboot; do not reapply",
+    "before_sha256": "f01225285b2ecac5d8c13d3aeffabde50c2ca68c0c0dc1a4f49e47b096814a7d",
+    "after_sha256": "c9841966ed80ff001264ca363ec638abb1ee07561e830113427a43fb0b96ef9b",
+    "verification": {
+      "utc": "2026-12-16T13:36:11.973469+00:00",
+      "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+      "plan": "/var/lib/optimize-drivers/firmware-plans/f091fe05a3f646848479ed74d9b67536/plan.json",
+      "rebooted_since_attempt": true,
+      "selected_value_matches": true,
+      "whole_variable_matches_candidate": true,
+      "whole_variable_unchanged": false,
+      "differences_from_candidate": [],
+      "immutable": true,
+      "status": "persisted-after-reboot"
+    }
+  },
+  "gpu_links": "GPU-53a65b68-218f-c423-e51f-8f070ceb8312, 00000000:01:00.0, 8, 16\nGPU-04b3c307-36b3-2b33-1680-d756bd4d9726, 00000000:08:00.0, 4, 16",
+  "app_head": "db67d4d250ac59dbafc955b610a98a273082e4e4",
+  "app_worktree": "M platform/gpu-dma/build-package\n M platform/gpu-dma/host/check\n M platform/gpu-dma/host/install\n M platform/gpu-dma/host/restore\n M platform/gpu-dma/host/verify\n M platform/gpu-dma/package-files.txt\n M platform/gpu-dma/sources.lock.json\n M platform/gpu-dma/systemd/mmltk-dma-recovery.service\n M src/entrypoints/tools/tests/gpu_dma_package.test.cpp\n M tools/mmltk.cpp\n M tools/runtime/gpu_dma_package.cpp\n?? platform/gpu-dma/Dockerfile.stock\n?? platform/gpu-dma/host/upgrade\n?? platform/gpu-dma/patches/linux-stock-dmabuf.patch\n?? platform/gpu-dma/prepare-stock",
+  "app_plan_hashes": {
+    "actionplan.md": "f6b7238c54910768f5aec56ba6bb38009544cb11f0e1ade729162c7075ad5dd1",
+    "build/validation/gpu-dma-integration/next-actionplan.md": "57d57cae3f73e8d559d90371fdcfce6bf808cbc1d8287bf2becfdfddd1720dee",
+    "platform/gpu-dma/storage-layout.json": "8f4b29e108530dc7898fc4639da217881fa9fdce51ca6634155a6ad2936328be"
+  },
+  "old_eleven_stage_campaign": "completed on earlier kernel/boots; disabled; not run on this boot",
+  "application_dma_qualified": false,
+  "physical_dma_tests_this_boot": false,
+  "vm": "running (restored)",
+  "link_load_test": {
+    "3090_Ti": "5 seconds PCIe4 x8; 12.9869 GB/s pinned H2D",
+    "4070_SUPER": "5 seconds PCIe3 x4; 3.32229 GB/s pinned H2D",
+    "roundtrip": "64 MiB full-pattern pass each",
+    "disk_capture_DMA": false
+  },
+  "limits": [
+    "Watchdog reset not demonstrated",
+    "Early firmware/kernel hang may require local power cycle",
+    "Local journal cannot promise final lockup messages",
+    "Desktop service is not a visual screenshot"
+  ],
+  "recovery_timer_returned": {
+    "action": "returned",
+    "boot": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+    "direct_root_pid": 5828,
+    "evidence_errors": [
+      "no pstore records available"
+    ],
+    "nonce": "8a0205cf-3a3c-4e30-90c0-fa99140c4403",
+    "package": "8c04f9a3b68f1d2764036d7faaa207712f949a976f1ec645c6083d23f1b9fbcd",
+    "qualified": false,
+    "schema": 1,
+    "stock": {
+      "entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64",
+      "files": {
+        "/boot/initramfs-7.3.9-200.fc44.x86_64.img": "170545d5ae71444f586acac11283481d82f6f4ffb34dfd54c8e587810b123be2",
+        "/boot/loader/entries/d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64.conf": "2fd46cf585db6715a899ae8222af94bb2d98a13c8d3c250f065f5779ccad0f2b",
+        "/boot/vmlinuz-7.3.9-200.fc44.x86_64": "16ea6a64d8891da98b6448c11a2c3f617f95efe630c1b3c855334e27150f12a9"
+      },
+      "options": "root=UUID=15700ae8-afdc-48c4-9253-59e566c15f7e ro rootflags=subvol=root rhgb quiet rd.driver.blacklist=nouveau,nova_core modprobe.blacklist=nouveau,nova_core nvidia-drm.modeset=1 nvidia_drm.fbdev=1 nvidia-modeset.disable_hdmi_frl=1",
+      "release": "7.3.9-200.fc44.x86_64"
+    },
+    "timestamp": "2026-12-16T13:45:12.101133+00:00"
+  },
+  "pci_renumbering": {
+    "GPU-53a65b68-218f-c423-e51f-8f070ceb8312": "0000:01:00.0",
+    "GPU-04b3c307-36b3-2b33-1680-d756bd4d9726": "0000:08:00.0",
+    "old_0000:09:00.0_class": "0x010802 NVMe"
+  },
+  "updated_utc": "2026-12-16T13:50:12.996097+00:00",
+  "build_review_utc": "2026-12-16T14:16:39.058092+00:00",
+  "candidate": {
+    "utc": "2026-12-16T14:12:53.515430+00:00",
+    "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+    "status": "candidate-built-and-file-identities-verified; not enrolled or runtime-qualified",
+    "build_action": "/optimize-drivers/state/actions/20261216T134044.187427Z-build-dma-current-topology",
+    "directory": "/home/ryan/Repos/win/cplusplusloader/build/gpu-dma/b0c8a8e59106315a5742a8d68906af751f8040c07e377bf8f9f8793f4938213b",
+    "manifest_sha256": "772a6b6bdc873887c6622301a455df3ac24cd41a6f2d3da356cb45ad65236e90",
+    "release": "7.3.9-200.fc44.mmltk.2dd89fb1.x86_64",
+    "binary_selection": "2dd89fb187f985f27dcf620ff4dc103ff340118a019cf183e844692c2d72b13e",
+    "driver": {
+      "abi": 1,
+      "frozen_build_drm_sha256": "47a7ac57a4c73e7c29832d9358d788e332c9ef9dc71617316264388a3a2ff5aa",
+      "frozen_drm_sha256": "d4e0872b2c6be015e5374c4ee36c277530ea8f324d0014699e8da293ef185d1a",
+      "pci": [
+        "0000:01:00.0",
+        "0000:08:00.0"
+      ],
+      "source": "signed RPM Fusion kmod source xorg-x11-drv-nvidia-kmodsrc-3:620.85.02-1.fc44.x86_64",
+      "version": "620.85.02"
+    },
+    "live_gpu_identities": {
+      "GPU-53a65b68-218f-c423-e51f-8f070ceb8312": "0000:01:00.0",
+      "GPU-04b3c307-36b3-2b33-1680-d756bd4d9726": "0000:08:00.0"
+    },
+    "verified_files": 5196,
+    "verified_bytes": 776729658,
+    "old_enrolled_manifest_unchanged": "8c04f9a3b68f1d2764036d7faaa207712f949a976f1ec645c6083d23f1b9fbcd",
+    "grub": {
+      "saved_entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64",
+      "boot_success": "1",
+      "boot_indeterminate": "0"
+    },
+    "enrolled": false,
+    "trial_armed": false,
+    "physical_dma_qualified": false,
+    "application_final_validation": "pending"
+  },
+  "candidate_dkms": {
+    "utc": "2026-12-16T14:14:14.874520+00:00",
+    "candidate": "772a6b6bdc873887c6622301a455df3ac24cd41a6f2d3da356cb45ad65236e90",
+    "release": "7.3.9-200.fc44.mmltk.2dd89fb1.x86_64",
+    "path": "/etc/dkms/gpu-unlock-2.0.0-7.3.9-200.fc44.mmltk.2dd89fb1.x86_64.conf",
+    "sha256": "0dcd7fd725e806d34ba1d9d5b15b1c8f190e312a46ba0cb1f6950f3f9ce949a9",
+    "created": true,
+    "syntax": "passed",
+    "later_specific_overrides": "none",
+    "effective_rule": "AUTOINSTALL=no for optional gpu-unlock/2.0.0 on this exact release",
+    "boot_validation": "pending; candidate not installed or booted",
+    "service_restarted": false
+  },
+  "final_host_check": {
+    "failed_units": [],
+    "vm": "running (restored)",
+    "grub": {
+      "saved_entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.9-200.fc44.x86_64",
+      "boot_success": "1",
+      "boot_indeterminate": "0"
+    },
+    "gpu_compute_processes": [],
+    "root_resume": "{\n  \"utc\": \"2026-12-16T14:16:39.047910+00:00\",\n  \"boot_id\": \"5dfd0920-6177-44e5-b56d-d0d9eb39f580\",\n  \"event\": \"check-passed\",\n  \"pid\": 379202,\n  \"uid\": 0,\n  \"directory\": \"/optimize-drivers\",\n  \"root_home\": \"/root\",\n  \"session_id\": \"01a270b0-5b4b-7771-a093-3d60616bab95\",\n  \"codex\": \"codex-cli 0.177.4\",\n  \"stdin_tty\": false\n}"
+  }
+}

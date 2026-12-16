@@ -1,0 +1,12 @@
+{
+  "utc": "2026-12-16T13:36:11.973469+00:00",
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "plan": "/var/lib/optimize-drivers/firmware-plans/f091fe05a3f646848479ed74d9b67536/plan.json",
+  "rebooted_since_attempt": true,
+  "selected_value_matches": true,
+  "whole_variable_matches_candidate": true,
+  "whole_variable_unchanged": false,
+  "differences_from_candidate": [],
+  "immutable": true,
+  "status": "persisted-after-reboot"
+}

@@ -1,0 +1,782 @@
+#!/usr/bin/python3 -I
+"""Root-owned host preparation and activation for the wrapper's kernel operation."""
+import datetime
+import configparser
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+HERE = Path(__file__).resolve().parent
+IDENTITY = Path("/var/lib/mmltk-dma/enrolled").read_text().strip() if Path("/var/lib/mmltk-dma/enrolled").exists() else "unenrolled"
+for component in ("check", "verify", "install", "restore"):
+    exec((HERE / component).read_text(), globals())
+MAINTENANCE = BASE / "maintenance"
+
+
+def maintenance_command(*args, seconds=3600):
+    result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, env=ENV, timeout=seconds)
+    MAINTENANCE.mkdir(parents=True, exist_ok=True)
+    with (MAINTENANCE / "operations.log").open("a") as stream:
+        stream.write(json.dumps(list(map(str, args))) + "\n" + result.stdout + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    require(result.returncode == 0, f"{args[0]} exited {result.returncode}: {result.stdout[-2048:]}")
+    return result.stdout.strip()
+
+
+def package_row(name, repositories):
+    rows = maintenance_command("dnf5", "--refresh", *["--repo=" + repo for repo in repositories],
+                               "repoquery", "--latest-limit=1", "--queryformat",
+                               "%{name}\t%{epoch}\t%{version}\t%{release}\t%{arch}\t%{sourcerpm}\n", name)
+    values = [row.split("\t") for row in rows.splitlines() if row.startswith(name + "\t")]
+    values = [value for value in values if len(value) == 6 and value[4] == os.uname().machine]
+    require(len(values) == 1, "ambiguous stable package candidate for " + name)
+    keys = ("name", "epoch", "version", "rpm_release", "architecture", "sourcerpm")
+    result = dict(zip(keys, values[0]))
+    result["nevra"] = "{}-{}:{}-{}.{}".format(*values[0][:5])
+    result["release"] = result["version"] + "-" + result["rpm_release"] + "." + result["architecture"]
+    return result
+
+
+def downloaded(directory, name, version, release, architecture):
+    expected = f"{name}-{version}-{release}.{architecture}.rpm"
+    path = directory / expected
+    require(path.is_file() and not path.is_symlink(), "missing downloaded package " + expected)
+    return path
+
+
+def verify_rpm(path):
+    checked = subprocess.run(["rpmkeys", "--checksig", "--verbose", str(path)], capture_output=True, text=True, env=ENV)
+    if checked.returncode and "NOKEY" in checked.stdout:
+        missing = re.search(r"key ID ([0-9a-fA-F]+): NOKEY", checked.stdout)
+        require(missing, "unrecognized missing RPM signing key: " + checked.stdout)
+        repositories = configured_repositories()
+        imported = False
+        for section in repositories.values():
+            if section.get("enabled", "1") != "1":
+                continue
+            for url in section.get("gpgkey", "").split():
+                if not url.startswith("https://") or "$" in url:
+                    continue
+                with tempfile.TemporaryDirectory() as temporary:
+                    key = Path(temporary) / "key"
+                    maintenance_command("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+                                        "--proto-redir", "=https", "--max-time", "60", "--output", str(key), url)
+                    details = maintenance_command("gpg", "--batch", "--homedir", temporary, "--with-colons", "--show-keys", str(key))
+                    identities = [row.split(":")[4].lower() for row in details.splitlines() if row.startswith(("pub:", "sub:"))]
+                    if missing[1].lower() in identities:
+                        maintenance_command("rpmkeys", "--import", str(key))
+                        imported = True
+                        break
+            if imported:
+                break
+        require(imported, "RPM signing key is absent from configured repository keys: " + missing[1])
+    result = maintenance_command("rpmkeys", "--checksig", "--verbose", str(path))
+    require(re.search(r"(?im)^\s*[^\n]*\bsignature\b[^\n]*:\s*OK\s*$", result) and
+            not any(word in result for word in ("NOKEY", "NOT OK", "BAD")),
+            "package signature not verified: " + str(path) + ": " + result)
+
+
+def configured_repositories():
+    repositories = configparser.ConfigParser(interpolation=None, strict=False)
+    repositories.read(sorted(Path("/etc/yum.repos.d").glob("*.repo")))
+    return repositories
+
+
+def stable_options():
+    repositories = configured_repositories()
+    return ["--disable-repo=" + name for name in repositories.sections()
+            if any(word in name.lower() for word in ("testing", "rawhide"))]
+
+
+def prepare():
+    configure_boot_policy()
+    current_stock = latest_stock()[0]
+    prune_boot(current_stock, generated_only=True)
+    prune_stock_packages(current_stock)
+    pending_path = MAINTENANCE / "pending.json"
+    recovery_path = MAINTENANCE / "recovery.json"
+    if pending_path.exists() and recovery_path.exists():
+        previous = json.loads(recovery_path.read_text())
+        pending = json.loads(pending_path.read_text())
+        if previous.get("kind") != "stock" and pending["request_sha256"] == previous["request"] and root_subvolume(Path("/")) == previous["subvolume"]:
+            # The recovery root predates the failed package transaction. Its
+            # copied request must not reinstall to the original root options.
+            pending_path.unlink()
+            publish(MAINTENANCE / "recovered.json", json.dumps(dict(boot=BOOT, request=previous["request"])) + "\n")
+    if pending_path.exists():
+        pending = json.loads(pending_path.read_text())
+        ready = read_ready()
+        if not ready or ready.get("request") != pending["request_sha256"]:
+            directory, request = load_request(pending["request_sha256"], repair=True)
+            current = latest_stock()[0]
+            if (current["release"] == request["kernel"]["release"] and
+                    run("rpm", "-q", "--qf", "%{VERSION}", "xorg-x11-drv-nvidia") == request["driver"]["version"]):
+                retained = stock_recovery(current, request, pending["request_sha256"])
+                prune_boot(retained["stock"])
+            print("kernel: resuming prepared upgrade " + request["kernel"]["release"], file=sys.stderr, flush=True)
+            return dict(directory=str(directory), resumed=True)
+    state, rejected = latest_stock()
+    preflight(current=state)
+    require(not selection().get("next_entry"), "another tool owns the next boot")
+    os_release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+    fedora = os_release["VERSION_ID"].strip('"')
+    require(os_release["ID"].strip('"') == "fedora" and fedora.isdigit(), "kernel maintenance requires Fedora")
+    kernel = package_row("kernel-core", ("fedora", "updates"))
+    driver = package_row("xorg-x11-drv-nvidia-kmodsrc", ("rpmfusion-nonfree-nvidia-driver",))
+    require(kernel["rpm_release"].endswith(".fc" + fedora) and
+            driver["rpm_release"].endswith(".fc" + fedora), "candidate belongs to another Fedora release")
+    ready = read_ready()
+    if ready and pending_path.exists():
+        pending = json.loads(pending_path.read_text())
+        directory, previous = load_request(pending["request_sha256"], repair=True)
+        if (ready.get("request") == pending["request_sha256"] and
+                previous["kernel"]["nevra"] == kernel["nevra"] and previous["driver"]["nevra"] == driver["nevra"]):
+            check = subprocess.run(["dnf5", "--refresh", *stable_options(), "check-upgrade"],
+                                   capture_output=True, text=True, env=ENV, timeout=300)
+            require(check.returncode in (0, 100), "cannot resolve pending package updates: " + check.stderr[-1024:])
+            if check.returncode == 0:
+                return dict(directory=str(directory), current=True)
+    request_key = hashlib.sha256(json.dumps([kernel, driver], sort_keys=True).encode()).hexdigest()
+    inputs = MAINTENANCE / "inputs" / request_key
+    if (inputs / "request.json").exists():
+        inputs = inputs.with_name(inputs.name + "-" + uuid.uuid4().hex)
+    inputs.mkdir(parents=True, exist_ok=True)
+    print("kernel: preparing Fedora " + kernel["release"] + " and NVIDIA " + driver["version"], file=sys.stderr, flush=True)
+    maintenance_command("dnf5", "-y", "--repo=fedora", "--repo=updates", "download", "--destdir=" + str(inputs), kernel["nevra"])
+    maintenance_command("dnf5", "-y", "--repo=fedora", "--repo=updates", "download", "--destdir=" + str(inputs),
+                        "kernel-devel-" + kernel["epoch"] + ":" + kernel["release"])
+    maintenance_command("dnf5", "-y", "--repo=fedora", "--repo=updates", "download", "--srpm", "--destdir=" + str(inputs), kernel["nevra"])
+    maintenance_command("dnf5", "-y", "--repo=rpmfusion-nonfree-nvidia-driver", "download", "--destdir=" + str(inputs), driver["nevra"])
+    maintenance_command("dnf5", "-y", "--repo=rpmfusion-nonfree-nvidia-driver", "download", "--destdir=" + str(inputs),
+                        "akmod-nvidia-" + driver["epoch"] + ":" + driver["release"],
+                        "xorg-x11-drv-nvidia-" + driver["epoch"] + ":" + driver["release"])
+    kernel["core_file"] = downloaded(inputs, kernel["name"], kernel["version"], kernel["rpm_release"], kernel["architecture"]).name
+    kernel["srpm_file"] = kernel["sourcerpm"]
+    driver["source_file"] = downloaded(inputs, driver["name"], driver["version"], driver["rpm_release"], driver["architecture"]).name
+    kernel["devel_file"] = downloaded(inputs, "kernel-devel", kernel["version"], kernel["rpm_release"], kernel["architecture"]).name
+    driver["akmod_file"] = downloaded(inputs, "akmod-nvidia", driver["version"], driver["rpm_release"], driver["architecture"]).name
+    driver["userspace_file"] = downloaded(inputs, "xorg-x11-drv-nvidia", driver["version"], driver["rpm_release"], driver["architecture"]).name
+    headers = Path("/usr/src/kernels") / state["release"]
+    require(headers.is_dir(), "recovery kernel development headers are required")
+    maintenance_command("rpm", "-V", "kernel-devel-" + state["release"])
+    recovery_headers = inputs / "recovery-headers.tar.gz"
+    if not recovery_headers.exists():
+        maintenance_command("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", str(recovery_headers),
+                            "-C", "/usr/src/kernels", state["release"])
+    for path in sorted(inputs.glob("*.rpm")):
+        verify_rpm(path)
+    # Download the complete transaction first. No package or boot selection is
+    # changed until the new kernel and matching exporter have built successfully.
+    updates = inputs / "updates"
+    updates.mkdir(exist_ok=True)
+    maintenance_command("dnf5", "-y", "--refresh", *stable_options(),
+                        "--setopt=installonly_limit=0", "upgrade", "--downloadonly", "--destdir=" + str(updates))
+    for path in sorted(updates.glob("*.rpm")):
+        verify_rpm(path)
+    require(run("findmnt", "-n", "-o", "FSTYPE", "/") == "btrfs",
+            "a recoverable Btrfs root snapshot is required before coordinated kernel/driver updates")
+    request = dict(schema=1, directory=str(inputs), fedora=fedora, architecture=os.uname().machine, kernel=kernel, driver=driver,
+                   recovery=state, rejected_stock_entries=rejected, previous_selection=selection(),
+                   inputs={str(path.relative_to(inputs)): digest(path) for path in sorted(inputs.rglob("*"))
+                           if path.is_file() and (path.suffix == ".rpm" or path.name == "recovery-headers.tar.gz")},
+                   created=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    # Identical resolved input bytes keep the build cache reusable on retries.
+    request_path = inputs / "request.json"
+    if request_path.exists():
+        previous = json.loads(request_path.read_text())
+        if all(previous.get(key) == value for key, value in request.items() if key != "created"):
+            request = previous
+    publish(request_path, json.dumps(request, sort_keys=True) + "\n")
+    publish(MAINTENANCE / "pending.json", json.dumps(dict(directory=str(inputs), request_sha256=digest(request_path))) + "\n")
+    return dict(directory=str(inputs), fedora=fedora, kernel=kernel["release"], driver=driver["version"], stock=state)
+
+
+def status():
+    active = []
+    for process in Path("/proc").iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            name = (process / "comm").read_text().strip()
+            if name in ("dnf5", "rpm", "dracut", "akmods", "kernel-install", "flock", "zstd", "cpio"):
+                active.append(dict(pid=int(process.name), name=name, wait=(process / "wchan").read_text().strip()))
+        except (OSError, ProcessLookupError):
+            continue
+    stock_error = None
+    try:
+        state, rejected = latest_stock()
+    except (OSError, RuntimeError) as error:
+        state, rejected, stock_error = None, [], str(error)
+    pending = MAINTENANCE / "pending.json"
+    failure = MAINTENANCE / "failure.json"
+    recovery_path = MAINTENANCE / "recovery.json"
+    recovery = json.loads(recovery_path.read_text()) if recovery_path.exists() else None
+    ready = read_ready()
+    integrity = None
+    if ready:
+        try:
+            verify_files()
+            check_recovery(json.loads((MAINTENANCE / "recovery.json").read_text()))
+            require(ready["package"] == IDENTITY and selection().get("saved_entry") == TRIAL and
+                    not selection().get("next_entry"), "prepared boot is no longer selected")
+            verify_boot_menu(state)
+            integrity = dict(passed=True)
+        except (OSError, RuntimeError) as error:
+            integrity = dict(passed=False, reason=str(error))
+    return dict(stock=state, stock_error=stock_error, rejected_stock_entries=rejected, selection=selection(),
+                running_kernel=os.uname().release, pending=json.loads(pending.read_text()) if pending.exists() else None,
+                enrolled=IDENTITY != "unenrolled", ready=ready, integrity=integrity,
+                last_failure=json.loads(failure.read_text()) if failure.exists() else None,
+                active_system_processes=active,
+                recovery=recovery,
+                recovery_entry_matches=(BLS / (recovery["entry"] + ".conf")).is_file() and
+                    digest(BLS / (recovery["entry"] + ".conf")) == recovery["entry_sha256"] if recovery else None,
+                boot_space=shutil.disk_usage(BOOT_ROOT)._asdict(),
+                boot_files={path.name: path.stat().st_size for path in sorted(BOOT_ROOT.iterdir()) if path.is_file()})
+
+
+def read_ready():
+    path = MAINTENANCE / "ready.json"
+    if not path.exists():
+        return None
+    ready = json.loads(path.read_text())
+    return dict(ready, reboot_required=os.uname().release != ready["kernel"])
+
+
+def load_request(expected, repair=False):
+    pending = json.loads((MAINTENANCE / "pending.json").read_text())
+    directory = Path(pending["directory"])
+    require(directory.is_relative_to(MAINTENANCE / "inputs") and directory.resolve() == directory,
+            "foreign maintenance inputs")
+    require(pending["request_sha256"] == expected == digest(directory / "request.json"), "maintenance request changed")
+    request = json.loads((directory / "request.json").read_text())
+    missing = [name for name in request["inputs"] if not (directory / name).is_file()]
+    if repair and missing:
+        require(all(Path(name).parts[0] == "updates" and len(Path(name).parts) == 2 and name.endswith(".rpm") for name in missing),
+                "a non-transaction source input is missing")
+        print("kernel: restoring verified package inputs consumed by an earlier transaction", file=sys.stderr, flush=True)
+        with tempfile.TemporaryDirectory(dir=MAINTENANCE) as temporary:
+            maintenance_command("dnf5", "-y", *stable_options(), "download", "--destdir=" + temporary,
+                                *[Path(name).name.removesuffix(".rpm") for name in missing])
+            for name in missing:
+                source = Path(temporary) / Path(name).name
+                recover_rpm_identity(source, request["inputs"][name])
+                verify_rpm(source)
+                copy_verified(source, directory / name, request["inputs"][name])
+    for name, checksum in request["inputs"].items():
+        require(not Path(name).is_absolute() and ".." not in Path(name).parts and digest(directory / name) == checksum,
+                "changed maintenance input " + name)
+    return directory, request
+
+
+def recover_rpm_identity(source, expected):
+    if source.is_file() and digest(source) == expected:
+        return
+    # Different configured repositories can publish the same NEVRA with
+    # different RPM signatures. Recovery still requires the original bytes.
+    locations = maintenance_command("dnf5", *stable_options(), "repoquery", "--queryformat", "%{location}\n",
+                                    source.name.removesuffix(".rpm"))
+    for location in dict.fromkeys(locations.splitlines()):
+        if not location.startswith("https://"):
+            continue
+        try:
+            maintenance_command("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+                                "--proto-redir", "=https", "--max-time", "300", "--output", str(source), location)
+        except (RuntimeError, subprocess.SubprocessError):
+            continue
+        if source.is_file() and digest(source) == expected:
+            return
+    raise RuntimeError("original package bytes unavailable: " + source.name)
+
+
+def install_updates(packages):
+    # DNF may remove its transaction inputs. Keep the frozen downloads intact
+    # and let it consume only these temporary links or copies.
+    with tempfile.TemporaryDirectory(dir=MAINTENANCE) as temporary:
+        inputs = []
+        for source in packages:
+            destination = Path(temporary) / source.name
+            require(not destination.exists(), "duplicate transaction package " + source.name)
+            try:
+                os.link(source, destination)
+            except OSError:
+                copy_verified(source, destination, digest(source))
+            inputs.append(str(destination))
+        maintenance_command("dnf5", "-y", "--disable-repo=*", "--setopt=installonly_limit=0", "--setopt=keepcache=1",
+                            "--setopt=localpkg_gpgcheck=0", "install", *inputs, seconds=7200)
+
+
+def copy_verified(source, destination, expected):
+    require(source.is_file() and not source.is_symlink(), "invalid source " + str(source))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    mode = source.stat().st_mode & 0o777
+    if destination.is_file() and not destination.is_symlink() and destination.stat().st_mode & 0o777 == mode and digest(destination) == expected:
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            with source.open("rb") as incoming:
+                shutil.copyfileobj(incoming, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchmod(stream.fileno(), mode)
+        require(digest(temporary) == expected, "artifact changed while copying " + str(source))
+        os.replace(temporary, destination)
+        sync_parent(destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def configure_boot_policy():
+    configuration = {
+        "99-mmltk-maintenance.conf": '# The latest stock entry is the maintained recovery choice.\ndracut_rescue_image="no"\n',
+        # Dracut force_drivers overrides --omit-drivers. An administrator
+        # drop-in with the same name masks the optional vendor preload.
+        "gpu-unlock.conf": "# mmltk uses the verified NVIDIA exporter without the optional gpu_unlock preload.\n",
+    }
+    for name, contents in configuration.items():
+        path = Path("/etc/dracut.conf.d") / name
+        if not path.exists() or path.read_text() != contents:
+            publish(path, contents)
+            run("restorecon", str(path))
+
+
+def prune_stock_packages(stable):
+    names = {"kernel", "kernel-core", "kernel-modules", "kernel-modules-core", "kernel-modules-extra", "kernel-devel", "kernel-devel-matched"}
+    rows = run("rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n")
+    obsolete = []
+    for row in rows.splitlines():
+        name, epoch, version, release, architecture = row.split("\t")
+        identity = version + "-" + release + "." + architecture
+        if name in names and identity not in (stable["release"], os.uname().release):
+            obsolete.append(f"{name}-{epoch}:{identity}")
+    if obsolete:
+        maintenance_command("dnf5", "-y", "--disable-repo=*", "--setopt=clean_requirements_on_remove=False",
+                            "--setopt=keepcache=1", "remove", *obsolete)
+        require(stock_entry(stable["entry"]) == stable, "stock boot changed while pruning obsolete kernel packages")
+
+
+def prune_boot(stable, candidate=None, generated_only=False):
+    keep = {stable["release"]}
+    if candidate:
+        keep.add(candidate)
+    elif TRIAL_ENTRY.exists():
+        versions = [line.split()[1] for line in TRIAL_ENTRY.read_text().splitlines() if line.startswith("version ")]
+        require(len(versions) == 1 and ".mmltk." in versions[0], "unrecognized DMA boot entry")
+        keep.add(versions[0])
+    retained = set()
+    for release in keep:
+        retained.update(("vmlinuz-" + release, ".vmlinuz-" + release + ".hmac", "initramfs-" + release + ".img",
+                         "config-" + release, "System.map-" + release, "symvers-" + release + ".xz"))
+    paths = [path for path in BOOT_ROOT.iterdir() if path.is_file() and not path.is_symlink() and
+             path.name not in retained and (path.name.startswith(("vmlinuz-", ".vmlinuz-", "initramfs-", "config-", "System.map-", "symvers-")) or
+                                           re.fullmatch(r"tmp[a-z0-9_]{8}", path.name))]
+    machine = MACHINE_ID.read_text().strip()
+    paths += [path for path in BLS.glob(machine + "-*.conf") if path.stem != stable["entry"]]
+    if generated_only:
+        paths = [path for path in paths if "0-rescue" in path.name or re.fullmatch(r"tmp[a-z0-9_]{8}", path.name)]
+    else:
+        selected = selection()
+        require(not selected.get("next_entry"), "another tool owns the next boot")
+        active_dma = TRIAL_ENTRY.is_file() and any(line == "version " + release for release in keep
+                    for line in TRIAL_ENTRY.read_text().splitlines())
+        if selected.get("saved_entry") != stable["entry"] and not (selected.get("saved_entry") == TRIAL and active_dma):
+            run("grub2-set-default", stable["entry"])
+            require(selection().get("saved_entry") == stable["entry"], "stable boot selection was not retained")
+    archived = []
+    for path in paths:
+        trusted(path)
+        checksum = digest(path)
+        destination = BASE / "boot-backups/pruned" / checksum / path.relative_to(BOOT_ROOT)
+        copy_verified(path, destination, checksum)
+        require(digest(path) == checksum, "boot artifact changed during pruning")
+        path.unlink()
+        sync_parent(path)
+        archived.append(dict(path=str(path), backup=str(destination), sha256=checksum))
+    if archived:
+        publish(MAINTENANCE / "pruned.json", json.dumps(dict(stable=stable["release"], files=archived), sort_keys=True) + "\n")
+    return archived
+
+
+def verify_boot_menu(stable):
+    require(stable and {path.stem for path in BLS.glob("*.conf")} == {stable["entry"], TRIAL},
+            "boot menu must contain only the latest Fedora stock kernel and the DMA kernel")
+    run("grub2-script-check", "/boot/grub2/grub.cfg")
+    configuration = Path("/boot/grub2/grub.cfg").read_text()
+    require(re.search(r'set\s+default=["\x27]?\$\{?saved_entry', configuration), "GRUB does not honor the saved default")
+    require("GRUB_UPDATE_DEFAULT_KERNEL=true" not in run("grub2-get-kernel-settings"), "stock package updates would replace the DMA default")
+    require(not selection().get("tmp_saved_entry"), "unfinished GRUB boot selection")
+
+
+def stock_modules(state, driver):
+    require(run("rpm", "-q", "--qf", "%{VERSION}", "xorg-x11-drv-nvidia") == driver, "stock userspace driver changed")
+    modules = {}
+    for name in ("nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"):
+        path = Path(run("modinfo", "-k", state["release"], "-n", name))
+        require(run("modinfo", "-F", "version", path) == driver and
+                run("modinfo", "-F", "vermagic", path).split()[0] == state["release"], "stock NVIDIA module mismatch: " + name)
+        modules[name] = dict(sha256=digest(path))
+    return modules
+
+
+def stock_recovery(state, request, identity):
+    driver = request["driver"]["version"]
+    manifest = dict(release=state["release"], modules=stock_modules(state, driver))
+    image = BOOT_ROOT / ("initramfs-" + state["release"] + ".img")
+    try:
+        inspect_initramfs(image, manifest)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        with tempfile.TemporaryDirectory(dir=BASE) as temporary:
+            staged = Path(temporary) / image.name
+            build_initramfs(staged, manifest, state["options"])
+            require(shutil.disk_usage(BOOT_ROOT).free > staged.stat().st_size + (32 << 20), "insufficient room to repair stock initramfs")
+            copy_verified(staged, image, digest(staged))
+            run("restorecon", str(image))
+        state = stock_entry(state["entry"])
+    backups = {}
+    for name, checksum in state["files"].items():
+        source = Path(name)
+        destination = BASE / "boot-backups" / ("stable-" + identity[:24]) / source.name
+        copy_verified(source, destination, checksum)
+        backups[name] = dict(path=str(destination), sha256=checksum)
+    record = dict(schema=2, kind="stock", request=identity, entry=state["entry"], stock=state, driver=driver,
+                  modules=manifest["modules"], boot_files=backups, entry_sha256=digest(BLS / (state["entry"] + ".conf")))
+    publish(MAINTENANCE / ("stable-" + identity + ".json"), json.dumps(record, sort_keys=True) + "\n")
+    publish(MAINTENANCE / "recovery.json", json.dumps(record, sort_keys=True) + "\n")
+    check_recovery(record)
+    return record
+
+
+def snapshot_entry_contents(original, subvolume, backup):
+    words = original["options"].split()
+    root_flags = next((word for word in words if word.startswith("rootflags=")), "rootflags=")
+    flags = [value for value in root_flags.removeprefix("rootflags=").split(",") if value and not value.startswith(("subvol=", "subvolid="))]
+    words = [word for word in words if not word.startswith("rootflags=")]
+    words.append("rootflags=" + ",".join(flags + ["subvolid=" + subvolume]))
+    contents = []
+    for line in backup.read_text().splitlines():
+        if line.startswith("options "):
+            line = "options " + " ".join(words)
+        elif line.startswith("title "):
+            line += " (mmltk recovery)"
+        contents.append(line)
+    return "\n".join(contents) + "\n"
+
+
+def create_recovery(request, identity):
+    active = MAINTENANCE / "recovery.json"
+    if active.exists():
+        current = json.loads(active.read_text())
+        if current.get("kind") == "stock" and current["request"] == identity:
+            check_recovery(current)
+            return current
+    record_path = MAINTENANCE / ("recovery-" + identity + ".json")
+    if record_path.exists():
+        record = json.loads(record_path.read_text())
+        restore_recovery_images(record)
+        publish(MAINTENANCE / "recovery.json", json.dumps(record, sort_keys=True) + "\n")
+        return record
+    old = request["recovery"]
+    snapshot = BASE / "snapshots" / ("before-" + identity[:24])
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    intent_path = MAINTENANCE / ("recovery-started-" + identity + ".json")
+    if intent_path.exists():
+        require(json.loads(intent_path.read_text()) == dict(request=identity, snapshot=str(snapshot), original=old),
+                "recovery snapshot intent changed")
+    else:
+        require(stock_entry(old["entry"]) == old and not snapshot.exists(), "stock recovery changed before snapshot")
+        publish(intent_path, json.dumps(dict(request=identity, snapshot=str(snapshot), original=old)) + "\n")
+    boot_copy = BASE / "boot-backups" / ("upgrade-" + identity[:24])
+    boot_copy.mkdir(parents=True, exist_ok=True)
+    backups = {}
+    for name, checksum in old["files"].items():
+        source = Path(name)
+        destination = boot_copy / source.name
+        if destination.exists():
+            require(digest(destination) == checksum, "recovery backup changed")
+        else:
+            copy_verified(source, destination, checksum)
+        backups[name] = dict(path=str(destination), sha256=checksum)
+    if not snapshot.exists():
+        maintenance_command("btrfs", "subvolume", "snapshot", "/", str(snapshot))
+    subvolume = root_subvolume(snapshot)
+    fstab = snapshot / "etc/fstab"
+    rows, replaced = [], False
+    for line in fstab.read_text().splitlines():
+        fields = line.split()
+        if fields and not fields[0].startswith("#") and len(fields) >= 4 and fields[1] == "/":
+            require(fields[2] == "btrfs" and not replaced, "ambiguous recovery root mount")
+            options = [value for value in fields[3].split(",") if not value.startswith(("subvol=", "subvolid="))]
+            fields[3] = ",".join(options + ["subvolid=" + subvolume])
+            line, replaced = "\t".join(fields), True
+        rows.append(line)
+    require(replaced, "recovery root mount missing")
+    publish(fstab, "\n".join(rows) + "\n")
+    entry = BLS / (old["entry"] + ".conf")
+    # The same known-good kernel/initramfs now boots its preserved userspace.
+    publish(entry, snapshot_entry_contents(old, subvolume, Path(backups[str(entry)]["path"])))
+    record = dict(schema=1, snapshot=str(snapshot), subvolume=subvolume, entry=old["entry"],
+                  boot_files=backups, entry_sha256=digest(entry), original=old,
+                  root_fstab_sha256=digest(fstab), request=identity)
+    publish(record_path, json.dumps(record, sort_keys=True) + "\n")
+    publish(MAINTENANCE / "recovery.json", json.dumps(record, sort_keys=True) + "\n")
+    publish(snapshot / "var/lib/mmltk-dma/maintenance/recovery.json", json.dumps(record, sort_keys=True) + "\n")
+    intent_path.unlink()
+    check_recovery(record)
+    return record
+
+
+def root_subvolume(path):
+    details = maintenance_command("btrfs", "subvolume", "show", str(path))
+    match = re.search(r"^\s*Subvolume ID:\s*([0-9]+)\s*$", details, re.MULTILINE)
+    require(match, "root snapshot ID unavailable")
+    return match[1]
+
+
+def check_recovery(record):
+    if record.get("kind") == "stock":
+        require(stock_entry(record["entry"]) == record["stock"], "stock recovery boot files changed")
+        require(stock_modules(record["stock"], record["driver"]) == record["modules"], "stock recovery modules changed")
+        for saved in record["boot_files"].values():
+            require(digest(Path(saved["path"])) == saved["sha256"], "stock recovery backup changed")
+        return
+    snapshot = Path(record["snapshot"])
+    if not snapshot.is_dir() and root_subvolume(Path("/")) == record["subvolume"]:
+        snapshot = Path("/")
+    require(snapshot.is_dir() and digest(snapshot / "etc/fstab") == record["root_fstab_sha256"], "recovery root changed")
+    require(root_subvolume(snapshot) == record["subvolume"], "recovery root identity changed")
+    require(digest(BLS / (record["entry"] + ".conf")) == record["entry_sha256"], "recovery entry changed")
+    for original, saved in record["boot_files"].items():
+        require(digest(Path(saved["path"])) == saved["sha256"], "recovery boot backup changed")
+        if not original.endswith(".conf"):
+            require(digest(Path(original)) == saved["sha256"], "recovery boot image changed")
+    require((snapshot / "usr/lib/modules" / record["original"]["release"]).is_dir(), "recovery modules missing")
+
+
+def restore_recovery_images(record):
+    for original, saved in record["boot_files"].items():
+        if not original.endswith(".conf") or record.get("kind") == "stock":
+            copy_verified(Path(saved["path"]), Path(original), saved["sha256"])
+    if record.get("kind") != "stock":
+        entry = BLS / (record["entry"] + ".conf")
+        if not entry.exists() or digest(entry) != record["entry_sha256"]:
+            contents = snapshot_entry_contents(record["original"], record["subvolume"], Path(record["boot_files"][str(entry)]["path"]))
+            require(hashlib.sha256(contents.encode()).hexdigest() == record["entry_sha256"], "recovery entry cannot be reconstructed")
+            publish(entry, contents)
+            run("restorecon", str(entry))
+    check_recovery(record)
+
+
+def restore_system():
+    record = json.loads((MAINTENANCE / "recovery.json").read_text())
+    prune_boot(record.get("stock", record.get("original")), generated_only=True)
+    restore_recovery_images(record)
+    fields = selection()
+    require(not fields.get("next_entry") or fields["next_entry"] == TRIAL, "another tool owns the next boot")
+    if fields.get("next_entry"):
+        require(fingerprint(TRIAL_ENTRY) == read_receipt("trial-pending")["entry"], "changed owned boot entry")
+        run("grub2-editenv", "-", "unset", "next_entry")
+    run("grub2-set-default", record["entry"])
+    require(selection().get("saved_entry") == record["entry"], "recovery default was not retained")
+    revoke()
+    prune_boot(stock_entry(record["entry"]))
+    ARMING.unlink(missing_ok=True)
+    CHECKING.unlink(missing_ok=True)
+    if (BASE / "trial-pending.json").exists():
+        receipt("closed", nonce=read_receipt("trial-pending")["nonce"])
+        receipt("restore", stock=stock_entry(record["entry"]), reboot_required=trial_boot(), active_module_unloaded=False)
+    result = dict(recovery_entry=record["entry"], snapshot=record.get("snapshot"), reboot_required=True,
+                  restored_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    publish(MAINTENANCE / "restored.json", json.dumps(result) + "\n")
+    return result
+
+
+def enroll_upgrade(source, identity, application):
+    global IDENTITY
+    previous_identity = IDENTITY
+    manifest = json.loads((source / "manifest.json").read_text())
+    require(digest(source / "manifest.json") == identity, "candidate manifest changed")
+    pending = MAINTENANCE / "enrollment-started.json"
+    if pending.exists():
+        intent = json.loads(pending.read_text())
+        require(intent["candidate"] == identity and IDENTITY in (identity, intent["previous"]),
+                "another deployment owns interrupted enrollment")
+        previous_identity = intent["previous"]
+    staging = MAINTENANCE / "packages" / identity
+    if not staging.exists():
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=staging.parent) as temporary:
+            prepared_package = Path(temporary) / "package"
+            prepared_package.mkdir()
+            for name, checksum in manifest["files"].items():
+                require(not Path(name).is_absolute() and ".." not in Path(name).parts, "invalid package member")
+                copy_verified(source / name, prepared_package / name, checksum)
+            copy_verified(source / "manifest.json", prepared_package / "manifest.json", identity)
+            prepared_package.rename(staging)
+    for name, checksum in manifest["files"].items():
+        require(digest(staging / name) == checksum, "staged candidate changed")
+    if PREFIX.exists() and digest(PREFIX / "manifest.json") != identity:
+        old_identity = digest(PREFIX / "manifest.json")
+        require(old_identity == IDENTITY, "unrecognized enrolled deployment")
+        package(active=False)
+        history = BASE / "history" / old_identity
+        history.mkdir(parents=True, exist_ok=True)
+        records = list(BASE.glob("*.json"))
+        for path in records:
+            record = json.loads(path.read_text())
+            require(record.get("package") == old_identity, "foreign setup receipt " + path.name)
+            copy_verified(path, history / path.name, digest(path))
+        publish(MAINTENANCE / "enrollment-started.json", json.dumps(dict(previous=old_identity, candidate=identity)) + "\n")
+        if TRIAL_ENTRY.exists():
+            installation = json.loads((history / "install-started.json").read_text())
+            require(fingerprint(TRIAL_ENTRY) == installation["owned"][str(TRIAL_ENTRY)], "previous DMA boot entry changed")
+            restore_system()
+            copy_verified(TRIAL_ENTRY, history / TRIAL_ENTRY.name, digest(TRIAL_ENTRY))
+            TRIAL_ENTRY.unlink()
+        for path in records:
+            path.unlink()
+        backup = PREFIX.parent / ("mmltk-dma-" + old_identity)
+        require(not backup.exists(), "previous deployment archive already exists")
+        PREFIX.rename(backup)
+    if not PREFIX.exists():
+        with tempfile.TemporaryDirectory(dir=PREFIX.parent) as temporary:
+            candidate = Path(temporary) / "package"
+            shutil.copytree(staging, candidate)
+            candidate.rename(PREFIX)
+    IDENTITY = identity
+    for target, member in services(PREFIX).items():
+        copy_verified(member, target, digest(member))
+    publish(BASE / "enrolled", identity + "\n")
+    destinations = [PREFIX, *services(PREFIX), BASE / "enrolled"]
+    run("restorecon", "-R", *map(str, destinations), seconds=120)
+    receipt("enrolling", application=application, paths=list(map(str, destinations)),
+            owned={str(path): fingerprint(path) for path in destinations})
+    if previous_identity != identity:
+        receipt("predecessor", identity=previous_identity)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", "mmltk-dma-helper.socket", "mmltk-dma-recovery.timer")
+    package()
+    (MAINTENANCE / "enrollment-started.json").unlink(missing_ok=True)
+    return manifest
+
+
+def activate(repository, release_stage, expected):
+    directory, request = load_request(expected)
+    cache = Path(repository) / "build/gpu-dma"
+    name = (cache / "current").read_text().strip()
+    require(re.fullmatch("[a-f0-9]{64}", name), "invalid built package selection")
+    source = cache / name
+    manifest = json.loads((source / "manifest.json").read_text())
+    identity = digest(source / "manifest.json")
+    require(manifest.get("stock") == request and manifest["sources"].get("stock") == expected,
+            "built package does not match the resolved upgrade")
+    for member in ("check", "verify", "install", "restore", "upgrade"):
+        require(digest(HERE / member) == manifest["files"]["host/" + member], "host implementation changed after build")
+    for path, checksum in manifest["files"].items():
+        require(digest(source / path) == checksum, "built package changed before installation")
+    binary = Path(release_stage) / "bin/mmltk-browser-host"
+    require(binary.is_file() and os.access(binary, os.X_OK), "built application is unavailable")
+    application = digest(binary)
+    recovery = create_recovery(request, expected)
+    ready = read_ready()
+    if ready and ready["package"] == identity:
+        verify_files()
+        check_recovery(recovery)
+        enrolled = read_receipt("enrolling")
+        if enrolled.get("application") != application:
+            receipt("enrolling", application=application, paths=enrolled["paths"], owned=enrolled["owned"])
+            revoke()
+        if selection().get("saved_entry") != TRIAL:
+            activate_default(stock_entry(recovery["entry"]))
+        verify_boot_menu(stock())
+        return ready
+    run("systemctl", "stop", "mmltk-dma-helper.socket", "mmltk-dma-recovery.timer")
+    lock_path = Path("/run/akmods/akmods.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as akmods_lock:
+        fcntl.flock(akmods_lock, fcntl.LOCK_EX)
+        try:
+            # Kernel installation must inherit the selected normal entry, not
+            # this process's diagnostic command line. Keep DNF from selecting
+            # an unverified boot while its transaction is in progress.
+            publish(Path("/etc/kernel/cmdline"), request["recovery"]["options"] + "\n")
+            policy = Path("/etc/sysconfig/kernel")
+            previous = policy.read_text()
+            require(len(re.findall(r"^UPDATEDEFAULT=", previous, re.MULTILINE)) == 1, "ambiguous Fedora boot-default policy")
+            publish(policy, re.sub(r"^UPDATEDEFAULT=.*$", "UPDATEDEFAULT=no", previous, flags=re.MULTILINE))
+            require("GRUB_UPDATE_DEFAULT_KERNEL=true" not in run("grub2-get-kernel-settings"),
+                    "Fedora package installation would override the selected kernel")
+            packages = sorted((directory / "updates").glob("*.rpm"))
+            modules = sorted((source / "stock-kmods").glob("*.rpm"))
+            require(modules, "stock recovery NVIDIA modules were not built")
+            install_updates(packages + modules)
+            selected, _ = latest_stock()
+            require(selected["release"] == request["kernel"]["release"], "installed stock kernel differs from the built candidate")
+            recovery = stock_recovery(selected, request, expected)
+            selected = recovery["stock"]
+            prune_boot(selected, manifest["release"])
+            prune_stock_packages(selected)
+            manifest = enroll_upgrade(source, identity, application)
+            installed = install()
+            verify_files()
+            activate_default(stock_entry(recovery["entry"]))
+            check_recovery(recovery)
+            verify_boot_menu(selected)
+            result = dict(schema=1, package=identity, request=expected, kernel=manifest["release"], stock=selected["release"],
+                          driver=manifest["driver"]["version"], recovery=recovery["entry"],
+                          default=selection().get("saved_entry"), reboot_required=os.uname().release != manifest["release"],
+                          boot=BOOT, installed=installed, verified_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                          runtime_qualified=False)
+            publish(MAINTENANCE / "ready.json", json.dumps(result, sort_keys=True) + "\n")
+            return result
+        except BaseException:
+            restore_system()
+            raise
+
+
+def reboot_prepared():
+    ready = read_ready()
+    require(ready and ready["package"] == IDENTITY, "no verified prepared kernel")
+    verify_files()
+    check_recovery(json.loads((MAINTENANCE / "recovery.json").read_text()))
+    require(selection().get("saved_entry") == TRIAL and not selection().get("next_entry"), "prepared kernel is not the persistent default")
+    verify_boot_menu(stock())
+    os.sync()
+    run("systemctl", "reboot")
+    return dict(reboot_requested=True, kernel=ready["kernel"])
+
+
+if __name__ == "__main__":
+    try:
+        require(os.geteuid() == 0, "kernel maintenance requires administrator authority")
+        if sys.argv[1:] == ["status"]:
+            result = status()
+            print(json.dumps(result, sort_keys=True))
+        else:
+            BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
+            with exclusive():
+                operation = sys.argv[1:]
+                if len(operation) == 4 and operation[0] == "activate":
+                    result = activate(*operation[1:])
+                else:
+                    require(len(operation) == 1 and operation[0] in ("prepare", "restore", "reboot"), "invalid kernel maintenance operation")
+                    result = {"prepare": prepare, "restore": restore_system, "reboot": reboot_prepared}[operation[0]]()
+                print(json.dumps(result, sort_keys=True))
+    except Exception as error:
+        if os.geteuid() == 0 and sys.argv[1:] != ["status"]:
+            publish(MAINTENANCE / "failure.json", json.dumps(dict(operation=sys.argv[1:], reason=str(error), boot=BOOT,
+                    timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())) + "\n")
+        print("kernel maintenance: " + str(error), file=sys.stderr)
+        sys.exit(1)

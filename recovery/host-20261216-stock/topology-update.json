@@ -1,0 +1,13 @@
+{
+  "utc": "2026-12-16T13:46:27.445838+00:00",
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "source_file": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/sources.lock.json",
+  "before_sha256": "a89b50e3fc8cd2378407b354a654199901366c23ee04f533caef77ece36b8f29",
+  "after_sha256": "4e46d554e2bbf42a9a30284b5298c3e20d573781b14965333e0fc63986eb9d2d",
+  "change": "Only live exporter PCI list: 09:00.0 -> 08:00.0; frozen provenance and prior WIP retained",
+  "build_action": "/optimize-drivers/state/actions/20261216T134044.187427Z-build-dma-current-topology",
+  "enrolled_package_changed": false,
+  "trial_armed": false,
+  "firmware": "persisted-after-reboot; active marker absent",
+  "user_hardware_answer": "pending"
+}

@@ -60,7 +60,7 @@ This family manual predates 4701; exact names must be checked again after an upd
 |---|---|---|
 | Advanced → PCI Subsystem Settings → Above 4G Decoding | Enabled in both Setup and SA fields | Keep enabled. Runtime BAR1 windows are 32 GiB on the 3090 Ti and 16 GiB on the 4070 SUPER. |
 | Re-Size BAR Support | Enabled | Keep enabled. No resize patch is needed for these observed windows. |
-| Advanced → Onboard Devices Configuration → PCIe Bandwidth Bifurcation Configuration | Auto; runtime readback matched, reboot pending | Changed once on 2026-12-16 after storage/recovery verification. Confirm full-variable persistence and negotiated width; never reapply the pending transaction. This does not change the lower slot's chipset connection. |
+| Advanced → Onboard Devices Configuration → PCIe Bandwidth Bifurcation Configuration | Auto; full variable verified after reboot | Changed once on 2026-12-16. The 3090 Ti still negotiates PCIe4 x8 during a five-second transfer; the setting did not establish an x16 link. Do not reapply. The lower GPU remains on chipset PCIe3 x4. |
 | Boot → CSM → Launch CSM | Disabled | Keep UEFI boot. |
 | Advanced → System Agent → VT-d | Enabled | With `intel_iommu=on iommu=pt`, Linux verified identity domains for both GPUs, xHCI and all four NVMe controllers. All eleven bounded stages passed with this configuration. |
 | Control Iommu Pre-boot Behavior | Disable IOMMU | Pre-OS DMA protection is separate from Linux IOMMU activation. Review when updating firmware; it is not a demonstrated prerequisite for this DMA harness. |
@@ -168,19 +168,24 @@ The graphics-bandwidth proposal is
 It was applied once on **2026-12-16**, boot
 `e497d344-05c4-4023-b3cc-66d443f1c964`, after storage, current health and stock
 recovery checks. Whole-variable runtime readback matched the candidate and
-the EFI immutable attribute was restored. **Reboot persistence and negotiated
-link width are still pending; never reapply this transaction.** The exact IFR question `0x134d`, Setup payload
+the EFI immutable attribute was restored. **Full-variable persistence was verified
+on stock boot `5dfd0920-6177-44e5-b56d-d0d9eb39f580`; never reapply this transaction.**
+The exact IFR question `0x134d`, Setup payload
 offset `0xcb8` (whole-file byte `0xcbc`), defines 0 as Auto/full x16 and 1 as
 X8/X8. ASUS's family manual page 68 agrees. Its candidate changes only that
 one byte, preserving the completed Fast Boot setting and every other byte.
 The additional offline tests cover the exact change, reverse candidate, and
 refusal while any Btrfs exclusive operation is active. All 13 transaction
-tests pass. Current pre-reboot width is still x8. Read the pending transaction
-before the next action and use `firmware-settings verify` after reboot.
-The stock recovery boot is selected because the new DMA package's pinned PCI
-addresses may change when the unused CPU branch disappears. Rediscover GPUs
-by UUID before preparing a fresh diagnostic trial; do not reuse stale BDFs.
-See [the current recovery review](postboot-20261216.md).
+tests pass. After reboot the empty CPU branch disappeared, but the 3090 Ti
+remained at x8 throughout a five-second PCIe4 transfer, with about 12.99 GB/s
+of pinned-host H2D traffic. This does not prove a particular physical fault.
+No further firmware write is justified by that observation alone.
+The 4070 SUPER moved from 09:00.0 to 08:00.0, verified by its unchanged UUID;
+it remained PCIe3 x4 and copied about 3.32 GB/s. Both 64 MiB roundtrips passed.
+These are link checks, not disk/capture DMA or application throughput results.
+The firmware pending marker is cleared. See
+[the stock recovery result](postboot-20261216-stock.md) before preparing a
+fresh package/trial against the new PCI addresses.
 
 ```sh
 sudo /optimize-drivers/scripts/firmware-settings list

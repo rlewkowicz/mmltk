@@ -1,0 +1,5 @@
+# These files retain exact patch context and journal bytes.
+*.patch -whitespace
+/kernel-current.txt -whitespace
+/actions/** -whitespace
+/application-checkpoint/** -whitespace

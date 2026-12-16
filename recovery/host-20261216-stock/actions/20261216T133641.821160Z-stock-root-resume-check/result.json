@@ -1,0 +1,19 @@
+{
+  "boot_id": "5dfd0920-6177-44e5-b56d-d0d9eb39f580",
+  "kernel": "7.3.9-200.fc44.x86_64",
+  "status": "passed",
+  "command": [
+    "/usr/libexec/optimize-drivers-resume-review",
+    "--check"
+  ],
+  "started_utc": "2026-12-16T13:36:41.848806+00:00",
+  "timeout_seconds": 45.0,
+  "log": "/optimize-drivers/state/actions/20261216T133641.821160Z-stock-root-resume-check/output.log",
+  "started_monotonic": 91.077899084,
+  "id": "fc4cc8912dde408ca3bb85c1aacbdb51",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:36:42.064887+00:00",
+  "elapsed_seconds": 0.216
+}

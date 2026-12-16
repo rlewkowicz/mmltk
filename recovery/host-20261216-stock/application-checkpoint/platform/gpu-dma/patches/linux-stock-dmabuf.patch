@@ -1,0 +1,159 @@
+diff --git a/block/fops.c b/block/fops.c
+--- a/block/fops.c
++++ b/block/fops.c
+@@ -361,7 +361,7 @@
+ 	 * Users don't rely on the iterator being in any particular
+ 	 * state for async I/O returning -EIOCBQUEUED, hence we can
+ 	 * avoid expensive iov_iter_advance(). Bypass
+-	 * bio_iov_iter_get_pages() and set the bvec directly.
++	 * bio_iov_iter_get_pages() and set the bvec/dmabuf directly.
+ 	 */
+ 	if (!bio_iov_iter_set(bio, iter)) {
+ 		ret = blkdev_iov_iter_get_pages(bio, iter, bdev);
+@@ -800,7 +800,8 @@
+ 
+ 	if (iocb->ki_flags & IOCB_DIRECT) {
+ 		ret = blkdev_direct_write(iocb, from);
+-		if (ret >= 0 && iov_iter_count(from)) {
++		if (ret >= 0 && iov_iter_count(from) &&
++		    !iov_iter_is_dmabuf_map(from)) {
+ 			if (iocb->ki_flags & (IOCB_NOWAIT | IOCB_ATOMIC)) {
+ 				/*
+ 				 * The buffered fallback blocks on i_rwsem and
+@@ -831,6 +832,9 @@
+ 			need_sync = true;
+ 		}
+ 	} else {
++		if (unlikely(iov_iter_is_dmabuf_map(from)))
++			return -EOPNOTSUPP;
++
+ 		ret = blkdev_buffered_write(iocb, from);
+ 		need_sync = true;
+ 	}
+@@ -879,6 +883,8 @@
+ 		if (ret < 0 || !count)
+ 			goto reexpand;
+ 	}
++	if (unlikely(iov_iter_is_dmabuf_map(to)))
++		return -EOPNOTSUPP;
+ 
+ 	/*
+ 	 * Take i_rwsem and invalidate_lock to avoid racing with set_blocksize
+@@ -1004,6 +1010,35 @@
+ 		return generic_file_readonly_mmap_prepare(desc);
+ 
+ 	return generic_file_mmap_prepare(desc);
++}
++
++/**
++ * bdev_init_dma_buf_io_ctx - attach a dma-buf I/O context to a block device
++ * @file: the file the I/O will be issued on, which must be O_DIRECT
++ * @bdev: the block device that will carry the I/O
++ * @ctx: the context to initialise with the device's dma-buf ops
++ *
++ * For a file system file @bdev is the device the file's data lives on; the
++ * file system decides which one that is.  Returns -EOPNOTSUPP when the
++ * driver cannot attach a dma-buf.
++ */
++int bdev_init_dma_buf_io_ctx(struct file *file, struct block_device *bdev,
++			     struct dma_buf_io_ctx *ctx)
++{
++	struct gendisk *disk = bdev->bd_disk;
++
++	if (!(file->f_flags & O_DIRECT))
++		return -EINVAL;
++	if (!disk_supports_dma_buf_io(disk))
++		return -EOPNOTSUPP;
++	return disk->fops->init_dma_buf_io_ctx(bdev, ctx);
++}
++EXPORT_SYMBOL_GPL(bdev_init_dma_buf_io_ctx);
++
++static int blkdev_init_dma_buf_io_ctx(struct file *file,
++				      struct dma_buf_io_ctx *ctx)
++{
++	return bdev_init_dma_buf_io_ctx(file, file_bdev(file), ctx);
+ }
+ 
+ const struct file_operations def_blk_fops = {
+@@ -1024,6 +1059,7 @@
+ 	.fallocate	= blkdev_fallocate,
+ 	.uring_cmd	= blkdev_uring_cmd,
+ 	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DONTCACHE,
++	.init_dma_buf_io_ctx = blkdev_init_dma_buf_io_ctx,
+ };
+ 
+ static __init int blkdev_init(void)
+diff --git a/fs/iomap/direct-io.c b/fs/iomap/direct-io.c
+--- a/fs/iomap/direct-io.c
++++ b/fs/iomap/direct-io.c
+@@ -589,7 +589,12 @@
+ 
+ static int iomap_dio_hole_iter(struct iomap_iter *iter, struct iomap_dio *dio)
+ {
+-	loff_t copied = iov_iter_zero(iomap_length(iter), dio->submit.iter);
++	loff_t copied;
++
++	/* a device mapping cannot be zeroed from the CPU */
++	if (iov_iter_is_dmabuf_map(dio->submit.iter))
++		return -EOPNOTSUPP;
++	copied = iov_iter_zero(iomap_length(iter), dio->submit.iter);
+ 
+ 	if (dio->flags & IOMAP_DIO_FSBLOCK_ALIGNED) {
+ 		loff_t aligned_copied = round_down(copied,
+@@ -618,6 +623,10 @@
+ 	loff_t length = iomap_length(iomi);
+ 	loff_t pos = iomi->pos;
+ 	u64 copied;
++
++	/* inline data is copied through the CPU; a device mapping has none */
++	if (iov_iter_is_dmabuf_map(dio->submit.iter))
++		return -EOPNOTSUPP;
+ 
+ 	if (WARN_ON_ONCE(!inline_data))
+ 		return -EIO;
+@@ -730,6 +739,16 @@
+ 	dio->flags = dio_flags & (IOMAP_DIO_FSBLOCK_ALIGNED | IOMAP_DIO_BOUNCE);
+ 	dio->done_before = done_before;
+ 
++	/*
++	 * A dma-buf backed iterator is a device mapping made at registration:
++	 * the block layer issues it as a dma-map backed bio and nothing here
++	 * may touch the data from the CPU, so bouncing is out.
++	 */
++	if (iov_iter_is_dmabuf_map(iter) && (dio->flags & IOMAP_DIO_BOUNCE)) {
++		ret = -EOPNOTSUPP;
++		goto out_free_dio;
++	}
++
+ 	dio->submit.iter = iter;
+ 	dio->submit.waiter = current;
+ 
+@@ -925,6 +944,28 @@
+ }
+ EXPORT_SYMBOL_GPL(iomap_dio_rw);
+ 
++/**
++ * iomap_file_init_dma_buf_io_ctx - dma-buf I/O context for a file on one bdev
++ * @file: an O_DIRECT file whose data lives on its super block's device
++ * @ctx: the context to initialise
++ *
++ * Lets a file system whose file data lives on sb->s_bdev serve as the target
++ * of a dma-buf registered buffer: reads and writes against the buffer then
++ * flow through iomap direct I/O as dma-map backed bios, mapped once at
++ * registration rather than per command.  A file system with more than one
++ * data device picks the device itself and calls bdev_init_dma_buf_io_ctx().
++ */
++int iomap_file_init_dma_buf_io_ctx(struct file *file,
++				   struct dma_buf_io_ctx *ctx)
++{
++	struct block_device *bdev = file_inode(file)->i_sb->s_bdev;
++
++	if (!bdev)
++		return -EOPNOTSUPP;
++	return bdev_init_dma_buf_io_ctx(file, bdev, ctx);
++}
++EXPORT_SYMBOL_GPL(iomap_file_init_dma_buf_io_ctx);
++
+ struct iomap_dio_simple {
+ 	struct kiocb		*iocb;
+ 	size_t			size;

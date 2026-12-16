@@ -1,0 +1,45 @@
+mmltk: running as root, resolved container user to ryan (1000:1000)
+mmltk: standalone diagnostic artifacts: /home/ryan/Repos/win/cplusplusloader/build/diagnostics/gpu-program.VEp4Pz
+mmltk: standalone diagnostic runtime: sha256:49c528951298cc6bce25780a13c5c4561db7aafcecf77b34a70ffe79974a5909
+0000:01:00.0 seconds=0.00521452 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=0.257833 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=0.510395 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=0.763127 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=1.01556 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=1.26912 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=1.5234 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=1.77843 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=2.03318 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=2.28737 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=2.54035 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=2.79285 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=3.04531 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=3.2988 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=3.55216 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=3.80569 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=4.05872 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=4.31117 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=4.56412 width=8 speed=16.0 GT/s PCIe
+0000:01:00.0 seconds=4.81652 width=8 speed=16.0 GT/s PCIe
+NVIDIA GeForce RTX 3090 Ti 0000:01:00.0 pinned-host-copy-GBps=12.9869 roundtrip=passed direct-disk-or-capture-DMA-tested=false
+0000:08:00.0 seconds=0.0202757 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=0.282918 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=0.54565 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=0.808378 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=1.07135 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=1.33384 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=1.59634 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=1.85874 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=2.12124 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=2.38387 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=2.6464 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=2.90884 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=3.1714 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=3.43397 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=3.69642 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=3.95885 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=4.22143 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=4.48403 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=4.74685 width=4 speed=8.0 GT/s PCIe
+0000:08:00.0 seconds=5.00949 width=4 speed=8.0 GT/s PCIe
+NVIDIA GeForce RTX 4070 SUPER 0000:08:00.0 pinned-host-copy-GBps=3.32229 roundtrip=passed direct-disk-or-capture-DMA-tested=false
