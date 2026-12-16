@@ -60,7 +60,7 @@ This family manual predates 4701; exact names must be checked again after an upd
 |---|---|---|
 | Advanced → PCI Subsystem Settings → Above 4G Decoding | Enabled in both Setup and SA fields | Keep enabled. Runtime BAR1 windows are 32 GiB on the 3090 Ti and 16 GiB on the 4070 SUPER. |
 | Re-Size BAR Support | Enabled | Keep enabled. No resize patch is needed for these observed windows. |
-| Advanced → Onboard Devices Configuration → PCIe Bandwidth Bifurcation Configuration | X8/X8 | The second CPU branch is empty. Auto requests full x16 for the 3090 Ti; change only after storage verification and confirm the negotiated width after reboot. This does not change the lower slot's chipset connection. |
+| Advanced → Onboard Devices Configuration → PCIe Bandwidth Bifurcation Configuration | Auto; runtime readback matched, reboot pending | Changed once on 2026-12-16 after storage/recovery verification. Confirm full-variable persistence and negotiated width; never reapply the pending transaction. This does not change the lower slot's chipset connection. |
 | Boot → CSM → Launch CSM | Disabled | Keep UEFI boot. |
 | Advanced → System Agent → VT-d | Enabled | With `intel_iommu=on iommu=pt`, Linux verified identity domains for both GPUs, xHCI and all four NVMe controllers. All eleven bounded stages passed with this configuration. |
 | Control Iommu Pre-boot Behavior | Disable IOMMU | Pre-OS DMA protection is separate from Linux IOMMU activation. Review when updating firmware; it is not a demonstrated prerequisite for this DMA harness. |
@@ -165,13 +165,22 @@ transaction tests include the exact P2P byte and that recovery guard.
 
 The graphics-bandwidth proposal is
 `/var/lib/optimize-drivers/firmware-plans/f091fe05a3f646848479ed74d9b67536/plan.json`.
-It is prepared, not applied. The exact IFR question `0x134d`, Setup payload
+It was applied once on **2026-12-16**, boot
+`e497d344-05c4-4023-b3cc-66d443f1c964`, after storage, current health and stock
+recovery checks. Whole-variable runtime readback matched the candidate and
+the EFI immutable attribute was restored. **Reboot persistence and negotiated
+link width are still pending; never reapply this transaction.** The exact IFR question `0x134d`, Setup payload
 offset `0xcb8` (whole-file byte `0xcbc`), defines 0 as Auto/full x16 and 1 as
 X8/X8. ASUS's family manual page 68 agrees. Its candidate changes only that
 one byte, preserving the completed Fast Boot setting and every other byte.
 The additional offline tests cover the exact change, reverse candidate, and
 refusal while any Btrfs exclusive operation is active. All 13 transaction
-tests pass. No new EFI write or graphics-link readback has occurred yet.
+tests pass. Current pre-reboot width is still x8. Read the pending transaction
+before the next action and use `firmware-settings verify` after reboot.
+The stock recovery boot is selected because the new DMA package's pinned PCI
+addresses may change when the unused CPU branch disappears. Rediscover GPUs
+by UUID before preparing a fresh diagnostic trial; do not reuse stale BDFs.
+See [the current recovery review](postboot-20261216.md).
 
 ```sh
 sudo /optimize-drivers/scripts/firmware-settings list

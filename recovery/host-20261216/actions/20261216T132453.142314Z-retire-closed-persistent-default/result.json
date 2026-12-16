@@ -1,0 +1,19 @@
+{
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "kernel": "7.3.9-200.fc44.mmltk.fee8efb4.x86_64",
+  "status": "passed",
+  "command": [
+    "python3",
+    "state/postboot-review/e497d344-05c4-4023-b3cc-66d443f1c964/archive-closed-default.py"
+  ],
+  "started_utc": "2026-12-16T13:24:53.160967+00:00",
+  "timeout_seconds": 60.0,
+  "log": "/optimize-drivers/state/actions/20261216T132453.142314Z-retire-closed-persistent-default/output.log",
+  "started_monotonic": 650.32416175,
+  "id": "aa6b08fe8d4e4b468eebbec9bf7843b2",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:24:53.473569+00:00",
+  "elapsed_seconds": 0.313
+}

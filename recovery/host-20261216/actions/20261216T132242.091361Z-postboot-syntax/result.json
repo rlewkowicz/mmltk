@@ -1,0 +1,18 @@
+{
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "kernel": "7.3.9-200.fc44.mmltk.fee8efb4.x86_64",
+  "status": "passed",
+  "command": [
+    "scripts/check-syntax"
+  ],
+  "started_utc": "2026-12-16T13:22:42.110488+00:00",
+  "timeout_seconds": 90.0,
+  "log": "/optimize-drivers/state/actions/20261216T132242.091361Z-postboot-syntax/output.log",
+  "started_monotonic": 519.273678557,
+  "id": "60ae34473d8d4c1783991f5d14afddad",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:22:42.617492+00:00",
+  "elapsed_seconds": 0.507
+}

@@ -1,0 +1,12 @@
+{
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "utc": "2026-12-16T13:30:36.061163+00:00",
+  "session_id": "01a270b0-5b4b-7771-a093-3d60616bab95",
+  "app_plan_change": "only evidence pointer added under existing Final Validation; no replacement",
+  "files": {
+    "/optimize-drivers/state/SESSION-RESUME.md": "bc6dcdfbace4a4732e577ce23c5626a9eea562d838611bff72e167011302f11a",
+    "/etc/optimize-drivers/review-session.json": "1af0232ff7528ddb5b7c7bc28d0f318929007dac707414184d34a3d0c1161d29",
+    "/home/ryan/Repos/win/cplusplusloader/actionplan.md": "f6b7238c54910768f5aec56ba6bb38009544cb11f0e1ade729162c7075ad5dd1",
+    "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-execution/host-review-20261216.md": "6990985dcb8e96c75ec91864077edff45e7c1145a5d4f1ab90e1cab28da67bf8"
+  }
+}

@@ -1,0 +1,340 @@
+{
+  "schema": 1,
+  "utc": "2026-12-16T13:15:44.483010+00:00",
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "hardware_read_only": true,
+  "supported_bios_attribute_write_interface": false,
+  "efi_runtime_variable_write": "Fast Boot on BIOS 1504 accepted and persisted in the 2026-12-13 trial; other fields unqualified",
+  "scope": "Selected stored BIOS policy fields; not a complete live flash dump or proof of effective MSR state",
+  "provenance": {
+    "vendor_capsule_sha256": "becce88c111f4683d5af491c3fd6efc1356afd4c1215832f736335d7eabaacdd",
+    "setup_pe_sha256": "1f4f407d75bb756a5c41ce97e33ff3c16b992c9ed7cb5de1c6967c05373a638d",
+    "ifr_sha256": "d3275ea085a8f996f41ed2972d039a0bedcbcbb6caaab47a83554a83d76db7ea",
+    "ifr_path": "state/firmware-review/setup1504/body.bin.0.0.en-US.uefi.ifr.txt",
+    "reviewed_utc_date": "2026-12-13"
+  },
+  "variables": {
+    "Setup": {
+      "path": "/sys/firmware/efi/efivars/Setup-ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "bytes": 3359,
+      "expected_payload_bytes": 3355,
+      "efivarfs_header_bytes": 4,
+      "attributes": "0x7",
+      "sha256": "f01225285b2ecac5d8c13d3aeffabde50c2ca68c0c0dc1a4f49e47b096814a7d"
+    },
+    "CpuSetup": {
+      "path": "/sys/firmware/efi/efivars/CpuSetup-b08f97ff-e6e8-4193-a997-5e9e9b0adb32",
+      "bytes": 894,
+      "expected_payload_bytes": 890,
+      "efivarfs_header_bytes": 4,
+      "attributes": "0x7",
+      "sha256": "45fbbd6e1e4dbfd9ccb029541657495d5e8e7b82f8fe8d744649a57ae9e89f76"
+    },
+    "SaSetup": {
+      "path": "/sys/firmware/efi/efivars/SaSetup-72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "bytes": 1181,
+      "expected_payload_bytes": 1177,
+      "efivarfs_header_bytes": 4,
+      "attributes": "0x7",
+      "sha256": "f20010070c5eabba2d0bf76a831805d4b3dccbc1cc26b3c77180b45e1b1a86ba"
+    },
+    "PchSetup": {
+      "path": "/sys/firmware/efi/efivars/PchSetup-4570b7f1-ade8-4943-8dc3-406472842384",
+      "bytes": 2043,
+      "expected_payload_bytes": 2039,
+      "efivarfs_header_bytes": 4,
+      "attributes": "0x7",
+      "sha256": "290ce8cd89000d9a810b876f29f613359e759879a9b91c6e9aa9425a87fa9fc2"
+    },
+    "VARSTORE_OCMR_SETTINGS_NAME": {
+      "path": "/sys/firmware/efi/efivars/VARSTORE_OCMR_SETTINGS_NAME-a3a3b874-7636-4182-ba1e-f52c584494e3",
+      "bytes": 19803,
+      "expected_payload_bytes": 19799,
+      "efivarfs_header_bytes": 4,
+      "attributes": "0x7",
+      "sha256": "d58181d3102b3c7c229357de71de758ccae0f1c986fd7d6291c2096070ef7f9d"
+    }
+  },
+  "settings": [
+    {
+      "name": "Above 4G Decoding (Setup)",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xc75",
+      "width_bytes": 1,
+      "ifr_question_id": "0x12e2",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "Re-Size BAR Support",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xc76",
+      "width_bytes": 1,
+      "ifr_question_id": "0x12e4",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "PCIe Bandwidth Bifurcation Configuration",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xcb8",
+      "width_bytes": 1,
+      "ifr_question_id": "0x134d",
+      "raw_value": 1,
+      "decoded": "X8/X8"
+    },
+    {
+      "name": "Launch CSM",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xca6",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2ac9",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "Fast Boot",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0x1",
+      "width_bytes": 1,
+      "ifr_question_id": "0x1391",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "Control Iommu Pre-boot Behavior",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0x9b5",
+      "width_bytes": 1,
+      "ifr_question_id": "0x276b",
+      "raw_value": 0,
+      "decoded": "Disable IOMMU"
+    },
+    {
+      "name": "Restore AC Power Loss",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xd07",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2cbd",
+      "raw_value": 1,
+      "decoded": "Power Off"
+    },
+    {
+      "name": "Power On By PCI-E",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xd08",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2cbe",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "ErP Ready",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xd11",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2cc3",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "Max Power Saving",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xcf5",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2ca9",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "Publish HII Resources",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xd02",
+      "width_bytes": 1,
+      "ifr_question_id": "0x13a7",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "BIOS Image Rollback Support",
+      "varstore": "Setup",
+      "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+      "offset": "0xd04",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2cb9",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "Intel (VMX) Virtualization Technology",
+      "varstore": "CpuSetup",
+      "guid": "b08f97ff-e6e8-4193-a997-5e9e9b0adb32",
+      "offset": "0xba",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2726",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "CFG Lock (stored policy)",
+      "varstore": "CpuSetup",
+      "guid": "b08f97ff-e6e8-4193-a997-5e9e9b0adb32",
+      "offset": "0x44",
+      "width_bytes": 1,
+      "ifr_question_id": "0x520",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "Overclocking Lock (stored policy)",
+      "varstore": "CpuSetup",
+      "guid": "b08f97ff-e6e8-4193-a997-5e9e9b0adb32",
+      "offset": "0x10f",
+      "width_bytes": 1,
+      "ifr_question_id": "0x521",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "Above 4G Decoding (SA)",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0x7f",
+      "width_bytes": 1,
+      "ifr_question_id": "0x12e3",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "VT-d",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0x7e",
+      "width_bytes": 1,
+      "ifr_question_id": "0x276a",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "Primary Display",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0xb2",
+      "width_bytes": 1,
+      "ifr_question_id": "0x5b7",
+      "raw_value": 0,
+      "decoded": "CPU Graphics"
+    },
+    {
+      "name": "iGPU Multi-Monitor",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0xb3",
+      "width_bytes": 1,
+      "ifr_question_id": "0x5b8",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "Enable VMD controller",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0xfa",
+      "width_bytes": 1,
+      "ifr_question_id": "0x278b",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "CPU PEG P2P Support (stored policy)",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0x3e5",
+      "width_bytes": 1,
+      "ifr_question_id": "0x94f",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "CPU PEG ACS capability (stored policy)",
+      "varstore": "SaSetup",
+      "guid": "72c5e28c-7783-43a1-8767-fad73fccafa4",
+      "offset": "0x340",
+      "width_bytes": 1,
+      "ifr_question_id": "0x93c",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "BIOS Lock (stored policy)",
+      "varstore": "PchSetup",
+      "guid": "4570b7f1-ade8-4943-8dc3-406472842384",
+      "offset": "0x1d",
+      "width_bytes": 1,
+      "ifr_question_id": "0xef3",
+      "raw_value": 1,
+      "decoded": "Enabled"
+    },
+    {
+      "name": "Flash Protection Range Registers (stored policy)",
+      "varstore": "PchSetup",
+      "guid": "4570b7f1-ade8-4943-8dc3-406472842384",
+      "offset": "0x73f",
+      "width_bytes": 1,
+      "ifr_question_id": "0x9b4",
+      "raw_value": 0,
+      "decoded": "Disabled"
+    },
+    {
+      "name": "ASUS MultiCore Enhancement",
+      "varstore": "VARSTORE_OCMR_SETTINGS_NAME",
+      "guid": "a3a3b874-7636-4182-ba1e-f52c584494e3",
+      "offset": "0x2b",
+      "width_bytes": 1,
+      "ifr_question_id": "0x2cc8",
+      "raw_value": 0,
+      "decoded": "Auto - Lets BIOS Optimize"
+    },
+    {
+      "name": "PL1 override (stored policy)",
+      "varstore": "VARSTORE_OCMR_SETTINGS_NAME",
+      "guid": "a3a3b874-7636-4182-ba1e-f52c584494e3",
+      "offset": "0x3e1",
+      "width_bytes": 2,
+      "ifr_question_id": "0xe1",
+      "raw_value": 0,
+      "decoded": "Auto"
+    },
+    {
+      "name": "PL2 override (stored policy)",
+      "varstore": "VARSTORE_OCMR_SETTINGS_NAME",
+      "guid": "a3a3b874-7636-4182-ba1e-f52c584494e3",
+      "offset": "0x3e5",
+      "width_bytes": 2,
+      "ifr_question_id": "0xe3",
+      "raw_value": 0,
+      "decoded": "Auto"
+    }
+  ],
+  "errors": [],
+  "identity": {
+    "board_vendor": "ASUSTeK COMPUTER INC.",
+    "board_name": "ROG STRIX Z690-A GAMING WIFI D4",
+    "bios_vendor": "American Megatrends Inc.",
+    "bios_version": "1504",
+    "bios_date": "05/24/2022"
+  },
+  "status": "decoded-reviewed-fields",
+  "snapshot_directory": "/optimize-drivers/state/firmware-settings/20261216T131544.484829Z-7731"
+}

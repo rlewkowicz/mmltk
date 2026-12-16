@@ -1,0 +1,2 @@
+mmltk: running as root, resolved container user to ryan (1000:1000)
+{"action":"status","boot":"e497d344-05c4-4023-b3cc-66d443f1c964","nonce":"2e8fa78c-61bc-44f4-9c27-5601d41c626c","ok":true,"package":"8c04f9a3b68f1d2764036d7faaa207712f949a976f1ec645c6083d23f1b9fbcd","result":{"application_enrolled":true,"armed":false,"enrolled":true,"installed":true,"package_checked":false,"qualified":false,"reboot_required":false,"restored":false,"trial":true,"verified":false},"selection":"","session":"","v":2}

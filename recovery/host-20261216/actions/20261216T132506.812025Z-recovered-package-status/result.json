@@ -1,0 +1,20 @@
+{
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "kernel": "7.3.9-200.fc44.mmltk.fee8efb4.x86_64",
+  "status": "passed",
+  "command": [
+    "/home/ryan/Repos/win/cplusplusloader/mmltk",
+    "--gpu-dma",
+    "check"
+  ],
+  "started_utc": "2026-12-16T13:25:06.835110+00:00",
+  "timeout_seconds": 90.0,
+  "log": "/optimize-drivers/state/actions/20261216T132506.812025Z-recovered-package-status/output.log",
+  "started_monotonic": 663.998290988,
+  "id": "7b9833c0cb204cc984c80f7e67c52fb0",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:25:08.549222+00:00",
+  "elapsed_seconds": 1.714
+}

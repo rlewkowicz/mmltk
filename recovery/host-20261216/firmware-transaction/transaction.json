@@ -1,0 +1,12 @@
+{
+  "utc": "2026-12-16T13:27:34.408779+00:00",
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "plan": "/var/lib/optimize-drivers/firmware-plans/f091fe05a3f646848479ed74d9b67536/plan.json",
+  "status": "runtime-readback-matched-awaiting-reboot",
+  "original_immutable": true,
+  "firmware_write_attempted": true,
+  "reboot_persistence_verified": false,
+  "returned_bytes": 3359,
+  "immutable_restored": true,
+  "finished_utc": "2026-12-16T13:27:34.732026+00:00"
+}

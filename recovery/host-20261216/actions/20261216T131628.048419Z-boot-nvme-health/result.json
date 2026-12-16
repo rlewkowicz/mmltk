@@ -1,0 +1,20 @@
+{
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "kernel": "7.3.9-200.fc44.mmltk.fee8efb4.x86_64",
+  "status": "passed",
+  "command": [
+    "bash",
+    "-c",
+    "for node in /dev/nvme[0-9]; do smartctl -a \"$node\" | sed -n \"/Model Number:/,/Firmware Updates/p\" | head -13; smartctl -a \"$node\" | sed -n \"/SMART\\/Health Information/,/Error Information/p\"; done"
+  ],
+  "started_utc": "2026-12-16T13:16:28.061206+00:00",
+  "timeout_seconds": 40.0,
+  "log": "/optimize-drivers/state/actions/20261216T131628.048419Z-boot-nvme-health/output.log",
+  "started_monotonic": 145.224388393,
+  "id": "17f6cbd63270456eae61ca4a6ee204d6",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:16:28.167989+00:00",
+  "elapsed_seconds": 0.107
+}

@@ -1,0 +1,20 @@
+{
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "kernel": "7.3.9-200.fc44.mmltk.fee8efb4.x86_64",
+  "status": "passed",
+  "command": [
+    "scripts/inspect-firmware-settings",
+    "--json",
+    "--snapshot"
+  ],
+  "started_utc": "2026-12-16T13:15:44.442022+00:00",
+  "timeout_seconds": 30.0,
+  "log": "/optimize-drivers/state/actions/20261216T131544.421250Z-boot-firmware-inventory/output.log",
+  "started_monotonic": 101.605181665,
+  "id": "3db9c350a0324a999770ec3977c7d3de",
+  "exit_code": 0,
+  "process_still_present": false,
+  "interrupted": false,
+  "finished_utc": "2026-12-16T13:15:44.655353+00:00",
+  "elapsed_seconds": 0.213
+}

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "created_utc": "2026-12-14T01:07:23.446280+00:00",
+  "setting": "pcie-bifurcation",
+  "value": "auto-x16",
+  "identity": {
+    "board_vendor": "ASUSTeK COMPUTER INC.",
+    "board_name": "ROG STRIX Z690-A GAMING WIFI D4",
+    "bios_vendor": "American Megatrends Inc.",
+    "bios_version": "1504",
+    "bios_date": "05/24/2022"
+  },
+  "spec": {
+    "label": "PCIe Bandwidth Bifurcation Configuration",
+    "store": "Setup",
+    "guid": "ec87d643-eba4-4bb5-a1e5-3f3e36b20da9",
+    "payload_size": 3355,
+    "offset": 3256,
+    "width": 1,
+    "question_id": 4941,
+    "choices": {
+      "auto-x16": 0,
+      "x8-x8": 1
+    },
+    "filename": "Setup-ec87d643-eba4-4bb5-a1e5-3f3e36b20da9"
+  },
+  "before_sha256": "f01225285b2ecac5d8c13d3aeffabde50c2ca68c0c0dc1a4f49e47b096814a7d",
+  "after_sha256": "c9841966ed80ff001264ca363ec638abb1ee07561e830113427a43fb0b96ef9b",
+  "before_boot_id": "d4ca19a3-88fe-498b-bea0-9f7f3d47e820",
+  "provenance": {
+    "vendor_capsule_sha256": "becce88c111f4683d5af491c3fd6efc1356afd4c1215832f736335d7eabaacdd",
+    "setup_pe_sha256": "1f4f407d75bb756a5c41ce97e33ff3c16b992c9ed7cb5de1c6967c05373a638d",
+    "ifr_sha256": "d3275ea085a8f996f41ed2972d039a0bedcbcbb6caaab47a83554a83d76db7ea",
+    "ifr_path": "state/firmware-review/setup1504/body.bin.0.0.en-US.uefi.ifr.txt",
+    "reviewed_utc_date": "2026-12-13"
+  },
+  "status": "planned-no-firmware-write",
+  "firmware_runtime_write_verified": false,
+  "vendor_payload_checksum_policy": "unknown; not independently validated",
+  "recovery": "Keep physical firmware setup/Clear CMOS access; raw snapshots are not a full-chip backup"
+}

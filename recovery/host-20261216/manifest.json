@@ -1,0 +1,339 @@
+{
+  "created_utc": "2026-12-16T13:31:09.605784+00:00",
+  "boot_id": "e497d344-05c4-4023-b3cc-66d443f1c964",
+  "purpose": "Recovery evidence and source checkpoint, not executable qualification or plan promotion",
+  "files": {
+    "SESSION-RESUME-before.md": {
+      "bytes": 5601,
+      "sha256": "ec20a8398ec69a8a87acdb607b9a814dbeb2a8745b6a0574d1c4210e95f51426"
+    },
+    "SESSION-RESUME-next.md": {
+      "bytes": 6616,
+      "sha256": "bc6dcdfbace4a4732e577ce23c5626a9eea562d838611bff72e167011302f11a"
+    },
+    "actions/20261216T131544.421250Z-boot-firmware-inventory/events.jsonl": {
+      "bytes": 982,
+      "sha256": "8df35d0fafee5e9e3ff0ad108214b60a6e43d7b4e0f113be1f082552d1507764"
+    },
+    "actions/20261216T131544.421250Z-boot-firmware-inventory/output.log": {
+      "bytes": 10261,
+      "sha256": "60451166009794ddb2741f83f433fb6dab3a9cdf7e157843bc3b0ba686c687de"
+    },
+    "actions/20261216T131544.421250Z-boot-firmware-inventory/result.json": {
+      "bytes": 645,
+      "sha256": "2cc4a9739aed508cbf615ecc7cd6b05c365b44e84ff7b60e7f4e8530f8312b87"
+    },
+    "actions/20261216T131628.048419Z-boot-nvme-health/events.jsonl": {
+      "bytes": 1291,
+      "sha256": "b1375c0e468426083266868d00880c997dbd06f3c1f170a14994eef4f15ff897"
+    },
+    "actions/20261216T131628.048419Z-boot-nvme-health/output.log": {
+      "bytes": 5416,
+      "sha256": "67a5d5105635ba8addd3bad69720ae3bbfb98559efccddb0811111b4cc75e7ed"
+    },
+    "actions/20261216T131628.048419Z-boot-nvme-health/result.json": {
+      "bytes": 799,
+      "sha256": "abed1289e47bf99e26b910a48e0db5a725cb374674d399a463d9e0fbdb8fc568"
+    },
+    "actions/20261216T131628.048424Z-mmltk-postboot-status/events.jsonl": {
+      "bytes": 991,
+      "sha256": "542325c03a160cfefe7b1c287f0e37fd8f16b914ebf313896c0c6eaee3392be8"
+    },
+    "actions/20261216T131628.048424Z-mmltk-postboot-status/output.log": {
+      "bytes": 501,
+      "sha256": "472f71fe49f6eab82496f22d78024d8c2f710563f0e5734e64c5f77d2811837c"
+    },
+    "actions/20261216T131628.048424Z-mmltk-postboot-status/result.json": {
+      "bytes": 649,
+      "sha256": "76f3471e845aede4f5a82cabbdbf2442585422e318527e317646ac01d92a4431"
+    },
+    "actions/20261216T131628.257496Z-verify-auto-root-resume/events.jsonl": {
+      "bytes": 976,
+      "sha256": "79246c0bfa702046a0acdf6d45311f02f9cf8f5618f42ed8aee9989d043776cb"
+    },
+    "actions/20261216T131628.257496Z-verify-auto-root-resume/output.log": {
+      "bytes": 325,
+      "sha256": "a26429631f499eb50210632a21bf80293c68338a34bf190713c08861075456a0"
+    },
+    "actions/20261216T131628.257496Z-verify-auto-root-resume/result.json": {
+      "bytes": 637,
+      "sha256": "b03c0f4584611493061c9141d447e9ace7eac0beee84dad8f9d2f0205ddb0462"
+    },
+    "actions/20261216T131714.408561Z-mmltk-postboot-check/events.jsonl": {
+      "bytes": 991,
+      "sha256": "cd6409ae9ae2f1401c6e255a78ad6305920ed901254198c9b9c3b247000976a1"
+    },
+    "actions/20261216T131714.408561Z-mmltk-postboot-check/output.log": {
+      "bytes": 499,
+      "sha256": "c7af92a208e856df17db400e0ff36987be3a8e29db093a4f07fe74988fd2828b"
+    },
+    "actions/20261216T131714.408561Z-mmltk-postboot-check/result.json": {
+      "bytes": 649,
+      "sha256": "e02bca6c4b54cb14e0ae27afd57a48fef05ce27a16ac17639de5806b66785c90"
+    },
+    "actions/20261216T131746.445252Z-postboot-load-cuda-uvm/events.jsonl": {
+      "bytes": 913,
+      "sha256": "e4cd5eb641396d437b61dea883d7a3b8988877a2f1e128ca63ea1533059694ec"
+    },
+    "actions/20261216T131746.445252Z-postboot-load-cuda-uvm/output.log": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "actions/20261216T131746.445252Z-postboot-load-cuda-uvm/result.json": {
+      "bytes": 605,
+      "sha256": "bcb4595e8f161b74e6907f33c94b26a294d3baca175a5236426d281b60a8e48e"
+    },
+    "actions/20261216T131746.637394Z-mmltk-postboot-verify/events.jsonl": {
+      "bytes": 995,
+      "sha256": "6a9772ad698e028e0815015f916300253186e43ee2d2958498f065fe40fc48f2"
+    },
+    "actions/20261216T131746.637394Z-mmltk-postboot-verify/output.log": {
+      "bytes": 2563,
+      "sha256": "81a8eb4c53a3fed2ee52f7e55dcbedd568add5a98c9df32b4262d8b88d40ae15"
+    },
+    "actions/20261216T131746.637394Z-mmltk-postboot-verify/result.json": {
+      "bytes": 651,
+      "sha256": "1feb460de431979868d7f6bf885e035d9dbcba2fff6ac152ab794e4d93930eae"
+    },
+    "actions/20261216T131830.848014Z-restore-stock-fallback/events.jsonl": {
+      "bytes": 999,
+      "sha256": "a2e6846aa5788d6cf40ab8a23185a43274f1cfbe7eef63033e29bf2519ec5821"
+    },
+    "actions/20261216T131830.848014Z-restore-stock-fallback/output.log": {
+      "bytes": 1315,
+      "sha256": "fe62351faa3e5a47bf97e54fb556e40addd28c192f6afa14705f4cca5f33e4dc"
+    },
+    "actions/20261216T131830.848014Z-restore-stock-fallback/result.json": {
+      "bytes": 653,
+      "sha256": "e899debff8e21100191de5b39e5e0952aff8c870af8d2edfb4ff6048ef0d5129"
+    },
+    "actions/20261216T132230.131080Z-fix-custom-kernel-dkms/events.jsonl": {
+      "bytes": 1031,
+      "sha256": "a5d1575765fd3418501c9b62dd16b7ad2febbe151b2a1f38f7ce9857de379ad9"
+    },
+    "actions/20261216T132230.131080Z-fix-custom-kernel-dkms/output.log": {
+      "bytes": 292,
+      "sha256": "ed5c445a0e7f7e95d5046920ec1df4daf6bec6ece475ab1feea4b37443bfffbc"
+    },
+    "actions/20261216T132230.131080Z-fix-custom-kernel-dkms/result.json": {
+      "bytes": 664,
+      "sha256": "9c1bdda67848aacd62a648bcacbfb91fa1d82902289e1eb47bc5a3e2b30cf7ea"
+    },
+    "actions/20261216T132242.079946Z-firmware-offline-tests/events.jsonl": {
+      "bytes": 1041,
+      "sha256": "6f5f10e7012eb7ac856c69569b59c6f86c48b6dd4d68c07119c4e451e1380810"
+    },
+    "actions/20261216T132242.079946Z-firmware-offline-tests/output.log": {
+      "bytes": 2192,
+      "sha256": "2956c8be4473bd9933eab9954fa6ec83c71de94d735ffc64c07cb14c6a0e5282"
+    },
+    "actions/20261216T132242.079946Z-firmware-offline-tests/result.json": {
+      "bytes": 704,
+      "sha256": "c68d1c3664e5d4de5a901b18f7ea8f028fa9e303880c8d98c4c59aba6a67dd1e"
+    },
+    "actions/20261216T132242.091361Z-postboot-syntax/events.jsonl": {
+      "bytes": 897,
+      "sha256": "df082c5b5115b89acb9b12798bad4c4740b6a880d06f09703fffb46aad04b0a4"
+    },
+    "actions/20261216T132242.091361Z-postboot-syntax/output.log": {
+      "bytes": 150,
+      "sha256": "5d04d350ce66a8a6523ef1b75833275b34c9b9788b1727df163524ef09c8dbb3"
+    },
+    "actions/20261216T132242.091361Z-postboot-syntax/result.json": {
+      "bytes": 592,
+      "sha256": "2346bf5309d83976a1872c9dfc8dad77ab6f3784cbe0cee8b15da6085cea16a0"
+    },
+    "actions/20261216T132453.142314Z-retire-closed-persistent-default/events.jsonl": {
+      "bytes": 1077,
+      "sha256": "a350c882a147c63dd85cd48a789a6a5f59bd3a1218b901a63df92b1518d59a0e"
+    },
+    "actions/20261216T132453.142314Z-retire-closed-persistent-default/output.log": {
+      "bytes": 320,
+      "sha256": "aaa403800533e4937e8a635830963a72111f5c5349145319c378ad4540d87086"
+    },
+    "actions/20261216T132453.142314Z-retire-closed-persistent-default/result.json": {
+      "bytes": 687,
+      "sha256": "7a321f8740e9941458fc93bf464243e2c2356931d0b323d7262d30a9bb047018"
+    },
+    "actions/20261216T132506.809999Z-final-auto-root-resume-check/events.jsonl": {
+      "bytes": 989,
+      "sha256": "a8391a1c7cb411153ebcbf6d9df374c09a5f3e022bedfed6501e975549a9e18f"
+    },
+    "actions/20261216T132506.809999Z-final-auto-root-resume-check/output.log": {
+      "bytes": 326,
+      "sha256": "fab614fa0b8df929b76947a7ed1981d9fefa6496155351600e259c351cac0e7d"
+    },
+    "actions/20261216T132506.809999Z-final-auto-root-resume-check/result.json": {
+      "bytes": 643,
+      "sha256": "0234d41f3d249cc89a58685b2b5a074035939d0f5ac6b7aefa30f64c8d38ec3e"
+    },
+    "actions/20261216T132506.812025Z-recovered-package-status/events.jsonl": {
+      "bytes": 999,
+      "sha256": "f12dbe00fb832840f430ef01ef4821eeb1788a521f291891dddc17ed870f9147"
+    },
+    "actions/20261216T132506.812025Z-recovered-package-status/output.log": {
+      "bytes": 497,
+      "sha256": "0c46974f7c6b18cbfc239d6f9cadc4556d03badaf7a274c956f1fbd17de52f07"
+    },
+    "actions/20261216T132506.812025Z-recovered-package-status/result.json": {
+      "bytes": 653,
+      "sha256": "d33df51adef9ecaa975418ed30c32c7f9ece99ed686d5cf3a2d12b0630635b4a"
+    },
+    "actions/20261216T132621.896063Z-current-host-recovery-audit/events.jsonl": {
+      "bytes": 1046,
+      "sha256": "84846278729d5e273c1c5f203018874197154c4754513328146e0b10039bc199"
+    },
+    "actions/20261216T132621.896063Z-current-host-recovery-audit/output.log": {
+      "bytes": 339,
+      "sha256": "8d54103ff266f217020ede1072aeeca6fd0146e4afa034796cca0a470b8c5408"
+    },
+    "actions/20261216T132621.896063Z-current-host-recovery-audit/result.json": {
+      "bytes": 672,
+      "sha256": "22e3f31a9d4132d52667b0b9bbaca124fa9565a957458499901cb7dfad48133b"
+    },
+    "actions/20261216T132734.349482Z-apply-reviewed-pcie-auto-x16/events.jsonl": {
+      "bytes": 1121,
+      "sha256": "351c5115d53567b879a9f6eeac2a00bbc15ccacd94451b2f9ad5a3f8bbb0b5c8"
+    },
+    "actions/20261216T132734.349482Z-apply-reviewed-pcie-auto-x16/output.log": {
+      "bytes": 470,
+      "sha256": "e2e4d22d56edbfa66da05a797681a569e0b7bb625cf4a14b1e3bc75422434ab1"
+    },
+    "actions/20261216T132734.349482Z-apply-reviewed-pcie-auto-x16/result.json": {
+      "bytes": 714,
+      "sha256": "7c7025fcdf8bad5a1595c78accf6687375555ba5d77e8e205c01a22917a05459"
+    },
+    "actions/20261216T133035.986611Z-publish-reboot-handoff/events.jsonl": {
+      "bytes": 1045,
+      "sha256": "9131a9e89e4815b81f8e676c55f92569a6a85a0ac6693c13f946ce94dba47f2a"
+    },
+    "actions/20261216T133035.986611Z-publish-reboot-handoff/output.log": {
+      "bytes": 757,
+      "sha256": "013272427710043c6e0a5f152488584fd564587897f9bcd4040dccd51450f359"
+    },
+    "actions/20261216T133035.986611Z-publish-reboot-handoff/result.json": {
+      "bytes": 671,
+      "sha256": "5c165e3adfb0ec5c1ccb6693dc06ca6214271c79e1a1b1a49b83b6bffda14887"
+    },
+    "application-checkpoint/HEAD.txt": {
+      "bytes": 41,
+      "sha256": "9925c3e40aae9633d5ba76b0b97a8f476479689cb83f0b9e2db600a9ea535e4e"
+    },
+    "application-checkpoint/actionplan.md": {
+      "bytes": 68226,
+      "sha256": "f6b7238c54910768f5aec56ba6bb38009544cb11f0e1ade729162c7075ad5dd1"
+    },
+    "application-checkpoint/build/validation/gpu-dma-execution/host-review-20261216.md": {
+      "bytes": 4236,
+      "sha256": "6990985dcb8e96c75ec91864077edff45e7c1145a5d4f1ab90e1cab28da67bf8"
+    },
+    "application-checkpoint/build/validation/gpu-dma-integration/next-actionplan.md": {
+      "bytes": 106289,
+      "sha256": "57d57cae3f73e8d559d90371fdcfce6bf808cbc1d8287bf2becfdfddd1720dee"
+    },
+    "application-checkpoint/existing-worktree.patch": {
+      "bytes": 69699,
+      "sha256": "c137eb4c625b7a74efb21ac0afea348295b4841aff4f577660975aaeb232e43f"
+    },
+    "application-checkpoint/platform/gpu-dma/Dockerfile.stock": {
+      "bytes": 781,
+      "sha256": "893d31c54eac21d6a7e55cb18639d22cdadafc3d6e6c497f014c81a1a3c762c4"
+    },
+    "application-checkpoint/platform/gpu-dma/host/upgrade": {
+      "bytes": 44732,
+      "sha256": "30ca7f9bee31a18419b1ddd02014c230c2eaf56f1a44ed9ba797094957f94e14"
+    },
+    "application-checkpoint/platform/gpu-dma/patches/linux-stock-dmabuf.patch": {
+      "bytes": 5102,
+      "sha256": "93c585c400aa12921c2ce444214ac5b3eae24525497dc04c8631f5ff4c0d3fdd"
+    },
+    "application-checkpoint/platform/gpu-dma/prepare-stock": {
+      "bytes": 6231,
+      "sha256": "7ce86ca92d70dc6e5d6281e4e8bfbba495970e40bd21f76e05c55e978d60e308"
+    },
+    "application-checkpoint/status.txt": {
+      "bytes": 563,
+      "sha256": "37702ff4d52d41ee57af1f2b0ee30dbb896ab960be23c338adfebdca425c2d7f"
+    },
+    "archive-closed-default.py": {
+      "bytes": 3328,
+      "sha256": "57faba8441353b92cda1b8e8beb829e7ddfb135540c796b801d057233c8bc5d7"
+    },
+    "closed-persistent-trial/closed.json": {
+      "bytes": 279,
+      "sha256": "bc8686121feeb0a460cc3c6c785c03b3dbdcc4798b408ec86c620d5f441eba50"
+    },
+    "closed-persistent-trial/default.json": {
+      "bytes": 1871,
+      "sha256": "0ed082e09f66e2fbda8922fcacfbadb4ee49f94b0107c7fadabe20a252f3d38d"
+    },
+    "closed-persistent-trial/restore.json": {
+      "bytes": 1032,
+      "sha256": "23135c2747afd53b3025b100dd44b83e0521b3ebf8dee687b07156a986d83800"
+    },
+    "closed-persistent-trial/retired-default.json": {
+      "bytes": 1871,
+      "sha256": "0ed082e09f66e2fbda8922fcacfbadb4ee49f94b0107c7fadabe20a252f3d38d"
+    },
+    "closed-persistent-trial/trial-pending.json": {
+      "bytes": 1131,
+      "sha256": "8d2a0309c16e520a58098bc47f72487ac39dd95c9b55481c575680fe882bfe3e"
+    },
+    "closed-persistent-trial/trial.json": {
+      "bytes": 1046,
+      "sha256": "530b650cde2d040cfd83cb5fc5d88074a354201cd46e61df36871a74e26a5909"
+    },
+    "dkms-exact-kernel.conf": {
+      "bytes": 325,
+      "sha256": "1eec0b918e1fa5e88cd9a3141859c7967a89bdb91d7a3bb8f57eb60b5e9b8d1a"
+    },
+    "firmware-transaction/before.bin": {
+      "bytes": 3359,
+      "sha256": "f01225285b2ecac5d8c13d3aeffabde50c2ca68c0c0dc1a4f49e47b096814a7d"
+    },
+    "firmware-transaction/candidate.bin": {
+      "bytes": 3359,
+      "sha256": "c9841966ed80ff001264ca363ec638abb1ee07561e830113427a43fb0b96ef9b"
+    },
+    "firmware-transaction/plan.json": {
+      "bytes": 1627,
+      "sha256": "5f062b6d19c5769ad529fb7402ca0263c5d13394adf8ae3f1e7c580ea607f29c"
+    },
+    "firmware-transaction/runtime-readback.bin": {
+      "bytes": 3359,
+      "sha256": "c9841966ed80ff001264ca363ec638abb1ee07561e830113427a43fb0b96ef9b"
+    },
+    "firmware-transaction/transaction.json": {
+      "bytes": 470,
+      "sha256": "e2e4d22d56edbfa66da05a797681a569e0b7bb625cf4a14b1e3bc75422434ab1"
+    },
+    "handoff.json": {
+      "bytes": 805,
+      "sha256": "1dec26529daf7e412aae6537a75494bcb3c3e506da4d7b85390821983a69d73b"
+    },
+    "kernel-current.txt": {
+      "bytes": 132753,
+      "sha256": "6e7e7fedff0dcd264902f0e18fac1ff1712a7f5ed355119132be07d68e16794f"
+    },
+    "publish-handoff.py": {
+      "bytes": 4426,
+      "sha256": "f919aeb2f932c50afaf2cc267c2188b619b797c6765fa85c81f0b70a77ee5d03"
+    },
+    "repair-dkms.sh": {
+      "bytes": 987,
+      "sha256": "b2a27e8ef34bb8c2c2108e33ca8a76da9e3dd9c18da1b9375f70d164f6abe253"
+    },
+    "review-host.py": {
+      "bytes": 7518,
+      "sha256": "a1772160dc3565ced840febb3780234b47fcd337435bde76514efe9f53e3b9ad"
+    },
+    "review.json": {
+      "bytes": 6515,
+      "sha256": "615a2020d567902061f1ab4d5b674c9a65e891187b9df26a8c6e8bd7e734f342"
+    },
+    "stock-initramfs.txt": {
+      "bytes": 377401,
+      "sha256": "908528f4426850bbf904af3abafb3c614a2cd944d70e9b00f2da81ced6810359"
+    }
+  }
+}

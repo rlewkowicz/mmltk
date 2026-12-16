@@ -1,0 +1,116 @@
+Model Number:                       Samsung SSD 980 PRO 1TB
+Serial Number:                      S5P2NC0R806379D
+Firmware Version:                   3B2QGXA7
+PCI Vendor/Subsystem ID:            0x144d
+IEEE OUI Identifier:                0x002538
+Total NVM Capacity:                 1,000,204,886,016 [1.00 TB]
+Unallocated NVM Capacity:           0
+Controller ID:                      6
+NVMe Version:                       1.3
+Number of Namespaces:               1
+Namespace 1 Size/Capacity:          1,000,204,886,016 [1.00 TB]
+Namespace 1 Utilization:            417,257,340,928 [417 GB]
+Namespace 1 Formatted LBA Size:     512
+SMART/Health Information (NVMe Log 0x02, NSID 0xffffffff)
+Critical Warning:                   0x00
+Temperature:                        36 Celsius
+Available Spare:                    100%
+Available Spare Threshold:          10%
+Percentage Used:                    11%
+Data Units Read:                    428,389,985 [219 TB]
+Data Units Written:                 155,465,374 [79.5 TB]
+Host Read Commands:                 2,410,427,457
+Host Write Commands:                2,029,722,706
+Controller Busy Time:               26,902
+Power Cycles:                       1,515
+Power On Hours:                     15,848
+Unsafe Shutdowns:                   635
+Media and Data Integrity Errors:    0
+Error Information Log Entries:      0
+Model Number:                       Samsung SSD 980 PRO 1TB
+Serial Number:                      S5P2NG0N902216P
+Firmware Version:                   1B2QGXA7
+PCI Vendor/Subsystem ID:            0x144d
+IEEE OUI Identifier:                0x002538
+Total NVM Capacity:                 1,000,204,886,016 [1.00 TB]
+Unallocated NVM Capacity:           0
+Controller ID:                      6
+NVMe Version:                       1.3
+Number of Namespaces:               1
+Namespace 1 Size/Capacity:          1,000,204,886,016 [1.00 TB]
+Namespace 1 Utilization:            412,049,141,760 [412 GB]
+Namespace 1 Formatted LBA Size:     512
+SMART/Health Information (NVMe Log 0x02, NSID 0xffffffff)
+Critical Warning:                   0x00
+Temperature:                        39 Celsius
+Available Spare:                    100%
+Available Spare Threshold:          10%
+Percentage Used:                    10%
+Data Units Read:                    466,954,120 [239 TB]
+Data Units Written:                 171,057,384 [87.5 TB]
+Host Read Commands:                 2,608,528,253
+Host Write Commands:                2,005,163,490
+Controller Busy Time:               28,371
+Power Cycles:                       2,225
+Power On Hours:                     22,614
+Unsafe Shutdowns:                   722
+Media and Data Integrity Errors:    0
+Error Information Log Entries:      0
+Model Number:                       Samsung SSD 980 PRO 1TB
+Serial Number:                      S5P2NC0R806375P
+Firmware Version:                   3B2QGXA7
+PCI Vendor/Subsystem ID:            0x144d
+IEEE OUI Identifier:                0x002538
+Total NVM Capacity:                 1,000,204,886,016 [1.00 TB]
+Unallocated NVM Capacity:           0
+Controller ID:                      6
+NVMe Version:                       1.3
+Number of Namespaces:               1
+Namespace 1 Size/Capacity:          1,000,204,886,016 [1.00 TB]
+Namespace 1 Utilization:            412,509,618,176 [412 GB]
+Namespace 1 Formatted LBA Size:     512
+SMART/Health Information (NVMe Log 0x02, NSID 0xffffffff)
+Critical Warning:                   0x00
+Temperature:                        37 Celsius
+Available Spare:                    100%
+Available Spare Threshold:          10%
+Percentage Used:                    11%
+Data Units Read:                    419,705,391 [214 TB]
+Data Units Written:                 153,674,098 [78.6 TB]
+Host Read Commands:                 2,351,538,404
+Host Write Commands:                1,919,650,019
+Controller Busy Time:               26,581
+Power Cycles:                       1,498
+Power On Hours:                     15,793
+Unsafe Shutdowns:                   626
+Media and Data Integrity Errors:    0
+Error Information Log Entries:      0
+Model Number:                       Samsung SSD 980 PRO 1TB
+Serial Number:                      S5P2NC0R806380Y
+Firmware Version:                   3B2QGXA7
+PCI Vendor/Subsystem ID:            0x144d
+IEEE OUI Identifier:                0x002538
+Total NVM Capacity:                 1,000,204,886,016 [1.00 TB]
+Unallocated NVM Capacity:           0
+Controller ID:                      6
+NVMe Version:                       1.3
+Number of Namespaces:               1
+Namespace 1 Size/Capacity:          1,000,204,886,016 [1.00 TB]
+Namespace 1 Utilization:            414,550,269,952 [414 GB]
+Namespace 1 Formatted LBA Size:     512
+SMART/Health Information (NVMe Log 0x02, NSID 0xffffffff)
+Critical Warning:                   0x00
+Temperature:                        39 Celsius
+Available Spare:                    100%
+Available Spare Threshold:          10%
+Percentage Used:                    11%
+Data Units Read:                    452,999,755 [231 TB]
+Data Units Written:                 161,323,295 [82.5 TB]
+Host Read Commands:                 2,474,069,392
+Host Write Commands:                2,129,654,896
+Controller Busy Time:               27,233
+Power Cycles:                       1,514
+Power On Hours:                     15,867
+Unsafe Shutdowns:                   635
+Media and Data Integrity Errors:    0
+Error Information Log Entries:      0

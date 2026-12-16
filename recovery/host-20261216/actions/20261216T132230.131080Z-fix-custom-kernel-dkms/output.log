@@ -1,0 +1,6 @@
+active
+Result=success
+ExecMainStatus=0
+gpu-unlock/2.0.0, 7.3.6-200.fc44.x86_64, x86_64: installed
+gpu-unlock/2.0.0, 7.3.9-200.fc44.x86_64, x86_64: installed
+1eec0b918e1fa5e88cd9a3141859c7967a89bdb91d7a3bb8f57eb60b5e9b8d1a  /etc/dkms/gpu-unlock-2.0.0-7.3.9-200.fc44.mmltk.fee8efb4.x86_64.conf

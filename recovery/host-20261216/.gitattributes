@@ -1,0 +1,3 @@
+# Preserve original unified-diff context and journal bytes in recovery evidence.
+*.patch -whitespace
+/kernel-current.txt -whitespace
