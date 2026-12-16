@@ -4,6 +4,7 @@
 #include <limits>
 namespace mmltk::backend::ml::runtime {
 inline constexpr std::size_t kMaximumAnalysisRank = 4U;
+inline constexpr std::size_t kMaximumAnalysisRegions = 16U;
 enum class AnalysisElementType : std::uint8_t { Float16, Float32, Int32, Int64, Uint8 };
 [[nodiscard]] constexpr std::size_t analysis_element_bytes(AnalysisElementType type) noexcept {
  switch (type) {

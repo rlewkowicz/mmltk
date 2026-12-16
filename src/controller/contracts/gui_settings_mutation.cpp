@@ -1,4 +1,5 @@
 #include "src/controller/contracts/gui_settings_mutation.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

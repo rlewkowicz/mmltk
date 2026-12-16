@@ -1,6 +1,6 @@
 #pragma once
 #include "live_frame_id.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstddef>
 #include <cstdint>

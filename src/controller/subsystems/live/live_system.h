@@ -13,6 +13,7 @@
 #include "src/backend/media/live/live_sample_settings.h"
 #include "live_model_selection.h"
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/controller/presentation/visual_source_projection.h"
 #include "src/controller/presentation/visual_document.h"
@@ -33,6 +34,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <stdexcept>
 #include <string>

@@ -6062,7 +6062,7 @@ TEST_CASE("Monitor coordinate identity follows the selected source and its orien
  REQUIRE(region.observe(source));
  CHECK(region.facts().identity != first);
  CHECK_FALSE(region.facts().previous_crop);
- CHECK_FALSE(region.facts().crop_refusal.empty());
+ CHECK(region.facts().crop_refusal.has_value());
  REQUIRE(region.facts().rejected_placements.size() == 1);
  CHECK(region.facts().rejected_placements.front().extent == VisualExtent{500,200});
  CHECK_FALSE(region.edit(CancelLiveCrop{}));
@@ -6071,7 +6071,7 @@ TEST_CASE("Monitor coordinate identity follows the selected source and its orien
  auto previous = region.facts().identity;
  source.identity = {18, 1};
  REQUIRE(region.observe(source));
- CHECK_FALSE(region.facts().crop_refusal.empty());
+ CHECK(region.facts().crop_refusal.has_value());
  CHECK_FALSE(region.edit(LiveCrop{previous, {{0, 0, 2, 2}}}));
 }
 TEST_CASE("Camera regions start at full source and invalidate drafts when the source changes", "[live][camera][crop]") {
@@ -6089,7 +6089,7 @@ TEST_CASE("Camera regions start at full source and invalidate drafts when the so
  CHECK_FALSE(region.output().capture.preview);
  CHECK(region.facts().previous_crop == VisualRegion{0,0,1920,1080});
  REQUIRE(region.observe({17, 3}, {800, 600}));
- CHECK_FALSE(region.facts().crop_refusal.empty());
+ CHECK(region.facts().crop_refusal.has_value());
  CHECK_FALSE(region.facts().previous_crop);
  REQUIRE(region.facts().mode == LiveCaptureMode::Editing);
  CHECK_FALSE(region.edit(LiveCrop{original, {{0, 0, 100, 100}}}));
@@ -6114,7 +6114,7 @@ TEST_CASE("Live crop layouts retain centered offsets and atomically edit and und
  CHECK(initial.committed == VisualRegion{294, 274, 1332, 482});
  const auto retained_geometry = region.output().capture;
  CHECK(std::ranges::equal(retained_geometry.crop_regions, initial.regions));
- CHECK(live_crop_placements(initial.regions, initial.source_extent) == placements);
+ CHECK(initial.admitted_placements() == placements);
  auto changed = initial.regions;
  changed[0].x += 10;
  changed.push_back({30, 20, 80, 90});
@@ -6123,7 +6123,7 @@ TEST_CASE("Live crop layouts retain centered offsets and atomically edit and und
  CHECK(std::ranges::equal(region.output().capture.crop_regions, changed));
  CHECK(std::ranges::equal(retained_geometry.crop_regions, initial.regions));
  CHECK(region.output().extent == VisualExtent{1596, 736});
- LiveRegion restored({1920, 1080}, LiveSource::VideoDevice, kDefaultLiveCrop, live_crop_placements(changed, initial.source_extent));
+ LiveRegion restored({1920, 1080}, LiveSource::VideoDevice, kDefaultLiveCrop, region.facts().admitted_placements());
  REQUIRE(restored.observe({9, 1}, {1920, 1080}));
  CHECK(restored.facts().regions == changed);
  REQUIRE(region.edit(UndoLiveCrop{initial.identity}));
@@ -6134,20 +6134,31 @@ TEST_CASE("Live crop layouts retain centered offsets and atomically edit and und
  CHECK(region.facts().regions == initial.regions);
 }
 TEST_CASE("Live keeps rejected signed crops editable and commits full source without freezing dimensions", "[live][crop][dma_capture]") {
- const std::vector<LiveCropPlacement> invalid{{0,0,{500,500}},{-490,0,{500,500}},{INT32_MAX,0,{UINT32_MAX,500}}};
+ const std::vector<LiveCropPlacement> invalid{{0,0,{500,500}},{-490,0,{500,500}},{INT32_MAX,0,{UINT32_MAX,500}},{0,INT32_MIN,{0,1}}};
  LiveRegion region({1920,1080},LiveSource::VideoDevice,kDefaultLiveCrop,invalid);
  REQUIRE(region.edit(CancelLiveCrop{}));
  REQUIRE(region.observe({5,1},{1920,1080}));
- const auto id = region.facts().identity;
+ const auto stale = region.facts().identity;
  CHECK(region.output().capture.preview);
  CHECK(region.facts().rejected_placements == invalid);
- CHECK_FALSE(region.edit(CancelLiveCrop{}));
+ REQUIRE(region.facts().crop_refusal == "Saved Live crop falls outside the source. Correct its size or offset.");
+ const auto cancel = region.edit(CancelLiveCrop{});
+ CHECK_FALSE(cancel);
+ CHECK(cancel.message == *region.facts().crop_refusal);
+ REQUIRE(region.observe({5,2},{1919,1079}));
+ CHECK(region.facts().rejected_placements == invalid);
+ CHECK(region.facts().regions.empty());
+ CHECK_FALSE(region.edit(LiveCrop{stale,{}}));
+ REQUIRE(region.observe({5,3},{1920,1080}));
+ const auto id = region.facts().identity;
  const LiveCrop touching{id, {{710,290,500,500},{210,290,500,500},{1210,290,500,500}}};
  auto overlap = touching;
  ++overlap.regions[1].x;
  CHECK_FALSE(region.edit(overlap));
  CHECK(region.facts().rejected_placements == invalid);
  REQUIRE(region.edit(touching));
+ CHECK_FALSE(region.facts().crop_refusal);
+ CHECK(region.facts().rejected_placements.empty());
  CHECK_FALSE(region.facts().previous_crop);
  REQUIRE(region.edit(BeginLiveCrop{}));
  REQUIRE(region.edit(LiveCrop{id,{}}));
@@ -6157,9 +6168,43 @@ TEST_CASE("Live keeps rejected signed crops editable and commits full source wit
  CHECK(region.facts().regions == touching.regions);
  REQUIRE(region.edit(BeginLiveCrop{}));
  REQUIRE(region.edit(LiveCrop{id,{}}));
- REQUIRE(region.observe({5,2},{800,600}));
+ REQUIRE(region.observe({5,4},{800,600}));
  CHECK(region.facts().committed == VisualRegion{0,0,800,600});
  CHECK(region.facts().full_source);
+}
+TEST_CASE("An empty Live request follows source geometry independently of authored full-size rectangles", "[live][crop][dma_capture]") {
+ const std::vector<LiveCropPlacement> saved{{0, 0, {40, 30}}};
+ LiveRegion region({80, 60}, LiveSource::Screen, kDefaultLiveCrop, saved);
+ REQUIRE(region.observe({7, 1}, {80, 60}));
+ const auto first = region.facts().identity;
+ REQUIRE(region.edit(LiveCrop{first, {}}));
+ CHECK(region.facts().admitted_placements().empty());
+ REQUIRE(region.edit(BeginLiveCrop{}));
+ REQUIRE(region.edit(LiveCrop{first, {{0, 0, 80, 60}}}));
+ CHECK(region.facts().admitted_placements() == std::vector<LiveCropPlacement>{{0, 0, {80, 60}}});
+ CHECK(region.facts().previous_full_source);
+ REQUIRE(region.edit(UndoLiveCrop{first}));
+ CHECK(region.facts().admitted_placements().empty());
+ REQUIRE(region.observe({7, 2}, {100, 60}));
+ const auto& refused = region.facts();
+ REQUIRE(refused.crop_refusal == "Live image exceeds receiver capacity. Select a smaller crop.");
+ CHECK(refused.full_source);
+ CHECK(refused.rejected_placements.empty());
+ CHECK(refused.regions.empty());
+ CHECK_FALSE(refused.committed.valid());
+ CHECK_FALSE(refused.default_regions.empty());
+ CHECK_THROWS_AS(static_cast<void>(refused.admitted_placements()), std::invalid_argument);
+ CHECK(region.output().capture.preview);
+ CHECK(region.output().capture.crop_regions.empty());
+ CHECK_FALSE(region.edit(CancelLiveCrop{}));
+ CHECK_FALSE(region.edit(UndoLiveCrop{refused.identity}));
+ REQUIRE(region.observe({7, 3}, {70, 50}));
+ CHECK_FALSE(region.facts().crop_refusal);
+ CHECK(region.facts().committed == VisualRegion{0, 0, 70, 50});
+ REQUIRE(region.edit(CancelLiveCrop{}));
+ CHECK(region.facts().mode == LiveCaptureMode::Processing);
+ REQUIRE(region.observe({8, 1}, {70, 50}));
+ CHECK(region.facts().admitted_placements() == saved);
 }
 TEST_CASE("Live tracking preserves identities through weak detections and loss while smoothing only display boxes", "[live][cuda][tracking]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

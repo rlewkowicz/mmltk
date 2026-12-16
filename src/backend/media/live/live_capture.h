@@ -4,7 +4,7 @@
 #include "live_dispatch.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include "live_capture_geometry.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/media/capture/capture_types.h"
@@ -138,13 +138,13 @@ struct LiveCaptureFacts final {
  std::uint32_t maximum_regions = ml::runtime::kMaximumAnalysisRegions;
  bool full_source{}, previous_full_source{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<LiveCropPlacement> rejected_placements {};
- MMLTK_MAX_NAME_BYTES std::string crop_refusal{};
+ MMLTK_MAX_NAME_BYTES std::optional<std::string> crop_refusal{};
  bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);
+ [[nodiscard]] std::vector<LiveCropPlacement> admitted_placements() const;
  [[nodiscard]] capture::Status check(const LiveCropCommand&) const;
 };
 [[nodiscard]] VisualRegion live_crop_bounds(std::span<const VisualRegion>);
-[[nodiscard]] std::vector<LiveCropPlacement> live_crop_placements(std::span<const VisualRegion>, VisualExtent);
 struct LiveOutputGeometry final {
  VisualExtent extent{};
  LiveFrameGeometry capture{};

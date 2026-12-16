@@ -641,10 +641,11 @@ public:
   std::scoped_lock lock(mutex_);
   if (!state_.running || state_.cancellation_requested) throw contracts::UnavailableError("Live capture is unavailable");
   const bool cancel = std::holds_alternative<backend::media::live::CancelLiveCrop>(command);
-  if (!cancel && state_.crop_pending) throw contracts::BusyError("Live crop change is pending");
   // A cancellation can still withdraw a pending correction. The immutable
   // rejected layout remains in the editor if that correction never commits.
-  if (auto status = state_.capture.check(command); !status.ok() && !(cancel && state_.crop_pending)) {
+  if (state_.crop_pending) {
+   if (!cancel) throw contracts::BusyError("Live crop change is pending");
+  } else if (auto status = state_.capture.check(command); !status.ok()) {
    if (status.code == backend::media::capture::StatusCode::kInvalidArgument) throw contracts::InvalidIntentError(status.message);
    throw contracts::UnavailableError(status.message);
   }
@@ -1116,7 +1117,7 @@ private:
   if (command) {
    std::stop_callback stop_edit(run_stop, [&editing] { static_cast<void>(editing.request_stop()); });
    const auto prior=std::holds_alternative<backend::media::live::CancelLiveCrop>(*command) ? algorithm->CaptureFacts() : std::nullopt;
-   if (!prior || prior->crop_refusal.empty()) status = algorithm->Edit(*command, editing.get_token());
+   if (!prior || !prior->crop_refusal) status = algorithm->Edit(*command, editing.get_token());
   }
   const auto capture = algorithm->CaptureFacts();
   if (!capture) return FinishCapture(runtime, *algorithm, FinishReason::SourceEnded);
@@ -1129,10 +1130,10 @@ private:
   }
   if (application_settings_ && changed_mapping && facts.mode == LiveCaptureMode::Processing)
    application_settings_->BindLiveProfile({facts.source, facts.identity, facts.source_extent, facts.committed});
-  if (application_settings_ && command && status.ok() && !editing.stop_requested() &&
+  if (application_settings_ && command && status.ok() && !editing.stop_requested() && !facts.crop_refusal &&
       (std::holds_alternative<LiveCrop>(*command) || std::holds_alternative<backend::media::live::UndoLiveCrop>(*command))) {
    try {
-    application_settings_->SaveLiveCrops(facts.full_source ? std::vector<live::LiveCropPlacement>{} : live::live_crop_placements(facts.regions, facts.source_extent));
+    application_settings_->SaveLiveCrops(facts.admitted_placements());
    } catch (const std::exception& error) { status = {backend::media::capture::StatusCode::kInternalError, error.what()}; }
   }
   if (run_stop.stop_requested()) {
@@ -2265,7 +2266,7 @@ void LiveSystem::SetInputPeer(std::uint64_t epoch) {
   } else if (invalidated)
    impl_->AdvanceRevision();
   if (previous && impl_->state_.running && !impl_->state_.cancellation_requested &&
-      (impl_->state_.crop_pending || impl_->state_.capture.crop_refusal.empty())) impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
+      (impl_->state_.crop_pending || !impl_->state_.capture.crop_refusal)) impl_->QueueEdit(backend::media::live::CancelLiveCrop{});
   if (invalidated) update = impl_->state_;
  }
  if (update) impl_->Publish(LiveChanged{std::move(*update)});

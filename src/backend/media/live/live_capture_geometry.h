@@ -4,7 +4,7 @@
 #include <vector>
 #include "mmltk/frameworks/reflection/member_relation.h"
 #include "src/backend/imaging/visual_geometry.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 namespace mmltk::backend::media::live {
 enum class LiveSource : std::uint8_t { Screen, VideoDevice };

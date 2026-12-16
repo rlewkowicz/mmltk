@@ -10,6 +10,7 @@
 #include "live_display_settings.h"
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/backend/imaging/image_assist_settings.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 namespace mmltk::backend::media::live {
 struct LiveClassKey final {

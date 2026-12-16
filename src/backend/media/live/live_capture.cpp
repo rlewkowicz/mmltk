@@ -4,6 +4,7 @@
 #include <concepts>
 #include <stdexcept>
 #include <cstdint>
+#include <utility>
 namespace mmltk::backend::media::live {
 VisualRegion live_crop_bounds(std::span<const VisualRegion> regions) {
  if (regions.empty()) throw std::invalid_argument("Live needs at least one crop");
@@ -19,13 +20,17 @@ VisualRegion live_crop_bounds(std::span<const VisualRegion> regions) {
  }
  return bounds;
 }
-std::vector<LiveCropPlacement> live_crop_placements(std::span<const VisualRegion> regions, VisualExtent source) {
+std::vector<LiveCropPlacement> LiveCaptureFacts::admitted_placements() const {
+ if (crop_refusal) throw std::invalid_argument(*crop_refusal);
+ if (regions.empty()) throw std::invalid_argument("Live has no admitted crop layout");
+ if (full_source) return {};
  std::vector<LiveCropPlacement> result;
  result.reserve(regions.size());
  for (const auto& region : regions) {
-  if (!region.fits_within(source)) throw std::invalid_argument("Live crop placement exceeds source");
+  if (!region.fits_within(source_extent)) throw std::invalid_argument("Live crop placement exceeds source");
   result.push_back(
-   {static_cast<std::int32_t>(std::int64_t{region.x} - (source.width - region.width) / 2), static_cast<std::int32_t>(std::int64_t{region.y} - (source.height - region.height) / 2),
+   {static_cast<std::int32_t>(std::int64_t{region.x} - (source_extent.width - region.width) / 2),
+    static_cast<std::int32_t>(std::int64_t{region.y} - (source_extent.height - region.height) / 2),
     {region.width, region.height}});
  }
  return result;
@@ -74,6 +79,11 @@ capture::Status resolve_layout(std::span<const LiveCropPlacement> placements, co
  }
  return check_layout(regions, facts);
 }
+void accept_layout(LiveCaptureFacts& facts) {
+ facts.committed = live_crop_bounds(facts.regions);
+ facts.crop_refusal.reset();
+ facts.rejected_placements.clear();
+}
 }  // namespace
 capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
  return std::visit([this]<class T>(const T& value) -> capture::Status {
@@ -83,10 +93,10 @@ capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
   } else if constexpr (std::same_as<T, BeginLiveCrop>) {
    if (mode != LiveCaptureMode::Processing) return {capture::StatusCode::kNotReady, "Live crop editor cannot open in the current capture state"};
   } else if constexpr (std::same_as<T, UndoLiveCrop>) {
-   if (mode != LiveCaptureMode::Processing || identity != value.identity || !previous_crop) return {capture::StatusCode::kNotReady, "No previous crop is available for this source"};
+   if (mode != LiveCaptureMode::Processing || identity != value.identity || crop_refusal || !previous_crop) return {capture::StatusCode::kNotReady, "No previous crop is available for this source"};
   } else {
    static_assert(std::same_as<T, CancelLiveCrop>);
-   if (!crop_refusal.empty()) return {capture::StatusCode::kInvalidArgument, crop_refusal};
+   if (crop_refusal) return {capture::StatusCode::kInvalidArgument, *crop_refusal};
   }
   return {};
  }, command);
@@ -110,8 +120,7 @@ void LiveRegion::update(std::uint64_t session, VisualExtent bounds) {
  const auto height = std::min(preferred_.height, maximum.height);
  const VisualRegion centered{(bounds.width - width) / 2, (bounds.height - height) / 2, width, height};
  const bool replacement = facts_.identity.session != session;
- const auto requested = replacement ? placements_ : !facts_.crop_refusal.empty() ? facts_.rejected_placements :
-     facts_.full_source ? std::vector<LiveCropPlacement>{} : live_crop_placements(facts_.regions, facts_.source_extent);
+ auto requested = replacement ? placements_ : facts_.crop_refusal ? facts_.rejected_placements : facts_.admitted_placements();
  if (replacement) {
   facts_.identity = {session, 1};
   facts_.mode = initial_edit_ ? LiveCaptureMode::Editing : LiveCaptureMode::Processing;
@@ -126,18 +135,16 @@ void LiveRegion::update(std::uint64_t session, VisualExtent bounds) {
  facts_.previous_regions.clear();
  facts_.previous_full_source = false;
  facts_.full_source = requested.empty();
- const auto status = resolve_layout(requested, facts_, facts_.regions);
- facts_.crop_refusal = status.message;
- if (!status.ok()) {
-  facts_.rejected_placements = requested;
+ if (auto status = resolve_layout(requested, facts_, facts_.regions); !status.ok()) {
+  facts_.crop_refusal = std::move(status.message);
+  facts_.rejected_placements = std::move(requested);
   facts_.regions.clear();
   facts_.committed = {};
   facts_.mode = LiveCaptureMode::Editing;
   return;
  }
- facts_.rejected_placements.clear();
  if (facts_.full_source) facts_.regions.push_back({0, 0, bounds.width, bounds.height});
- facts_.committed = live_crop_bounds(facts_.regions);
+ accept_layout(facts_);
 }
 capture::Status LiveRegion::edit(const LiveCropCommand& command) {
  if (auto status = facts_.check(command); !status.ok()) return status;
@@ -148,16 +155,14 @@ capture::Status LiveRegion::edit(const LiveCropCommand& command) {
    const bool full = value.regions.empty();
    auto selected = value.regions;
    if (full) selected.push_back({0, 0, facts_.source_extent.width, facts_.source_extent.height});
-   if (facts_.crop_refusal.empty() && (facts_.regions != selected || facts_.full_source != full)) {
+   if (!facts_.crop_refusal && (facts_.regions != selected || facts_.full_source != full)) {
     facts_.previous_crop = facts_.committed;
     facts_.previous_regions = std::move(facts_.regions);
     facts_.previous_full_source = facts_.full_source;
    }
-   facts_.crop_refusal.clear();
-   facts_.rejected_placements.clear();
    facts_.full_source = full;
    facts_.regions = std::move(selected);
-   facts_.committed = live_crop_bounds(facts_.regions);
+   accept_layout(facts_);
    facts_.mode = LiveCaptureMode::Processing;
   } else if constexpr (std::same_as<T, UndoLiveCrop>) {
    facts_.committed = *facts_.previous_crop;

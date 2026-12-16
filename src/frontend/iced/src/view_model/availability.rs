@@ -468,7 +468,9 @@ impl ApplicationModel {
             && self
                 .live_snapshot
                 .as_ref()
-                .is_some_and(|state| state.capture.previouscrop.is_some())
+                .is_some_and(|state| {
+                    state.capture.croprefusal.is_none() && state.capture.previouscrop.is_some()
+                })
     }
 
     pub(crate) fn live_cancel_available(&self) -> bool {
@@ -481,7 +483,7 @@ impl ApplicationModel {
                     snapshot.running
                         && (self.live_crop_changing()
                             || (snapshot.capture.mode != LiveCaptureMode::Processing
-                                && snapshot.capture.croprefusal.is_empty()))
+                                && snapshot.capture.croprefusal.is_none()))
                 }))
     }
 
@@ -746,6 +748,51 @@ impl ApplicationModel {
 mod tests {
     use super::*;
     use crate::view_model::test_support::*;
+
+    #[test]
+    fn generated_crop_refusal_preserves_absence_and_the_reason_byte_limit() {
+        use crate::application_codec::{FromApplicationValue, IntoApplicationValue, Value, object, take_field};
+        use crate::generated::LiveCaptureFacts;
+
+        let mut capture = screen_editing().capture;
+        let mut fields = object(capture.clone().into_application_value()).unwrap();
+        assert_eq!(take_field(&mut fields, "crop_refusal").unwrap(), Value::Null);
+        assert_eq!(LiveCaptureFacts::from_application_value(Value::Object(fields)).unwrap(), capture);
+        for reason in [None, Some(String::new()), Some("é".repeat(128))] {
+            capture.croprefusal = reason;
+            let wire = capture.clone().into_application_transport_value();
+            assert_eq!(LiveCaptureFacts::from_application_transport_value(wire).unwrap(), capture);
+        }
+        capture.croprefusal.as_mut().unwrap().push('!');
+        assert!(LiveCaptureFacts::from_application_value(capture.into_application_value()).is_err());
+    }
+
+    #[test]
+    fn refused_crop_can_withdraw_a_pending_correction_but_cannot_resume_or_undo() {
+        use crate::generated::LiveCaptureMode;
+
+        let mut model = bootstrapped();
+        let mut state = screen_editing();
+        model.live_snapshot = Some(state.clone());
+        assert!(model.live_cancel_available());
+        state.capture.croprefusal = Some(String::new());
+        state.capture.fullsource = true;
+        state.capture.regions.clear();
+        model.live_snapshot = Some(state.clone());
+        assert!(!model.live_cancel_available());
+        state.croppending = true;
+        model.live_snapshot = Some(state.clone());
+        assert!(model.live_cancel_available());
+        state.croppending = false;
+        state.capture.mode = LiveCaptureMode::Processing;
+        state.capture.previouscrop = Some(state.capture.defaultcrop.clone());
+        model.live_snapshot = Some(state.clone());
+        assert!(!model.live_undo_available());
+        state.capture.croprefusal = None;
+        model.live_snapshot = Some(state);
+        assert!(model.live_undo_available());
+    }
+
     #[test]
     fn explore_export_requires_committed_classes_and_types_and_remains_independent_of_browsing() {
         use crate::generated::{ClassName, ExploreClassSelectionMode, ExploreExportStatus};

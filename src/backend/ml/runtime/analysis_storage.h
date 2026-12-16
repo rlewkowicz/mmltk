@@ -12,7 +12,6 @@
 #include <vector>
 #include <meta>
 namespace mmltk::backend::ml::runtime {
-inline constexpr std::size_t kMaximumAnalysisRegions = 16U;
 struct AnalysisRegion final {
  std::uint32_t x = 0U;
  std::uint32_t y = 0U;

@@ -440,7 +440,7 @@ impl State {
             }
             Stage::Initial if masks && model.live_preview_matches() => {
                 let capture = &live.unwrap().capture;
-                if !capture.fullsource || !capture.defaultregions.is_empty()
+                if !capture.fullsource || capture.croprefusal.is_some() || !capture.defaultregions.is_empty()
                     || !capture.rejectedplacements.is_empty()
                     || capture.regions.as_slice() != std::slice::from_ref(&capture.committed)
                     || region(&capture.committed) != [0, 0, 1024, 768] {
@@ -456,7 +456,7 @@ impl State {
                 };
                 let Some(image) = content.live_metadata() else { return Task::none() };
                 if image.capture.preview || !image.analyzed { return Task::none() }
-                if !capture.fullsource || image.capture.identity != capture.identity
+                if !capture.fullsource || capture.croprefusal.is_some() || image.capture.identity != capture.identity
                     || image.capture.sampled != capture.committed
                     || image.capture.cropregions != capture.regions
                     || region(&image.capture.sampled) != [0, 0, 1024, 768] {
@@ -473,7 +473,7 @@ impl State {
             }
             Stage::SeedApplied if model.live_crop_available(LiveCaptureMode::Processing) => {
                 let capture = &live.unwrap().capture;
-                if capture.fullsource || capture.committed != capture.defaultcrop
+                if capture.fullsource || capture.croprefusal.is_some() || capture.committed != capture.defaultcrop
                     || capture.regions.as_slice() != std::slice::from_ref(&capture.defaultcrop) {
                     driver.fail("The centered edit seed did not replace full-source processing");
                     return Task::none();
@@ -651,7 +651,13 @@ impl State {
                     if matches!(check, Check::Initial | Check::Restarted) {
                         self.refresh_after = image.frame.revision + 16;
                     }
-                    if !check.preview() && capture.sampled != state.capture.committed {
+                    if state.capture.croprefusal.is_some() || !state.capture.rejectedplacements.is_empty() {
+                        driver.fail("Screen fixture layout was refused during crop editing");
+                        return Task::none();
+                    }
+                    if capture.cropregions != state.capture.regions
+                        || (!check.preview() && capture.sampled != state.capture.committed)
+                    {
                         return Task::none();
                     }
                     if analysis && !check.preview() {
@@ -835,7 +841,7 @@ impl State {
                                 .first()
                                 .unwrap_or(&state.capture.defaultcrop),
                         );
-                        if matches!(check, Check::Initial | Check::Restarted) {
+                        if matches!(check, Check::Initial | Check::Resized | Check::Restarted) {
                             let [w, h] = self.extent;
                             let width = w.min(640).min(state.capture.maximumcrop.width);
                             let height = h.min(640).min(state.capture.maximumcrop.height);
@@ -846,9 +852,9 @@ impl State {
                                 driver.fail("Initial monitor crop is not the centered default");
                                 return Task::none();
                             }
-                            if full && check == Check::Initial {
+                            if full {
                                 let regions = &state.capture.regions;
-                                if regions.len() != 3
+                                if state.capture.fullsource || regions.len() != 3
                                     || regions.iter().any(|r| r.width != 256 || r.height != 256)
                                     || regions[0].x != (w - 256) / 2
                                     || regions[0].y + 100 != (h - 256) / 2
@@ -1156,16 +1162,15 @@ impl State {
                             && state.workflows.live.reusespatialbindings
                     }) =>
             {
-                self.profile_layer = settings
-                    .draft
-                    .as_ref()
-                    .unwrap()
-                    .workflows
-                    .live
-                    .policy
-                    .layers[0]
-                    .id
-                    .value;
+                let restored = &settings.draft.as_ref().unwrap().workflows.live;
+                if !matches!(restored.captureregions.as_slice(), [crop]
+                    if (crop.x, crop.y) == (0, 0)
+                        && [crop.extent.width, crop.extent.height] == [self.sampled[2], self.sampled[3]])
+                {
+                    driver.fail("Live profile reload changed the saved centered screen crop");
+                    return Task::none();
+                }
+                self.profile_layer = restored.policy.layers[0].id.value;
                 control(widgets, driver, "live.panel.Assist")
             }
             Stage::ProfileLayer | Stage::ProfileReopen => control(

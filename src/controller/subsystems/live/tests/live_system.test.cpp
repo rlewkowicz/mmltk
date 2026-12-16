@@ -137,6 +137,8 @@ TEST_CASE("Live profiles preserve the capture routes and complete missing channe
  auto draft = contracts::default_gui_settings_state();
  const CaptureSelection saved{CaptureTransport::UsbDmaChannels, DesktopTransport::PipeWire, frameworks::gpu::SourceChannels::Rgb};
  draft.workflows.live.capture_transport = saved;
+ const std::vector<media::LiveCropPlacement> crops{{3, -12, {280, 240}}, {INT32_MIN, INT32_MAX, {UINT32_MAX, 0}}};
+ draft.workflows.live.capture_regions = crops;
  test_support::LoadedSettingsFixture fixture{test_support::install_settings(root.path(), draft)};
  auto& settings = fixture.settings;
  const auto snapshot = settings.LiveProfile({contracts::LiveProfileOperation::Save, {"Transport"}});
@@ -149,9 +151,14 @@ TEST_CASE("Live profiles preserve the capture routes and complete missing channe
  selection.erase("desktop");
  selection.erase("clean_order");
  testsupport::write_text_file(path, record.dump());
+ settings.SaveLiveCrops({});
+ CHECK(settings.snapshot().settings_state.workflows.live.capture_regions.empty());
  const contracts::LiveProfileRequest load{contracts::LiveProfileOperation::Load, {"Transport"}};
  const auto restored = settings.LiveProfile(load);
  CHECK(restored.settings_state.workflows.live.capture_transport == CaptureSelection{saved.camera});
+ CHECK(restored.settings_state.workflows.live.capture_regions == crops);
+ test_support::LoadedSettingsFixture reopened{fixture.location};
+ CHECK(reopened.settings.snapshot().settings_state.workflows.live.capture_regions == crops);
  selection["camera"] = "Unknown";
  testsupport::write_text_file(path, record.dump());
  CHECK_THROWS(settings.LiveProfile(load));
@@ -3202,12 +3209,19 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
  enum class Departure { Cancel, Peer, Stop };
  const auto departure = GENERATE(Departure::Cancel, Departure::Peer, Departure::Stop);
  const auto source = GENERATE(LiveSource::Screen, LiveSource::VideoDevice);
+ const bool refused = GENERATE(false, true);
  struct Replacement {
   std::promise<void> apply_entered, abandoned, cancel_entered;
   testsupport::StopGate pixels;
   LiveCaptureFacts initial{LiveSource::Screen, LiveCaptureMode::Editing, {7, 1}, {8, 8}, {8, 8}, {2, 2, 4, 4}, {2, 2, 4, 4}};
  } input;
  input.initial.source = source;
+ if (refused) {
+  input.initial.source_extent.width = 10;
+  input.initial.committed = {};
+  input.initial.full_source = true;
+  input.initial.crop_refusal.emplace();
+ }
  class Screen final : public ControlledLiveAlgorithm {
  public:
   Screen(std::shared_ptr<ControlledLiveCapture> capture, Replacement& input) : ControlledLiveAlgorithm(std::move(capture)), input_(input), facts_(input.initial) {}
@@ -3251,6 +3265,7 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
  live.SetInputPeer(1);
  static_cast<void>(live.Start({.source = source, .extent = {8, 8}}));
  REQUIRE(events.Wait([&] { return live.snapshot().capture == input.initial; }));
+ if (refused) CHECK_THROWS_AS(live.CancelCropEdit(), contracts::InvalidIntentError);
  REQUIRE(live.ApplyCrop({input.initial.identity, {{0, 0, 8, 8}}}).crop_pending);
  testsupport::await_test_promise(input.apply_entered, "Apply awaiting replacement");
  CHECK_THROWS_AS(live.BeginCropEdit(), contracts::BusyError);
@@ -3264,6 +3279,11 @@ TEST_CASE("Departure withdraws an admitted crop while its same-coordinate replac
  testsupport::await_test_promise(input.abandoned, "withdraw old Apply before replacement arrives");
  if (departure == Departure::Stop) {
   REQUIRE(events.Wait([&] { return !live.snapshot().running; }));
+ } else if (refused) {
+  REQUIRE(events.Wait([&] { return !live.snapshot().crop_pending; }));
+  CHECK(live.snapshot().capture == input.initial);
+  CHECK(input.cancel_entered.get_future().wait_for(0s) == std::future_status::timeout);
+  CHECK_THROWS_AS(live.CancelCropEdit(), contracts::InvalidIntentError);
  } else {
   testsupport::await_test_promise(input.cancel_entered, "Cancel awaiting replacement");
   CHECK(live.snapshot().crop_pending);
@@ -4033,11 +4053,17 @@ TEST_CASE("Live monitor selection responds to Stop, navigation and replacement b
   CHECK_FALSE(live.ReadAnalysis(preview.frame).valid());
   CHECK_THROWS_AS(live.ApplyCrop({preview.capture.identity, {{UINT32_MAX, 0, 1, 1}}}), contracts::InvalidIntentError);
   CHECK(live.snapshot().capture == preview.capture);
-  REQUIRE_FALSE(preview.capture.crop_refusal.empty());
+  REQUIRE(preview.capture.crop_refusal == "Live image exceeds receiver capacity. Select a smaller crop.");
+  CHECK(preview.capture.full_source);
+  CHECK(preview.capture.rejected_placements.empty());
+  CHECK(preview.capture.regions.empty());
+  CHECK_FALSE(preview.capture.committed.valid());
   CHECK_THROWS_AS(live.CancelCropEdit(), contracts::InvalidIntentError);
   REQUIRE(live.ApplyCrop({preview.capture.identity,{preview.capture.default_crop}}).crop_pending);
  }
  auto first = wait_image(false);
+ CHECK_FALSE(first.capture.crop_refusal);
+ CHECK_FALSE(first.capture.previous_crop);
  CHECK(first.capture.full_source == !limited);
  if (!limited) CHECK(first.capture.committed == VisualRegion{0,0,83,71});
  auto healthy = live.BorrowDocument(first.frame);

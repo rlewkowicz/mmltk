@@ -7,7 +7,7 @@
 #include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/media/capture/capture_selection.h"
 #include "src/backend/media/live/live_display_settings.h"
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_shape.h"
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/media/live/live_sample_settings.h"
 #include "src/backend/media/capture/source_rate.h"
