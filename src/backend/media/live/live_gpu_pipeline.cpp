@@ -1,4 +1,14 @@
 #include "detail/live_gpu_pipeline.h"
+#include "detail/live_gpu_publication.h"
+#include "live_analysis_measurement.h"
+#include "live_dispatch.h"
+#include "live_measurement.h"
+#include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detector_execution.h"
+#include "src/common/math/checked_arithmetic.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 #include "src/common/system/time_utils.h"
@@ -8,12 +18,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <meta>
 #include <array>
 #include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -516,7 +528,7 @@ void LiveGpuPipeline::Compare(const DeviceFrameView& frame) {
  }
  if (!selected_->device) selected_->reason="Device-generated detection was slower than the same host graph";
 }
-void LiveGpuPipeline::Arm(gpu::DeviceFrameAdmission* admission,std::uint64_t session,std::uint64_t after) {
+void LiveGpuPipeline::Arm(detail::DeviceFrameAdmission* admission,std::uint64_t session,std::uint64_t after) {
  static std::atomic_ullong serial{1};
  ticket_=serial.fetch_add(1,std::memory_order_relaxed);
  admission_=admission;
@@ -534,28 +546,32 @@ void LiveGpuPipeline::Withdraw() {
  admission_=nullptr;
  admission_owner_.reset();
 }
+template <std::size_t Offset, std::size_t Bytes>
+void LiveGpuPipeline::Upload(const DeviceFrameView& frame, const char* wait, const char* copy) {
+ static_assert(Offset < sizeof(host_->frame) && Bytes > 0 && Bytes <= sizeof(host_->frame) - Offset);
+ ensure_cuda_ok(cudaStreamWaitEvent(main_, frame.ready), wait);
+ if (measuring_) ensure_cuda_ok(detail::stamp_frame(&device_->start, main_, frame.visibility_stamp, &device_->visible), "start Live GPU observation");
+ auto* target = reinterpret_cast<std::byte*>(&device_->frame) + Offset;
+ const auto* source = reinterpret_cast<const std::byte*>(&host_->frame) + Offset;
+ ensure_cuda_ok(cudaMemcpyAsync(target, source, Bytes, cudaMemcpyHostToDevice, main_), copy);
+ if (measuring_) descriptor_bytes_ = Bytes;
+}
 void LiveGpuPipeline::Publish(const DeviceFrameView& frame) {
  expected_={nullptr,reinterpret_cast<const std::uint8_t*>(frame.pixels),frame.arrival.session,frame.arrival.ordinal};
  host_->frame={expected_.source,expected_.session,expected_.ordinal,generation_};
  host_->frame.observe=measuring_;
- ensure_cuda_ok(cudaStreamWaitEvent(main_,frame.ready),"wait for published Live source");
- if (measuring_) ensure_cuda_ok(detail::stamp_frame(&device_->start,main_,frame.visibility_stamp,&device_->visible),"start Live GPU observation");
- ensure_cuda_ok(cudaMemcpyAsync(&device_->frame,&host_->frame,sizeof(host_->frame),cudaMemcpyHostToDevice,main_),"publish Live source address");
- if (measuring_) descriptor_bytes_=sizeof(host_->frame);
+ Upload<0, sizeof(host_->frame)>(frame, "wait for published Live source", "publish Live source address");
  ensure_cuda_ok(cudaGraphLaunch(selected_->complete,main_),"submit host Live graph");
 }
-void LiveGpuPipeline::Consume(const DeviceFrameView& frame,const gpu::DeviceFrameGeneration* publication) {
+void LiveGpuPipeline::Consume(const DeviceFrameView& frame,const detail::DeviceFrameGeneration* publication) {
  expected_={admission_,reinterpret_cast<const std::uint8_t*>(frame.pixels),frame.arrival.session,frame.arrival.ordinal,ticket_};
  // The host grants access to an immutable publication only. Identity,
  // pixels, the observed opportunity and newest-ready ordering come from
  // the producer kernel. No descriptor supplied here can start detection.
  host_->frame.publication=publication;
  host_->frame.observe=measuring_;
- ensure_cuda_ok(cudaStreamWaitEvent(main_,frame.ready),"consume independent Live read");
- if (measuring_) ensure_cuda_ok(detail::stamp_frame(&device_->start,main_,frame.visibility_stamp,&device_->visible),"start Live GPU observation");
- constexpr auto bytes=sizeof(gpu::DeviceFrameContinuation)-offsetof(gpu::DeviceFrameContinuation,publication);
- ensure_cuda_ok(cudaMemcpyAsync(&device_->frame.publication,&host_->frame.publication,bytes,cudaMemcpyHostToDevice,main_),"grant producer generation");
- if (measuring_) descriptor_bytes_=bytes;
+ constexpr auto offset = offsetof(detail::DeviceFrameContinuation, publication);
+ Upload<offset, sizeof(host_->frame) - offset>(frame, "consume independent Live read", "grant producer generation");
  ensure_cuda_ok(cudaGraphLaunch(selected_->publisher,main_),"publish complete source");
 }
 void LiveGpuPipeline::SourceReady(const DeviceFrameLease& source) {
@@ -578,10 +594,7 @@ void LiveGpuPipeline::Submit(const DeviceFrameView& frame, std::span<const cudaS
  } else {
   branch_start_ns_=started;
   host_->frame.source=reinterpret_cast<const std::uint8_t*>(frame.pixels);
-  ensure_cuda_ok(cudaStreamWaitEvent(main_,frame.ready),"order Live input after producer");
-  if (measuring_) ensure_cuda_ok(detail::stamp_frame(&device_->start,main_,frame.visibility_stamp,&device_->visible),"start Live GPU observation");
-  ensure_cuda_ok(cudaMemcpyAsync(&device_->frame.source,&host_->frame.source,sizeof(host_->frame.source),cudaMemcpyHostToDevice,main_),"publish Live input pointer");
-  if (measuring_) descriptor_bytes_=sizeof(host_->frame.source);
+  Upload<offsetof(detail::DeviceFrameContinuation, source), sizeof(host_->frame.source)>(frame, "order Live input after producer", "publish Live input pointer");
   Resize(nearest_,combined_);
   ensure_cuda_ok(cudaEventRecord(ready_,main_),"publish final Live inputs");
   for (auto lane : streams.first(plan_.count)) if (lane!=main_) ensure_cuda_ok(cudaStreamWaitEvent(lane,ready_),"order crop reader after Live preparation");
@@ -595,7 +608,7 @@ void LiveGpuPipeline::CountReadback() {
  }
 }
 bool LiveGpuPipeline::Settle(bool device) {
- using enum gpu::DeviceFrameDisposition;
+ using enum detail::DeviceFrameDisposition;
  const auto bytes=measuring_ ? offsetof(Control,crops) : offsetof(Control,visible);
  ensure_cuda_ok(cudaMemcpyAsync(host_,device_,bytes,cudaMemcpyDeviceToHost,main_),"read Live execution receipt");
  if (auto* activity=runtime::AnalysisActivity::current) activity->receipt_readback_bytes+=bytes;
@@ -673,7 +686,7 @@ void LiveGpuPipeline::Observe(performance::GpuMeasurement::Window* window,const 
   sample.settled=receipt.completed;
   sample.ticket=receipt.ticket;
   sample.originated_at_source=receipt.ticket && receipt.publication==frame.publication && receipt.admission==frame.admission &&
-       receipt.disposition==gpu::DeviceFrameDisposition::Completed && receipt.issued==frame.arrival.ordinal && receipt.completed==receipt.issued;
+       receipt.disposition==detail::DeviceFrameDisposition::Completed && receipt.issued==frame.arrival.ordinal && receipt.completed==receipt.issued;
   activity.graph_copy_bytes+=selected_->copies;
   activity.graph_input_copy_bytes+=selected_->input_copies;
   activity.prepared_bindings+=plan_.count;

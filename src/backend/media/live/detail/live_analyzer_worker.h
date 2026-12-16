@@ -2,10 +2,15 @@
 #include "analysis_frame.h"
 #include "live_device_types.h"
 #include "../live_decision.h"
+#include "../live_capture.h"
+#include "../live_display_settings.h"
+#include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/live/live_session_controller.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <exception>
 #include <mutex>
@@ -34,10 +39,6 @@ public:
  // occupied destination prevents publication of that particular frame.
  void arrived(capture::SourceArrival);
  void offer(DeviceFrameLease);
- // The producer can check out only the single pre-admitted destination.
- // Publish and return the destination before the next source handoff.
- [[nodiscard]] LiveGpuPipeline* checkout(const DeviceFrameLease&);
- void returned(std::exception_ptr);
  void cancel();
  void stop();
  [[nodiscard]] LiveModelState state() const;

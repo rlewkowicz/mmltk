@@ -15,10 +15,13 @@
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/inference/analysis_delivery.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/backend/models/rfdetr/inference/native_inference_lane.h"
 #include "src/backend/models/rfdetr/core/postprocess.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/ml/runtime/detail/tensorrt_engine_access.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
@@ -33,6 +36,7 @@
 #include "src/test_support/cuda_test_gate.h"
 #include "src/test_support/environment_test_utils.hpp"
 #include "src/backend/media/live/detail/live_gpu_pipeline.h"
+#include "src/backend/media/live/detail/live_gpu_publication.h"
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -5140,8 +5144,8 @@ static void check_provider_inputs(std::optional<bool> backend) {
     // Exercise the real mask engine, its selected-output graph, the joined
     // forward and the source-driven receipt on an independent upload lane.
     support::ScopedTestStream producer(0);
-    std::shared_ptr<gpu::DeviceFrameAdmission> admission=support::allocate_cuda_test_object<gpu::DeviceFrameAdmission>();
-    auto marker=support::allocate_cuda_test_object<gpu::DeviceFrameGeneration>();
+    std::shared_ptr admission{support::allocate_cuda_test_object<live::detail::DeviceFrameAdmission>()};
+    auto marker = support::allocate_cuda_test_object<live::detail::DeviceFrameGeneration>();
     REQUIRE(cudaMemsetAsync(admission.get(),0,sizeof(*admission),producer.get())==cudaSuccess);
     auto image=std::make_shared<live::DeviceFrameView>();
     image->capture_identity={1,1};
@@ -5159,10 +5163,10 @@ static void check_provider_inputs(std::optional<bool> backend) {
     image->admission=admission.get();
     image->admission_owner=admission;
     image->publication=marker.get();
-    const auto publish=[&](std::uint64_t ordinal) {
-     image->arrival={1,ordinal,1,1};
-     image->frame={1,ordinal};
-     REQUIRE(live::detail::produce_frame(marker.get(),{admission.get(),frame.pixels.data_ptr<std::uint8_t>(),1,ordinal},false,producer.get())==cudaSuccess);
+    const auto publish=[&](std::uint64_t ordinal, std::uint64_t session = 1) {
+     image->arrival={session,ordinal,1,1};
+     image->frame={session,ordinal};
+     REQUIRE(live::detail::produce_frame(marker.get(),{admission.get(),frame.pixels.data_ptr<std::uint8_t>(),session,ordinal},false,producer.get())==cudaSuccess);
      REQUIRE(cudaEventRecord(frame.ready,producer.get())==cudaSuccess);
     };
     frame.output.count.Reset();
@@ -5224,20 +5228,52 @@ static void check_provider_inputs(std::optional<bool> backend) {
     CHECK(replay.selection_pools==0);
     CHECK(replay.output_allocations==0);
     CHECK(replay.count_readback_bytes==sizeof(std::int64_t));
-    CHECK(replay.receipt_readback_bytes>=sizeof(gpu::DeviceFrameContinuation));
-    REQUIRE(pipeline.disposition()==gpu::DeviceFrameDisposition::Completed);
+    CHECK(replay.receipt_readback_bytes>=sizeof(live::detail::DeviceFrameContinuation));
+    REQUIRE(pipeline.disposition()==live::detail::DeviceFrameDisposition::Completed);
     REQUIRE(pipeline.facts().device_launched);
     usable();
     for (unsigned i=0;i<host.size();++i) CHECK(torch::equal(frame.planes[i].cpu(),host[i]));
-    // A generation that predates admission cannot be relabelled as issued.
+    // Present the same completed generation again, then exercise newer
+    // publications without giving the host any detection-start decision.
     frame.output.count.Reset();
     REQUIRE(pipeline.Prepare(image,50,0,providers,commands,output));
-    pipeline.Arm(image);
-    pipeline.SourceReady(image);
-    CHECK_FALSE(pipeline.Finish(output).valid());
-    CHECK(pipeline.disposition()==gpu::DeviceFrameDisposition::Superseded);
-    CHECK_FALSE(pipeline.facts().device_launched);
-    pipeline.Arm(image);
+    const auto prior = std::make_shared<const live::DeviceFrameView>(*image);
+    const auto arm = [&] {
+     pipeline.Arm(prior);
+     REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+    };
+    using Disposition = live::detail::DeviceFrameDisposition;
+    const auto reject = [&](Disposition expected) {
+     pipeline.SourceReady(image);
+     CHECK_FALSE(pipeline.Finish(output).valid());
+     CHECK(pipeline.disposition() == expected);
+     CHECK_FALSE(pipeline.facts().device_launched);
+    };
+    arm();
+    reject(Disposition::Superseded);
+    publish(3);
+    REQUIRE(cudaEventSynchronize(frame.ready) == cudaSuccess);
+    arm();
+    reject(Disposition::Cancelled);  // Newest generation published before the arm.
+    arm();
+    publish(4);
+    REQUIRE(cudaEventSynchronize(frame.ready) == cudaSuccess);
+    pipeline.Withdraw();
+    arm();
+    reject(Disposition::Cancelled);  // Captured a withdrawn ticket.
+    arm();
+    publish(5, 2);
+    reject(Disposition::Cancelled);  // Different producer session.
+    arm();
+    publish(6);
+    image->publication = nullptr;
+    reject(Disposition::Cancelled);  // Incompatible read still settles on the GPU.
+    image->publication = marker.get();
+    arm();
+    publish(8);
+    publish(7);
+    reject(Disposition::Superseded);  // Newer producer marker already visible.
+    arm();
     pipeline.Withdraw();
     REQUIRE(pipeline.Close()==cudaSuccess);
    }

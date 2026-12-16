@@ -1,25 +1,22 @@
 #pragma once
 #include "live_device_types.h"
+#include "live_gpu_publication.h"
 #include "../live_analysis_measurement.h"
+#include "../live_dispatch.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/imaging/raster/image_operations.h"
-#include "src/frameworks/gpu/cuda/device_frame_continuation.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include <cuda_runtime_api.h>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <type_traits>
 #include <vector>
 namespace mmltk::backend::media::live {
-namespace detail {
-cudaError_t produce_frame(gpu::DeviceFrameGeneration*,gpu::DeviceFrameGeneration,bool,cudaStream_t);
-cudaError_t arm_frame(gpu::DeviceFrameContinuation*,gpu::DeviceFrameAdmission*,unsigned long long,std::uint64_t,std::uint64_t,std::uint64_t,cudaStream_t);
-cudaError_t withdraw_frame(gpu::DeviceFrameAdmission*,unsigned long long,cudaStream_t);
-cudaError_t dispatch_frame(gpu::DeviceFrameContinuation*, std::uint64_t, cudaGraphExec_t, cudaStream_t);
-cudaError_t complete_frame(gpu::DeviceFrameContinuation*, cudaStream_t);
-cudaError_t stamp_frame(std::uint64_t*, cudaStream_t, const std::uint64_t* ready=nullptr, std::uint64_t* visible=nullptr, const bool* enabled=nullptr);
-cudaError_t fingerprint(const void*, std::size_t, std::uint64_t*, cudaStream_t);
-}
 class LiveGpuPipeline final {
  using Provider = std::shared_ptr<ml::runtime::AnalysisProvider>;
  using Input = ml::runtime::AnalysisInput;
@@ -28,14 +25,17 @@ class LiveGpuPipeline final {
  using Crop = imaging::raster::PlanarCrop;
  static constexpr auto maximum = ml::runtime::kMaximumAnalysisRegions;
  struct Control {
-  gpu::DeviceFrameContinuation frame;
+  detail::DeviceFrameContinuation frame;
   std::uint64_t forward_begin{},forward_end[maximum]{},correlation{};
   std::uint64_t visible{}, start{}, ends[maximum]{};
   Crop crops[maximum]{};
   std::uint64_t fingerprint{};
-  gpu::DeviceFrameAdmission comparison{};
-  gpu::DeviceFrameGeneration replay{};
+  detail::DeviceFrameAdmission comparison{};
+  detail::DeviceFrameGeneration replay{};
  };
+ static_assert(std::is_standard_layout_v<Control> && std::is_trivially_copyable_v<Control>);
+ static_assert(offsetof(Control, frame) == 0 && offsetof(Control, visible) == offsetof(Control, correlation) + sizeof(Control::correlation));
+ static_assert(offsetof(Control, crops) == offsetof(Control, ends) + sizeof(Control::ends));
  struct Execution;
  std::vector<std::unique_ptr<Execution>> slots_;
  Execution* selected_{};
@@ -56,13 +56,15 @@ class LiveGpuPipeline final {
  std::uint64_t submitted_ns_{}, branch_start_ns_{},descriptor_bytes_{};
  performance::GpuMeasurement::Device observed_device_{};
  unsigned long long ticket_{};
- gpu::DeviceFrameAdmission* admission_{};
+ detail::DeviceFrameAdmission* admission_{};
  std::shared_ptr<const void> admission_owner_;
  bool publishing_{};
  std::uint64_t host_anchor_{};
- gpu::DeviceFrameGeneration expected_{};
- void Arm(gpu::DeviceFrameAdmission*,std::uint64_t,std::uint64_t);
- void Consume(const DeviceFrameView&,const gpu::DeviceFrameGeneration*);
+ detail::DeviceFrameGeneration expected_{};
+ void Arm(detail::DeviceFrameAdmission*, std::uint64_t, std::uint64_t);
+ template <std::size_t Offset, std::size_t Bytes>
+ void Upload(const DeviceFrameView&, const char* wait, const char* copy);
+ void Consume(const DeviceFrameView&, const detail::DeviceFrameGeneration*);
  void Tune();
  void Resize(bool nearest, bool combined);
  void Install(Execution&, std::span<const Provider>, std::span<Annotation>);
@@ -82,7 +84,7 @@ public:
  [[nodiscard]] bool CanPublish(const DeviceFrameLease&) const noexcept;
  void Arm(const DeviceFrameLease&);
  void Withdraw();
- [[nodiscard]] gpu::DeviceFrameDisposition disposition() const noexcept {return host_->frame.disposition;}
+ [[nodiscard]] detail::DeviceFrameDisposition disposition() const noexcept {return host_->frame.disposition;}
  // The capture publisher holds its source lease across the handoff. Generated
  // work runs exclusively on the analysis stream.
  void SourceReady(const DeviceFrameLease&);

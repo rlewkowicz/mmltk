@@ -1,8 +1,10 @@
 #include "live_analysis_measurement.h"
+#include "detail/live_gpu_publication.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/common/io/scoped_fd.h"
+#include <cstddef>
 #include <cstdio>
 #include <memory>
 #include <meta>
@@ -54,6 +56,8 @@ typename M::Window* extension_window(const LiveMeasurement::Window* window) noex
  return mapping ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
 }
 }  // namespace
+const std::size_t GpuMeasurement::source_metadata_bytes = sizeof(detail::DeviceFrameGeneration);
+const std::size_t GpuMeasurement::ingress_metadata_bytes = sizeof(detail::DeviceFrameAdmission);
 GpuMeasurement* GpuMeasurement::configured() noexcept { return extension_mapping<GpuMeasurement>(".gpu"); }
 GpuMeasurement::Window* GpuMeasurement::at(const LiveMeasurement::Window* window) noexcept {
  return extension_window<GpuMeasurement>(window);

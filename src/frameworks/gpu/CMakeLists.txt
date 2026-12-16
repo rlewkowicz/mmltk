@@ -15,7 +15,6 @@ mmltk_register_public_headers(mmltk_frameworks_gpu
         cuda/cuda_launch.cuh
         cuda/cuda_priority.h
         cuda/device_execution.h
-        cuda/device_frame_continuation.h
         cuda/device_inventory.h
         cuda/device_telemetry.h
         cuda/resource_owner_command_authority.h

@@ -1,11 +1,14 @@
 #include "detail/live_analyzer_worker.h"
 #include "detail/live_gpu_pipeline.h"
+#include "detail/live_gpu_publication.h"
 #include "detail/live_performance.h"
 #include "live_sample_collector.h"
 #include "live_analysis_measurement.h"
 #include "detail/live_decision_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/common/system/execution_policy.h"
 #include "src/common/types/exception_message.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -13,6 +16,7 @@
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/common/system/time_utils.h"
+#include <cuda_runtime_api.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,6 +26,7 @@
 #include "src/frameworks/gpu/image/image_failure.h"
 #include <iterator>
 #include <limits>
+#include <meta>
 #include <optional>
 #include <span>
 #include <spdlog/spdlog.h>
@@ -466,35 +471,35 @@ void LiveAnalyzerWorker::configure_regions(std::span<const VisualRegion> regions
 void LiveAnalyzerWorker::arrived(capture::SourceArrival arrival) {
  progress_->arrived(arrival);
 }
-LiveGpuPipeline* LiveAnalyzerWorker::checkout(const DeviceFrameLease& frame) {
- std::lock_guard lock(mutex_);
- if (release_ && release_->status()!=cudaSuccess) return nullptr;
- auto* subscriber=std::exchange(publication_.subscriber,nullptr);
- if (subscriber) {
-  publication_.input=frame;
-  publication_.start=common::system::steady_clock_now_ns();
-  if (progress_->latest().admits(frame->arrival)) latest_=frame;
- }
- return subscriber;
-}
-void LiveAnalyzerWorker::returned(std::exception_ptr failure) {
- {
-  std::lock_guard lock(mutex_);
-  publication_.error=std::move(failure);
-  publication_.delivered=true;
- }
- work_.notify_all();
-}
 void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
+ LiveGpuPipeline* subscriber{};
  DeviceFrameLease replaced;
  {
   std::lock_guard lock(mutex_);
   if (release_ && release_->status() != cudaSuccess) return;
-  if (!progress_->latest().admits(frame->arrival) || (latest_ && latest_->arrival.session == frame->arrival.session && latest_->arrival.ordinal > frame->arrival.ordinal)) return;
-  latest_ = frame;
-  if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
-  if (pending_ && performance_) performance_->model_dropped();
-  replaced=std::exchange(pending_,std::move(frame));
+  subscriber = std::exchange(publication_.subscriber, nullptr);
+  if (subscriber) {
+   // The GPU must also settle incompatible and pre-arm publications.
+   // Holding this read obliges the worker to wait through withdrawal.
+   publication_.input = frame;
+   publication_.start = common::system::steady_clock_now_ns();
+   if (progress_->latest().admits(frame->arrival)) latest_ = frame;
+  } else {
+   if (!progress_->latest().admits(frame->arrival) || (latest_ && latest_->arrival.session == frame->arrival.session && latest_->arrival.ordinal > frame->arrival.ordinal)) return;
+   latest_ = frame;
+   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
+   if (pending_ && performance_) performance_->model_dropped();
+   replaced = std::exchange(pending_, std::move(frame));
+  }
+ }
+ if (subscriber) {
+  std::exception_ptr failure;
+  try {
+   subscriber->SourceReady(frame);
+  } catch (...) { failure = std::current_exception(); }
+  std::lock_guard lock(mutex_);
+  publication_.error = std::move(failure);
+  publication_.delivered = true;
  }
  work_.notify_all();
  if (replaced) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
@@ -1050,11 +1055,11 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     runtime::DetectorExecution detector{};
     if (pipeline.Captured()) {
      detector=pipeline.Finish(output);
-     if (pipeline.disposition()!=gpu::DeviceFrameDisposition::Completed) {
+     if (pipeline.disposition()!=detail::DeviceFrameDisposition::Completed) {
       // A source already visible before arming can still be the newest
       // pending host candidate. Never requeue superseded generations.
       std::lock_guard lock(mutex_);
-      if (pipeline.disposition()==gpu::DeviceFrameDisposition::Cancelled && !pending_ && enabled_ && generation==generation_ &&
+      if (pipeline.disposition()==detail::DeviceFrameDisposition::Cancelled && !pending_ && enabled_ && generation==generation_ &&
           !replace_ && !stop.stop_requested() && !cancelled.stop_requested() && progress_->latest().admits(input.arrival))
        pending_=lane->input;
       else if (performance_) performance_->model_dropped();

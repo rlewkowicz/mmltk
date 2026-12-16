@@ -1,10 +1,6 @@
-#include "src/frameworks/gpu/cuda/device_frame_continuation.h"
+#include "detail/live_gpu_publication.h"
 #include <cuda_runtime.h>
 namespace mmltk::backend::media::live::detail {
-using frameworks::gpu::DeviceFrameContinuation;
-using frameworks::gpu::DeviceFrameGeneration;
-using frameworks::gpu::DeviceFrameAdmission;
-using frameworks::gpu::DeviceFrameDisposition;
 namespace {
 __device__ std::uint64_t clock_ns() {
  unsigned long long time;

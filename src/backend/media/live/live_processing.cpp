@@ -1,4 +1,5 @@
 #include "detail/live_session_owner.h"
+#include "detail/live_analyzer_worker.h"
 #include "live_measurement.h"
 #include "live_analysis_measurement.h"
 #include "src/backend/media/capture/capture_transport.h"
@@ -389,7 +390,7 @@ void LiveMediaDataPlane::Impl::Processing::offer(DeviceFrameLease frame) {
   // this owner on its device even when the worker's prior device differs.
   auto scope=cuda.scope();
   if (!scope) return;
-  ingress.publish_analysis(frame,owner.analyzer_);
+  owner.analyzer_.offer(frame);
  }
  {
   std::lock_guard lock(signal->mutex);

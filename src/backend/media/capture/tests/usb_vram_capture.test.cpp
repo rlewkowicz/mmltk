@@ -1,6 +1,7 @@
+#include "src/backend/media/live/tests/support/live_usb_overlap.h"
 #include "src/backend/media/capture/detail/usb_vram_session.h"
 #include "src/backend/media/capture/capture_session.h"
-#include <functional>
+#include <cstdint>
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/capture_worker_placement.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
@@ -26,10 +27,6 @@
 #include <utility>
 #include <vector>
 
-namespace mmltk::backend::media::live::test_support {
-void verify_generated_usb_overlap(capture::CaptureSession&,capture::CaptureSessionIdentity,
- const std::function<void()>&,const std::function<std::array<std::uint64_t,3>()>&);
-}
 namespace {
 namespace camera=mmltk::backend::media::capture;
 namespace gpu=mmltk::frameworks::gpu;

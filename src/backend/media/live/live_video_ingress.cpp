@@ -1,6 +1,5 @@
 #include "detail/live_video_ingress.h"
-#include "detail/live_gpu_pipeline.h"
-#include "detail/live_analyzer_worker.h"
+#include "detail/live_gpu_publication.h"
 #include <exception>
 #include "live_measurement.h"
 #include "live_analysis_measurement.h"
@@ -14,6 +13,7 @@
 #include <linux/videodev2.h>
 #include <atomic>
 #include <algorithm>
+#include <array>
 #include <span>
 #include <cstddef>
 #include <cstdint>
@@ -131,14 +131,14 @@ LiveVideoIngress::LiveVideoIngress(
   auto publication=std::make_shared<LiveRetainedCudaStorage>(cuda_.device(),cuda_.release_status());
   auto& allocation=publication->handles().allocation;
   auto prepared=allocation.AllocateCandidate([count](void*& address){
-   return cudaMalloc(&address,sizeof(gpu::DeviceFrameAdmission)+sizeof(gpu::DeviceFrameGeneration)*count);
+   return cudaMalloc(&address, sizeof(detail::DeviceFrameAdmission) + sizeof(detail::DeviceFrameGeneration) * count);
   });
   if (prepared.failure==cudaErrorMemoryAllocation) {
    const auto pending=cudaGetLastError();
    if (pending!=prepared.failure && scope.Record(pending)!=cudaSuccess) throw std::runtime_error("prepare Live publication");
   } else if (scope.Allocation(prepared.failure)!=cudaSuccess || scope.Record(allocation.PromoteCandidate(cudaFree).failure)!=cudaSuccess )
    throw std::runtime_error("initialize Live producer admission");
-  auto* admission=static_cast<gpu::DeviceFrameAdmission*>(allocation.active());
+  auto* admission = static_cast<detail::DeviceFrameAdmission*>(allocation.active());
   for (std::uint32_t index = 0; index < count; ++index) {
    DeviceSlot& slot = slots_[index];
    slot.completed = ready_signal_;
@@ -170,7 +170,7 @@ LiveVideoIngress::LiveVideoIngress(
     if (!index && (scope.Record(cudaMemsetAsync(admission,0,sizeof(*admission),slot.stream))!=cudaSuccess ||
                    scope.Record(cudaStreamSynchronize(slot.stream))!=cudaSuccess)) throw std::runtime_error("initialize Live producer words");
     slot.admission=admission;
-    slot.generation=reinterpret_cast<gpu::DeviceFrameGeneration*>(admission+1)+index;
+    slot.generation = reinterpret_cast<detail::DeviceFrameGeneration*>(admission + 1) + index;
     slot.published->publication=publication;
    }
    if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_slot_allocations];
@@ -774,16 +774,6 @@ DeviceFrameLease LiveVideoIngress::take_latest() {
   return {std::move(reader),&view};
  }
  return {slot.published, &slot.published->view};
-}
-void LiveVideoIngress::publish_analysis(const DeviceFrameLease& input,LiveAnalyzerWorker& analyzer) {
- // The checkout is an independent physical read of an already validated
- // publication. Forward it to the reserved receiver, including generations
- // that predate its arm. Only the producer GPU marker grants a start.
- if (auto* destination=analyzer.checkout(input)) {
-  std::exception_ptr failure;
-  try { destination->SourceReady(input); } catch (...) {failure=std::current_exception();}
-  analyzer.returned(std::move(failure));
- } else analyzer.offer(input);
 }
 void LiveVideoIngress::set_ready_listener(std::function<void()> listener) { ready_signal_->set_listener(std::move(listener)); }
 void LiveVideoIngress::set_failure_listener(FailureListener listener) {

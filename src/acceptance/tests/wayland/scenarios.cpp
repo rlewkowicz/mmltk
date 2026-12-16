@@ -12,6 +12,7 @@
 #include "performance_audit.h"
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/backend/media/capture/source_rate.h"
+#include "src/backend/media/live/live_dispatch.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include <cuda.h>

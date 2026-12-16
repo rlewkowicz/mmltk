@@ -1,6 +1,7 @@
 #pragma once
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/live/live_frame_id.h"
+#include "src/backend/media/live/live_capture_geometry.h"
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
@@ -22,7 +23,7 @@
 #include <span>
 #include <utility>
 #include "live_slot_state.h"
-#include "src/frameworks/gpu/cuda/device_frame_continuation.h"
+#include "live_gpu_publication.h"
 namespace mmltk::frameworks::gpu {
 class PinnedHostBuffer;
 }
@@ -186,8 +187,8 @@ struct DeviceFrameView final : DeviceFrameMetadata {
  const gpu::DmaImageRead* source{};
  // The independent checkout retains the producer marker, the shared arm
  // and the consumer event. Neither can be recycled while a reader exists.
- const gpu::DeviceFrameGeneration* publication{};
- gpu::DeviceFrameAdmission* admission{};
+ const detail::DeviceFrameGeneration* publication{};
+ detail::DeviceFrameAdmission* admission{};
  std::shared_ptr<const void> admission_owner;
  const std::uint64_t* visibility_stamp{};
  CUdeviceptr allocation_base{};

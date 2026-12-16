@@ -1,6 +1,7 @@
 #pragma once
 #include "src/backend/media/capture/video_device_link.h"
 #include "live_display_settings.h"
+#include "live_dispatch.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
@@ -61,17 +62,6 @@ struct LivePerformance final {
  LiveTiming timing{};
  bool operator==(const LivePerformance&) const = default;
 };
-enum class LiveDispatchComparison : std::uint8_t { Automatic, Host, Device };
-MMLTK_REFLECT_ENUM(LiveDispatchComparison)
-enum class LiveQualification : std::uint8_t { Unsupported, Matched, Slower, ParityFailure };
-MMLTK_REFLECT_ENUM(LiveQualification)
-struct LiveDispatch final {
- LiveQualification qualification{};
- bool nearest{}, combined{}, device_eligible{}, device_launched{};
- MMLTK_MAX_NAME_BYTES std::string reason{};
- bool operator==(const LiveDispatch&) const = default;
-};
-MMLTK_REFLECT_FIELDS(LiveDispatch)
 // This progress marker is operative even when timing is disabled. A held
 // result remains available for inspection independently of new publications.
 struct LiveSourceOrder {

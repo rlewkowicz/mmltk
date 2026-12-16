@@ -3,6 +3,8 @@
 #include "screen_audit.h"
 #include "performance_audit.h"
 #include "src/backend/media/live/live_analysis_measurement.h"
+#include "src/backend/media/live/live_capture_geometry.h"
+#include "src/backend/media/live/live_dispatch.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/controller/contracts/visual_source.h"
@@ -454,8 +456,8 @@ TEST_CASE("Live benchmark joins each provider and partitions every dispatch obse
  auto gpu=std::make_unique<perf::GpuMeasurement::Window>();
  auto measured=std::make_unique<perf::AnalysisMeasurement::Window>();
  const perf::AnalysisMeasurement::Treatment treatment{.session=7,.model=5,.installation=3,.count=1};
- enum class Mode { Qualified, Mixed, Identity, Settled, InvalidIssue, Unsupported, Failed, Overflow, Resources, Slower, Ordinary };
- const auto mode=GENERATE(Mode::Qualified,Mode::Mixed,Mode::Identity,Mode::Settled,Mode::InvalidIssue,Mode::Unsupported,Mode::Failed,Mode::Overflow,Mode::Resources,Mode::Slower,Mode::Ordinary);
+ enum class Mode { Qualified, Mixed, Identity, Settled, InvalidIssue, DuplicateTicket, Unsupported, Failed, Overflow, Resources, Slower, Ordinary };
+ const auto mode=GENERATE(Mode::Qualified,Mode::Mixed,Mode::Identity,Mode::Settled,Mode::InvalidIssue,Mode::DuplicateTicket,Mode::Unsupported,Mode::Failed,Mode::Overflow,Mode::Resources,Mode::Slower,Mode::Ordinary);
  for (std::uint64_t ordinal=1;ordinal<=3;++ordinal) {
   const backend::media::capture::SourceArrival arrival{7,ordinal,100*ordinal,100*ordinal-1};
   measured->observe(treatment,arrival,arrival.monotonic_ns+20,arrival.monotonic_ns+30,true);
@@ -493,6 +495,7 @@ TEST_CASE("Live benchmark joins each provider and partitions every dispatch obse
  if (mode==Mode::Identity) ++gpu->frames[1].provider.frame.arrival.ingress_ns;
  if (mode==Mode::Settled) ++gpu->frames[1].provider.settled;
  if (mode==Mode::InvalidIssue) ++gpu->frames[1].issued;
+ if (mode==Mode::DuplicateTicket) gpu->frames[1].ticket = gpu->frames[0].ticket;
  if (mode==Mode::Resources) {
   auto& activity=gpu->frames[1].admission.activity;
   activity.count_registrations=1;
@@ -531,12 +534,14 @@ TEST_CASE("Live benchmark joins each provider and partitions every dispatch obse
   CHECK(report.at("comparison_qualified")==false);
   return;
  }
- if (mode==Mode::Identity || mode==Mode::Settled || mode==Mode::InvalidIssue) {
+ if (mode==Mode::Identity || mode==Mode::Settled || mode==Mode::InvalidIssue || mode==Mode::DuplicateTicket) {
   CHECK(report.at("identity_match")==false);
   CHECK(report.at("comparison_qualified")==false);
   return;
  }
  REQUIRE(report.at("identity_match")==true);
+ CHECK(report.at("metadata_bytes").at("per_source")==perf::GpuMeasurement::source_metadata_bytes);
+ CHECK(report.at("metadata_bytes").at("per_ingress")==perf::GpuMeasurement::ingress_metadata_bytes);
  for (auto route : {"host","device"}) {
   const auto& population=report.at(route);
   const auto& clocks=population.at("detector_endpoints");

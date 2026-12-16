@@ -1,6 +1,6 @@
 #pragma once
 #include "live_measurement.h"
-#include "live_capture.h"
+#include "live_dispatch.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "analysis_duration.h"
@@ -197,6 +197,7 @@ static_assert(sizeof(AnalysisMeasurement) == 24 + sizeof(AnalysisMeasurement::wi
 // mappings remain unchanged. Both writers use the same physical identity.
 struct GpuMeasurement {
  static constexpr std::uint64_t signature = 0x4d4d4c544b475002ULL;
+ static const std::size_t source_metadata_bytes, ingress_metadata_bytes;
  std::uint64_t version=signature;
  using Provider=AnalysisMeasurement::Window::Provider;
  struct Admission {

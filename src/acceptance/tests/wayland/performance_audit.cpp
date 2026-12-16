@@ -1,11 +1,11 @@
 #include "performance_audit.h"
 #include "src/backend/media/live/live_analysis_measurement.h"
+#include "src/backend/media/live/live_dispatch.h"
 #include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/types/string_utils.h"
 #include "src/common/types/byte_encoding.h"
-#include "src/frameworks/gpu/cuda/device_frame_continuation.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "surface_audit.h"
 #include "audit_facts.h"
@@ -1226,7 +1226,7 @@ nlohmann::json PerformanceAudit::report_gpu(const perf::GpuMeasurement::Window& 
   {"comparison_qualified",matched && !failed && eligible==total && device.count==total && !device.missing_clock && !device.decision.empty() && device.accounted>0},
   {"gpu_clock","CUDA %globaltimer (ns), producer-ready through final selected outputs"},
   {"detector_clock","Captured forward duration uses the GPU clock. Its host endpoints and detector lag are estimates projected from a trailing GPU sample and host callback. Ordinary forward endpoints use the steady clock directly."},
-  {"metadata_bytes",{{"per_source",sizeof(frameworks::gpu::DeviceFrameGeneration)},{"per_ingress",sizeof(frameworks::gpu::DeviceFrameAdmission)},
+  {"metadata_bytes",{{"per_source",perf::GpuMeasurement::source_metadata_bytes},{"per_ingress",perf::GpuMeasurement::ingress_metadata_bytes},
     {"device_control",window.control_bytes},{"pinned_control",window.control_bytes}}},
   {"placement",{{"pool_read",layout.pool},{"slot_bytes",layout.slot},{"source_bytes",layout.source_bytes},{"view_offset",layout.offset},{"span_bytes",layout.span},
     {"pitch",layout.pitch},{"grant_alignment",layout.grant_alignment},{"independently_charged",layout.independent_read},{"candidate_alignment",layout.alignment},{"aligned_input_bytes",layout.aligned_input_bytes},{"layout_changes",window.layout_changes},

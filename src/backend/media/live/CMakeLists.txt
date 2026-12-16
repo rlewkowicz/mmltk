@@ -6,7 +6,7 @@ mmltk_configure_component(mmltk_backend_media_live PUBLIC_DECLARATIONS)
 
 mmltk_register_public_headers(mmltk_backend_media_live
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_sample_collector.h live_training_sample.h live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_performance_window.h live_measurement.h analysis_duration.h live_analysis_measurement.h live_display_timing.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
+    FILES live_sample_collector.h live_training_sample.h live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_dispatch.h live_performance_window.h live_measurement.h analysis_duration.h live_analysis_measurement.h live_display_timing.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_live
     live_training_sample.cpp
@@ -36,6 +36,7 @@ mmltk_register_private_headers(
     detail/live_decision_worker.h
     detail/live_tracker.h
     detail/live_analyzer_worker.h
+    detail/live_gpu_publication.h
     detail/live_gpu_pipeline.h
     detail/live_performance.h
     detail/analysis_frame.h
@@ -118,6 +119,7 @@ function(mmltk_add_backend_media_live_tests)
     mmltk_register_private_headers(mmltk_backend_media_live_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/uvc_metadata.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/live_release_fault.h
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/live_usb_overlap.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/support/observed_screen.h)
     target_link_libraries(
         mmltk_backend_media_live_tests PRIVATE

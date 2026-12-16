@@ -68,6 +68,7 @@
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/backend/media/live/live_capture_geometry.h"
+#include "src/backend/media/live/live_dispatch.h"
 #include "src/backend/media/live/detail/live_region.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiler/dataset_compiler.h"

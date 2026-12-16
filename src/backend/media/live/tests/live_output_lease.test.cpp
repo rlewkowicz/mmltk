@@ -24,18 +24,24 @@
 #include <fstream>
 #include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/media/live/detail/live_gpu_pipeline.h"
+#include "src/backend/media/live/detail/live_gpu_publication.h"
 #include "src/backend/media/live/detail/live_performance.h"
+#include "src/backend/media/live/live_dispatch.h"
 #include "src/backend/media/live/live_display_timing.h"
 #include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/backend_factory.h"
+#include <cuda_runtime_api.h>
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/backend/media/live/detail/live_compositor_owner.h"
 #include "src/backend/media/live/detail/live_instance_drawing.h"
 #include "src/backend/media/live/detail/live_raw_frame_cache.h"
 #include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/live/tests/support/live_measurement_fixture.h"
+#include "src/backend/media/live/tests/support/live_usb_overlap.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -249,6 +255,7 @@ namespace {
 enum class RefuseAllocation { None, Graph, Transfer, PortableHost, CompactCopy };
 std::atomic<RefuseAllocation> refuse_allocation{};
 std::atomic<mmltk::testsupport::TestGate*> registering_transfer{}, preparing_camera_crop{}, sample_copy_gate{}, decision_copy_gate{};
+thread_local std::function<void(std::size_t)> refuse_publication;
 }  // namespace
 namespace {
 struct HeldDrawingCounts final {
@@ -337,6 +344,10 @@ extern "C" CUresult __wrap_cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* copy, CUstrea
 extern "C" CUresult __wrap_cuMemcpy2DAsync_v2_ptsz(const CUDA_MEMCPY2D* copy, CUstream stream) { return observe_upload(copy, stream, __real_cuMemcpy2DAsync_v2_ptsz); }
 extern "C" cudaError_t __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* source, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+ if (kind == cudaMemcpyHostToDevice && refuse_publication) {
+  std::exchange(refuse_publication, {})(bytes);
+  return cudaErrorInvalidValue;
+ }
  if (kind == cudaMemcpyHostToDevice && HeldDrawingCounts::active) ++HeldDrawingCounts::active->geometry_uploads;
  if (kind == cudaMemcpyDeviceToHost && (decision_copy_gate.load() || refuse_allocation.load() == RefuseAllocation::CompactCopy || partial_compact_failure.load() != cudaSuccess)) {
   char name[16]{};
@@ -973,10 +984,12 @@ public:
  ml::runtime::RuntimeStatus RetireIssuedWork(const ProviderWorkResult&) noexcept override { return settlement_status(cudaStreamSynchronize(stream_)); }
  ml::runtime::RuntimeStatus DoShutdown() noexcept override { return cudaSuccess; }
 };
-DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1, std::optional<std::array<std::uint8_t, 3>> bgr = {},capture::SourceArrival arrival={}) {
+DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStream> producer = {}, std::uint64_t sequence = 1, std::optional<std::array<std::uint8_t, 3>> bgr = {},
+ capture::SourceArrival arrival = {}, std::shared_ptr<detail::DeviceFrameAdmission> admission = {}) {
  struct Source {
   std::shared_ptr<std::array<std::uint8_t, 3>> pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 3>>();
   std::shared_ptr<testsupport::ScopedTestStream> producer;
+  std::shared_ptr<detail::DeviceFrameGeneration> publication;
   DeviceFrameView view;
   ~Source() {
    if (view.ready) static_cast<void>(cudaEventDestroy(view.ready));
@@ -1000,6 +1013,14 @@ DeviceFrameLease single_pixel_input(std::shared_ptr<testsupport::ScopedTestStrea
  view.pixels = view.allocation_base = reinterpret_cast<CUdeviceptr>(source->pixels.get());
  if (bgr)
   for (std::size_t channel = 0; channel < 3; ++channel) REQUIRE(cudaMemsetAsync(reinterpret_cast<void*>(view.pixels + channel), (*bgr)[channel], 1, view.stream) == cudaSuccess);
+ if (admission) {
+  source->publication = testsupport::allocate_cuda_test_object<detail::DeviceFrameGeneration>();
+  view.publication = source->publication.get();
+  view.admission = admission.get();
+  view.admission_owner = std::move(admission);
+  view.visibility_stamp = &view.publication->visible;
+  REQUIRE(detail::produce_frame(source->publication.get(), {view.admission, reinterpret_cast<const std::uint8_t*>(view.pixels), arrival.session, arrival.ordinal}, false, view.stream) == cudaSuccess);
+ }
  REQUIRE(cudaEventCreateWithFlags(&view.ready, cudaEventDisableTiming) == cudaSuccess);
  REQUIRE(cudaEventRecord(view.ready, view.stream) == cudaSuccess);
  return DeviceFrameLease{std::move(source), &view};
@@ -2547,6 +2568,9 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  REQUIRE(roi);
  CHECK(roi->valid());
  CHECK(roi->capture == cropped);
+ CHECK_FALSE(roi->publication);
+ CHECK(roi->visibility_stamp == first->visibility_stamp);
+ CHECK(roi->admission_owner == first->admission_owner);
  {
   auto replacement=cropped;
   replacement.crop_regions={{25,27,2,5},{27,27,3,5},{30,27,2,5}};
@@ -4366,18 +4390,11 @@ TEST_CASE("A selected plane mismatch fails Live device qualification and keeps t
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  namespace runtime=ml::runtime;
  auto producer=std::make_shared<testsupport::ScopedTestStream>(0);
- auto original=single_pixel_input(producer,1,std::array<std::uint8_t,3>{1,1,1},{1,1,1,1});
- auto frame=std::make_shared<DeviceFrameView>(*original);
  testsupport::ScopedTestStream analysis;
  const std::array commands{analysis.get()};
- std::shared_ptr<gpu::DeviceFrameAdmission> admission=testsupport::allocate_cuda_test_object<gpu::DeviceFrameAdmission>();
- auto ready=testsupport::allocate_cuda_test_object<gpu::DeviceFrameGeneration>();
- frame->publication=ready.get();
- frame->admission=admission.get();
- frame->admission_owner=admission;
+ std::shared_ptr admission{testsupport::allocate_cuda_test_object<detail::DeviceFrameAdmission>()};
  REQUIRE(cudaMemsetAsync(admission.get(),0,sizeof(*admission),producer->get())==cudaSuccess);
- REQUIRE(detail::produce_frame(ready.get(),{admission.get(),reinterpret_cast<const std::uint8_t*>(frame->pixels),1,1},false,producer->get())==cudaSuccess);
- REQUIRE(cudaEventRecord(frame->ready,producer->get())==cudaSuccess);
+ auto frame=single_pixel_input(producer,1,std::array<std::uint8_t,3>{1,1,1},{1,1,1,1},admission);
  auto tensor=testsupport::allocate_cuda_test_object<std::array<float,3>>();
  auto planes=testsupport::allocate_cuda_test_object<std::array<std::uint64_t,8>>();
  REQUIRE(cudaMemset(planes.get(),0,sizeof(*planes))==cudaSuccess);
@@ -7740,11 +7757,116 @@ TEST_CASE("Live terminal custody consumes the local owner and retains its reject
  CHECK(attempts == 1);
  CHECK(attempted == 41U);
 }
+struct DetectionEvidence {
+ std::uint64_t begin{}, before{}, after{}, end{}, digest{};
+ std::int64_t count{};
+};
+LiveAnalysisProviderFactory generated_detector(std::shared_ptr<DetectionEvidence> device, unsigned passes) {
+ namespace runtime=ml::runtime;
+ struct Graphs {
+  cudaGraph_t forward{},selection{};
+  std::int64_t count{};
+  ~Graphs() {
+   if (selection) static_cast<void>(cudaGraphDestroy(selection));
+   if (forward) static_cast<void>(cudaGraphDestroy(forward));
+  }
+ };
+ std::shared_ptr input{testsupport::allocate_cuda_test_object<std::array<float,384*384*3>>()};
+ REQUIRE(cudaMemset(device.get(),0,sizeof(*device))==cudaSuccess);
+ return [device,input,passes](auto stream,std::stop_token) {
+  const auto lane=reinterpret_cast<cudaStream_t>(stream.native_handle);
+  auto provider=std::make_shared<PlaneTestProvider>(stream.native_handle,true);
+  provider->startup_primed=true;
+  provider->binding={.tensor={input.get(),sizeof(*input),{4,{1,3,384,384}}},.stddev={1,1,1}};
+  provider->capture=[device,input,passes,lane,catalog=provider->catalog()](runtime::AnalysisAnnotationStorage output) {
+   auto graphs=std::make_shared<Graphs>();
+   const auto check=[](cudaError_t status){gpu::ensure_cuda_ok(status,"USB delayed detection graph");};
+   check(cudaStreamBeginCapture(lane,cudaStreamCaptureModeThreadLocal));
+   check(detail::stamp_frame(&device->begin,lane));
+   // Finite data-dependent forward work on the actual prepared tensor.
+   // No polling, host release, USB event or transport dependency.
+   for (unsigned pass=0;pass<passes;++pass) check(detail::fingerprint(input.get(),sizeof(*input),&device->digest,lane));
+   check(cudaStreamEndCapture(lane,&graphs->forward));
+   check(cudaStreamBeginCapture(lane,cudaStreamCaptureModeThreadLocal));
+   check(cudaMemsetAsync(&device->count,0,sizeof(device->count),lane));
+   check(detail::stamp_frame(&device->end,lane));
+   check(cudaStreamEndCapture(lane,&graphs->selection));
+   output.class_catalog=catalog.catalog;
+   output.class_domain=catalog.domain;
+   output.masks_available=true;
+   output.count.PublishPending(&device->count,&graphs->count,graphs,output.value_capacity);
+   return runtime::CapturedAnalysis{reinterpret_cast<std::uintptr_t>(graphs->forward),reinterpret_cast<std::uintptr_t>(graphs->selection),
+    &graphs->count,graphs,std::move(output)};
+  };
+  return provider;
+ };
+}
+TEST_CASE("Live settles a failed producer delivery across subscriber withdrawal", "[live][cuda][dma_capture][dma_fault]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const bool withdraw = GENERATE(false, true);
+ const testsupport::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON", "Device");
+ StartupOwner owner;
+ auto config = owner.AnalyzerConfiguration();
+ auto producer = std::make_shared<testsupport::ScopedTestStream>(0);
+ std::shared_ptr admission{testsupport::allocate_cuda_test_object<detail::DeviceFrameAdmission>()};
+ REQUIRE(cudaMemsetAsync(admission.get(), 0, sizeof(*admission), producer->get()) == cudaSuccess);
+ auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ testsupport::TestNotification changed;
+ LiveAnalyzerWorker worker(config, [&] { testsupport::TestNotification::Notify(&changed); }, {0});
+ worker.replace(generated_detector(testsupport::allocate_cuda_test_object<DetectionEvidence>(), 1), release);
+ std::future<void> withdrawing;
+ std::weak_ptr<const DeviceFrameView> delivered;
+ bool concurrent{};
+ std::size_t bytes{};
+ // Setup and rearming can overlap the next arrival. Only an offer to an
+ // armed subscriber uploads on this producer thread. Await each host result.
+ for (std::uint64_t ordinal = 1; !bytes && ordinal <= 16; ++ordinal) {
+  auto frame = single_pixel_input(producer, ordinal, std::array<std::uint8_t,3>{1,2,3}, {1,ordinal,1,1}, admission);
+  delivered = frame;
+  worker.arrived(frame->arrival);
+  {
+   const testsupport::ScopedTestCleanup clear([] { refuse_publication = {}; });
+   refuse_publication = [&](std::size_t size) {
+    bytes = size;
+    if (withdraw) {
+     withdrawing = std::async(std::launch::async, [&] {
+      worker.cancel();
+      worker.reset_input();
+     });
+     // reset_input released the rolling latest. The offer and the checked-out
+     // delivery must both still retain this generation until submission ends.
+     concurrent = withdrawing.wait_for(std::chrono::seconds(10)) == std::future_status::ready && delivered.use_count() >= 2;
+    }
+   };
+   worker.offer(std::move(frame));
+  }
+  if (bytes) break;
+  REQUIRE(changed.Wait([&] {
+   const auto product = worker.latest_completed();
+   return (product.source() && product.source()->frame.sequence == ordinal) || worker.state().phase == LiveModelPhase::Failed;
+  }, std::chrono::seconds(10)));
+  const auto state = worker.state();
+  INFO(state.error);
+  INFO(state.dispatch.reason);
+  REQUIRE(state.phase == LiveModelPhase::Ready);
+  REQUIRE(state.dispatch.device_eligible);
+ }
+ REQUIRE(bytes == sizeof(detail::DeviceFrameContinuation) - offsetof(detail::DeviceFrameContinuation, publication));
+ if (withdraw) {
+  testsupport::await_test_future(withdrawing, "withdraw during producer delivery");
+  CHECK(concurrent);
+ } else {
+  REQUIRE(changed.Wait([&] { return worker.state().phase == LiveModelPhase::Failed; }, std::chrono::seconds(10)));
+  CHECK(worker.state().error == gpu::CudaError(cudaErrorInvalidValue, "grant producer generation").what());
+ }
+ worker.stop();
+ CHECK(delivered.expired());
+ CHECK(release->status() == cudaSuccess);
+}
 }  // namespace
 namespace test_support {
 void verify_generated_usb_overlap(capture::CaptureSession& camera,capture::CaptureSessionIdentity identity,
  const std::function<void()>& receive,const std::function<std::array<std::uint64_t,3>()>& counters) {
- namespace runtime=ml::runtime;
  const testsupport::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON","Device");
  StartupOwner owner;
  auto config=owner.AnalyzerConfiguration();
@@ -7771,54 +7893,14 @@ void verify_generated_usb_overlap(capture::CaptureSession& camera,capture::Captu
   } while (std::chrono::steady_clock::now()<end);
   throw std::runtime_error("Missing completed Live USB publication");
  };
- struct Evidence {
-  std::uint64_t begin{},before{},after{},end{},digest{};
-  std::int64_t count{};
- };
- struct Graphs {
-  cudaGraph_t forward{},selection{};
-  std::int64_t count{};
-  ~Graphs() {
-   if (selection) static_cast<void>(cudaGraphDestroy(selection));
-   if (forward) static_cast<void>(cudaGraphDestroy(forward));
-  }
- };
- auto device=testsupport::allocate_cuda_test_object<Evidence>();
- auto input=testsupport::allocate_cuda_test_object<std::array<float,384*384*3>>();
- REQUIRE(cudaMemset(device.get(),0,sizeof(Evidence))==cudaSuccess);
+ std::shared_ptr device{testsupport::allocate_cuda_test_object<DetectionEvidence>()};
  testsupport::ScopedTestStream timing(0);
  LiveAnalyzerWorker worker(config,wake,{0});
  worker.configure_regions(std::span{&full,1},full);
- worker.replace([&](auto stream,std::stop_token) {
-  const auto lane=reinterpret_cast<cudaStream_t>(stream.native_handle);
-  auto provider=std::make_shared<PlaneTestProvider>(stream.native_handle,true);
-  provider->startup_primed=true;
-  provider->binding={.tensor={input.get(),sizeof(*input),{4,{1,3,384,384}}},.stddev={1,1,1}};
-  provider->capture=[&,lane,catalog=provider->catalog()](runtime::AnalysisAnnotationStorage output) {
-   auto graphs=std::make_shared<Graphs>();
-   const auto check=[](cudaError_t status){gpu::ensure_cuda_ok(status,"USB delayed detection graph");};
-   check(cudaStreamBeginCapture(lane,cudaStreamCaptureModeThreadLocal));
-   check(detail::stamp_frame(&device->begin,lane));
-   // Finite data-dependent forward work on the actual prepared tensor.
-   // No polling, host release, USB event or transport dependency.
-   for (unsigned pass=0;pass<384;++pass) check(detail::fingerprint(input.get(),sizeof(*input),&device->digest,lane));
-   check(cudaStreamEndCapture(lane,&graphs->forward));
-   check(cudaStreamBeginCapture(lane,cudaStreamCaptureModeThreadLocal));
-   check(cudaMemsetAsync(&device->count,0,sizeof(device->count),lane));
-   check(detail::stamp_frame(&device->end,lane));
-   check(cudaStreamEndCapture(lane,&graphs->selection));
-   output.class_catalog=catalog.catalog;
-   output.class_domain=catalog.domain;
-   output.masks_available=true;
-   output.count.PublishPending(&device->count,&graphs->count,graphs,output.value_capacity);
-   return runtime::CapturedAnalysis{reinterpret_cast<std::uintptr_t>(graphs->forward),reinterpret_cast<std::uintptr_t>(graphs->selection),
-    &graphs->count,graphs,std::move(output)};
-  };
-  return provider;
- },release);
+ worker.replace(generated_detector(device,384),release);
  auto publish=[&](const DeviceFrameLease& image) {
   worker.arrived(image->arrival);
-  ingress.publish_analysis(image,worker);
+  worker.offer(image);
  };
  auto wait=[&](LiveFrameId frame) {
   REQUIRE(changed.Wait([&] {
@@ -7845,7 +7927,7 @@ void verify_generated_usb_overlap(capture::CaptureSession& camera,capture::Captu
  do {
   auto image=next();
   REQUIRE(image->publication);
-  gpu::DeviceFrameGeneration ready;
+  detail::DeviceFrameGeneration ready;
   REQUIRE(cudaMemcpy(&ready,image->publication,sizeof(ready),cudaMemcpyDeviceToHost)==cudaSuccess);
   if (ready.ticket) target=std::move(image);
  } while (!target && std::chrono::steady_clock::now()<deadline);
@@ -7876,7 +7958,7 @@ void verify_generated_usb_overlap(capture::CaptureSession& camera,capture::Captu
  const auto after=counters();
  for (unsigned i=0;i<before.size();++i) CHECK(after[i]>before[i]);
  REQUIRE(wait(id).device_launched);
- Evidence times;
+ DetectionEvidence times;
  REQUIRE(cudaMemcpy(&times,device.get(),sizeof(times),cudaMemcpyDeviceToHost)==cudaSuccess);
  CAPTURE(times.begin,times.before,times.after,times.end);
  CHECK(times.begin<times.before);

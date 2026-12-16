@@ -1,7 +1,7 @@
 #pragma once
 #include "src/backend/models/rfdetr/contract/deployment.h"
 #include <cstdint>
-#include "src/backend/media/live/live_capture.h"
+#include "src/backend/media/live/live_dispatch.h"
 #include <optional>
 #include "src/backend/models/rfdetr/contract/model_topology.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
