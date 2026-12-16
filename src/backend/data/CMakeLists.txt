@@ -72,6 +72,7 @@ mmltk_register_public_headers(
         compiled/compiled_block_target.h
         compiled/compiled_migration.h
         compiler/compile_output_options.h
+        loading/compiled_route.h
         loading/compiled_slice.h
         loading/compiled_slice_integrity.h
         loading/compiled_source_reader.h

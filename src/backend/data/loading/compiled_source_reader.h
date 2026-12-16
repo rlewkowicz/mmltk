@@ -9,6 +9,7 @@
 #include <stop_token>
 #include <string>
 #include <vector>
+#include "src/backend/data/loading/compiled_route.h"
 #include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/compiled_transfer.h"
 #include "src/backend/data/loading/data_loading_options.h"

@@ -36,6 +36,7 @@ mmltk_register_public_headers(mmltk_frameworks_gpu
         memory/device_dma_session.h
         memory/dma_backing.h
         memory/dma_capability.h
+        memory/dma_facts.h
         memory/gdr_mapped_buffer.h
         memory/pinned_host_buffer.h
         memory/virtual_device_allocation.h

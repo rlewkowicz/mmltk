@@ -24,6 +24,7 @@
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/compiled/compiled_tensor_format.h"
 #include "src/backend/data/detail/tensor_integrity.h"
+#include "src/backend/data/loading/compiled_route.h"
 #include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/compiled_transfer.h"
 #include "src/backend/data/loading/data_loading_options.h"

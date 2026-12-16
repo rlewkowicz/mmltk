@@ -17,6 +17,7 @@
 #include "src/backend/data/loading/compiled_source_reader.h"
 #include "src/backend/data/compiled/compiled_migration.h"
 #include "src/common/system/dma_setup.h"
+#include "src/common/system/dma_storage.h"
 namespace mmltk::controller {
 void SettingsSystem::RestoreTrainingCheckpoint(mmltk::backend::models::rfdetr::TrainRequest request, const std::filesystem::path& checkpoint) {
  services::SettingsMutationResult result;

@@ -104,27 +104,12 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
     PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES
         logging/log_query_internal.cpp
         tests/test_log_query.cpp)
-    target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/dma_setup.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/dma_setup.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/pcie_path.h"
-        "${MMLTK_TOOLS_REPOSITORY}/platform/gpu-dma/usb/usb_vram_uapi.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/backend/media/capture/capture_transport.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/backend/media/live/analysis_duration.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/backend/ml/runtime/analysis_ranking.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/backend/ml/runtime/analysis_shape.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/backend/models/rfdetr/contract/postprocess_selection.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/types/string_utils.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/poll.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/poll.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_affinity.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/numa_topology.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_partition.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/capture_placement_protocol.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/capture_placement_protocol.h"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/capture_worker_role.h")
+    # Bootstrap fingerprints the same repository-relative inputs as this archive.
+    set(_driver_input_file "${CMAKE_CURRENT_SOURCE_DIR}/cmake/driver-shared-inputs.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_driver_input_file}")
+    file(STRINGS "${_driver_input_file}" _driver_inputs)
+    list(TRANSFORM _driver_inputs PREPEND "${MMLTK_TOOLS_REPOSITORY}/")
+    target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp ${_driver_inputs})
     target_include_directories(mmltk_tool_modules PUBLIC "${MMLTK_TOOLS_REPOSITORY}"
         "${MMLTK_TOOLS_REPOSITORY}/src/frameworks/reflection/include")
     target_link_libraries(mmltk_tool_modules PUBLIC mmltk_tool_support

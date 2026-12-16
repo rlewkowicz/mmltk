@@ -8,6 +8,7 @@ mmltk_register_public_headers(mmltk_common_system
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
         dma_setup.h
+        dma_storage.h
         cpu_affinity.h
         capture_worker_role.h
         capture_worker_placement.h
@@ -23,6 +24,7 @@ mmltk_register_public_headers(mmltk_common_system
 mmltk_register_ordinary_sources(
     mmltk_common_system
     dma_setup.cpp
+    dma_storage.cpp
     cpu_affinity.cpp
     cpu_partition.cpp
     capture_placement_protocol.cpp

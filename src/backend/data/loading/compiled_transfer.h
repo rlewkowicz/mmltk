@@ -1,9 +1,7 @@
 #pragma once
-#include "src/backend/data/loading/data_loading_options.h"
 #include <atomic>
 #include <bit>
 #include <cerrno>
-#include <string>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -17,16 +15,6 @@ namespace mmltk::backend::data {
 namespace tensor {
 enum class Payload : std::uint8_t { Image, Numeric, Semantics };
 }
-// Copied at admission and retired with the issuing reader.
-struct CompiledRoute final {
- int device{};
- std::uint32_t rank{};
- SourceTransfer selected{},actual{};
- bool raw{};
- MMLTK_MAX_BYTES(512U) std::string reason;
- bool operator==(const CompiledRoute&) const = default;
-};
-MMLTK_REFLECT_FIELDS(CompiledRoute)
 struct ReadCancelled final : std::runtime_error {
  ReadCancelled():std::runtime_error("tensor read cancelled") {}
 };

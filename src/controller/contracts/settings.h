@@ -1,21 +1,23 @@
 #pragma once
-#include "src/frameworks/reflection/reflected_declarations.h"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <vector>
-#include "src/frameworks/gpu/cuda/device_inventory.h"
-#include "src/frameworks/gpu/memory/dma_capability.h"
-#include "src/backend/data/loading/compiled_transfer.h"
-#include "src/common/system/dma_setup.h"
 #include <string>
-#include <type_traits>
-#include "mmltk/frameworks/reflection/materializer.h"
+#include <vector>
+#include "src/backend/data/loading/compiled_route.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/live/live_sample_settings.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
+#include "src/common/system/dma_storage.h"
 #include "src/controller/contracts/explore_filter.h"
 #include "src/controller/contracts/gui_settings_states.h"
-#include "src/controller/contracts/view_state.h"
 #include "src/controller/contracts/settings_commands.h"
-#include "src/controller/contracts/workflows.h"
+#include "src/frameworks/gpu/cuda/device_inventory.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/dma_facts.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
+
 namespace mmltk::controller::contracts {
 inline constexpr std::size_t kSettingsUiStateByteBudget = 64U * 1024U;
 enum class SetupPhase : std::uint8_t { Idle, Checking, WaitingForCapture, Authorizing, Running, Complete, Denied, Cancelled, Failed, Uncertain };

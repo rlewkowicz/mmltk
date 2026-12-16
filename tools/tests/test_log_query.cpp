@@ -18,6 +18,7 @@ module;
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "src/common/system/dma_storage.h"
 module mmltk.tools.log_query:tests;
 import std;
 import mmltk.tools.log_query;
@@ -3702,17 +3703,7 @@ int tools_docker(const Strings& arguments) {
  return 0;
 }
 struct NativeToolsFixture : FileFixture {
- static constexpr std::array shared_inputs{
-  "platform/gpu-dma/usb/usb_vram_uapi.h",
-  "src/acceptance/tests/wayland/performance_workload.h",
-  "src/backend/media/capture/capture_transport.h",
-  "src/backend/media/live/analysis_duration.h",
-  "src/backend/ml/runtime/analysis_ranking.h",
-  "src/backend/ml/runtime/analysis_shape.h",
-  "src/backend/models/rfdetr/contract/postprocess_selection.h",
-  "src/common/io/poll.cpp", "src/common/io/poll.h", "src/common/io/scoped_fd.cpp", "src/common/io/scoped_fd.h",
-  "src/common/io/socket_message.h", "src/common/types/container_utils.h", "src/common/types/string_utils.h"
- };
+ Strings fingerprint_inputs;
  fs::path checkout = root / "checkout with spaces";
  fs::path calls;
  support::RunOptions options;
@@ -3721,17 +3712,21 @@ struct NativeToolsFixture : FileFixture {
   fs::create_directories(root / "tools/bootstrap");
   fs::create_directories(root / "docker");
   fs::create_directories(root / "third_party/json/include");
-  fs::create_directories(root / "src/frameworks");
-  for (const auto* input : shared_inputs) {
+  const auto source = repository();
+  constexpr auto registration = "tools/cmake/driver-shared-inputs.txt";
+  fingerprint_inputs = support::lines(support::read_text(source / registration));
+  fingerprint_inputs.emplace_back(registration);
+  fingerprint_inputs.emplace_back("src/acceptance/tests/wayland/performance_workload.h");
+  for (const fs::path input : fingerprint_inputs) {
+   CHECK(input.is_relative() && std::find(input.begin(), input.end(), fs::path("..")) == input.end());
    const auto copy = root / input;
    fs::create_directories(copy.parent_path());
-   fs::copy_file(repository() / input, copy);
+   fs::copy_file(source / input, copy);
+   CHECK(!fs::equivalent(copy, source / input));
   }
-  fs::create_directory_symlink(repository() / "src/common/system", root / "src/common/system");
-  fs::create_directory_symlink(repository() / "src/frameworks/reflection", root / "src/frameworks/reflection");
   fs::create_directory_symlink(support::executable_path().parent_path() / "lib", root / "lib");
-  support::write_text(root / "mmltk", support::read_text(repository() / "mmltk"));
-  support::write_text(root / "tools/bootstrap/bootstrap_mmltk.sh", support::read_text(repository() / "tools/bootstrap/bootstrap_mmltk.sh"));
+  support::write_text(root / "mmltk", support::read_text(source / "mmltk"));
+  support::write_text(root / "tools/bootstrap/bootstrap_mmltk.sh", support::read_text(source / "tools/bootstrap/bootstrap_mmltk.sh"));
   fs::permissions(root / "mmltk", fs::perms::owner_all);
   fs::permissions(root / "tools/bootstrap/bootstrap_mmltk.sh", fs::perms::owner_all);
   for (const auto* path : {"docker/Dockerfile.gcc", "docker/Dockerfile.tools", "tools/input.cpp"}) support::write_text(root / path, "fixture\n");
@@ -3800,11 +3795,18 @@ void test_bootstrap_atomic_publication_concurrency_and_spaces() {
  HAS(forwarded.out, "lib/gcc-16.2");
  EQ(support::run(command, options).exit_code, 0);
  EQ(support::lines(support::read_text(calls)).size(), 1U);
- for (const auto* input : NativeToolsFixture::shared_inputs) {
+ for (const auto* dependency : {
+       "src/common/io/socket_message.h", "src/common/types/container_utils.h", "src/common/system/cpu_affinity.h", "src/common/system/cpu_partition.h", "src/common/system/numa_topology.h",
+       "src/common/system/dma_setup.cpp", "src/common/system/dma_setup.h", "src/common/system/dma_storage.cpp", "src/common/system/dma_storage.h",
+       "src/common/system/pcie_path.h", "src/frameworks/reflection/declaration_annotations.h", "src/frameworks/reflection/field_policy.h",
+       "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h", "src/frameworks/reflection/reflected_declarations.h",
+       "src/frameworks/reflection/reflected_field_policy.h", "src/frameworks/reflection/reflection_metadata.h"})
+  CHECK(std::ranges::contains(f.fingerprint_inputs, dependency));
+ for (const auto& input : f.fingerprint_inputs) {
   const auto copy = root / input;
-  CHECK(!fs::equivalent(copy, repository() / input));
   const auto original = support::read_text(copy);
-  support::write_text(copy, original + "\n");
+  // A changed final newline keeps the registration valid, with identical names.
+  support::write_text(copy, original.ends_with('\n') ? original.substr(0, original.size() - 1) : original + "\n");
   f.require_unavailable_diagnostic();
   support::write_text(copy, original);
   f.initialize();
@@ -3871,7 +3873,7 @@ void test_bootstrap_waits_for_tidy_recomputes_inputs_and_shares_cache_subroots()
   wait_ready_file(queued);
   EQ(f.invocations().size(), 2U);
   // This write represents the formatter inside the held tools-stage interval.
-  support::write_text(f.checkout / "tools/input.cpp", "formatted while bootstrap waited\n");
+  support::write_text(f.checkout / "src/common/system/dma_storage.cpp", "formatted while bootstrap waited\n");
   f.complete_queued(tidy, build);
   EQ(f.invocations().back()["kind"], "build");
   EQ(f.invocations().back()["cache"], (f.checkout / cache / "cmake/tools").string());
@@ -4971,11 +4973,23 @@ void test_compiler_device_scope() {
   expected.back()=expected.at(expected.size()-4)=mapped;
   EQ(project(args),expected);
  }
- raises([&]{ project({"predict","--shard-destination","volume"}); },"compilation command");
- raises([&]{ project({"compile","--shard-destination=alias"}); },"aliased");
- raises([&]{ project({"compile","--shard-destination"}); },"missing");
- CHECK(dma::optional_profile(dir).empty());
- raises([&]{ static_cast<void>(dma::dataset_profile(dir)); });
+ raises<support::ToolError>([&]{ project({"predict","--shard-destination","volume"}); },"compilation command");
+ raises<support::ToolError>([&]{ project({"compile","--shard-destination=alias"}); },"aliased");
+ raises<support::ToolError>([&]{ project({"compile","--shard-destination"}); },"missing");
+ const auto rejected_profile = [&](std::string_view reason) {
+  EQ(dma::optional_profile(dir), J::array());
+  raises<std::runtime_error>([&]{ static_cast<void>(dma::dataset_profile(dir)); }, reason);
+ };
+ rejected_profile("Storage profile unavailable");
+ const auto profile = dir / "platform/gpu-dma/storage-layout.json";
+ fs::create_directories(profile.parent_path());
+ support::write_json(profile, {{"devices", J::array({{{"compile_directory", (dir / "alias").string()}}})}});
+ rejected_profile("Missing, aliased or unwritable tensor directory");
+ const mmltk::common::system::DmaVolume storage{
+  .directory = "/host/drive one/tensors", .uuid = "01234567-89ab-cdef-0123-456789abcdef", .available = std::numeric_limits<std::uint64_t>::max()};
+ const auto row = dma::volume_row(storage);
+ CHECK(row.at("available").is_number_unsigned());
+ EQ(row.dump(), R"({"directory":"/host/drive one/tensors","uuid":"01234567-89ab-cdef-0123-456789abcdef","available":18446744073709551615})");
  for (unsigned role=0;role<3;++role) {
   Strings args;
   mmltk::container_commands::compiler_devices(args,role!=0,role==2,{"/dev/selected"},true);

@@ -1,11 +1,10 @@
 module;
 #include <cerrno>
-#include <fcntl.h>
 #include <nlohmann/json.hpp>
-#include "src/common/system/dma_setup.h"
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
+#include "src/common/system/dma_storage.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 export module mmltk.tools.prepare_dma_dataset;
 import std;
 import mmltk.tools.cpp_support;
@@ -57,10 +56,17 @@ bool project_destination(const Arguments& input,std::size_t& index,const fs::pat
  } else return false;
  return true;
 }
+json volume_row(const common::system::DmaVolume& volume) {
+ json row = json::object();
+ frameworks::reflection::visit_materialized_members<common::system::DmaVolume>([&]<class Declaration>(const auto& field) {
+  row[std::string(field.member_name)] = volume.*Declaration::pointer;
+ });
+ return row;
+}
 json dataset_profile(const fs::path& repo) {
  json results=json::array();
  for (const auto& volume:common::system::inspect_dma_storage(repo/"platform/gpu-dma/storage-layout.json",false))
-  results.push_back({{"directory",volume.directory},{"uuid",volume.uuid},{"available",volume.available}});
+  results.push_back(volume_row(volume));
  return results;
 }
 json optional_profile(const fs::path& repo) {

@@ -1,0 +1,47 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
+
+namespace mmltk::frameworks::gpu {
+enum class DmaRoute : std::uint8_t { Memory, File, RawRegion, Usb, Desktop, PeerWrite };
+enum class DmaState : std::uint8_t { Unavailable, Installed, CheckPending, Refused, Qualified, Revoked };
+MMLTK_REFLECT_ENUM(DmaRoute)
+MMLTK_REFLECT_ENUM(DmaState)
+
+// Every environment-dependent field participates in equality. Only fields applicable
+// to the selected route can contribute proof for that route.
+struct DmaIdentity final {
+ DmaRoute route{};
+ MMLTK_MAX_BYTES(64U) std::string package;
+ MMLTK_MAX_BYTES(64U) std::string application;
+ MMLTK_MAX_BYTES(64U) std::string runtime;
+ MMLTK_MAX_BYTES(64U) std::string trial;
+ MMLTK_MAX_BYTES(64U) std::string boot;
+ MMLTK_MAX_BYTES(64U) std::string gpu_uuid;
+ MMLTK_MAX_BYTES(32U) std::string pci;
+ MMLTK_MAX_BYTES(256U) std::string producer;
+ MMLTK_MAX_BYTES(128U) std::string filesystem;
+ MMLTK_MAX_BYTES(128U) std::string mount;
+ MMLTK_MAX_BYTES(128U) std::string object;
+ std::uint64_t generation{};
+ MMLTK_MAX_BYTES(256U) std::string negotiated_format;
+ MMLTK_MAX_BYTES(256U) std::string topology;
+ MMLTK_MAX_BYTES(256U) std::string consumers;
+ MMLTK_MAX_BYTES(128U) std::string graphics_session;
+ bool unlock{};
+ bool operator==(const DmaIdentity&) const = default;
+};
+MMLTK_REFLECT_FIELDS(DmaIdentity)
+struct DmaCapability final {
+ DmaIdentity identity;
+ DmaState state = DmaState::Unavailable;
+ std::uint32_t slot_count = kDmaSlots;
+ std::uint32_t slot_bytes = kDmaSlotBytes;
+ std::uint64_t resident_bytes{};
+ MMLTK_MAX_BYTES(512U) std::string reason;
+ bool operator==(const DmaCapability&) const = default;
+};
+MMLTK_REFLECT_FIELDS(DmaCapability)
+}  // namespace mmltk::frameworks::gpu
