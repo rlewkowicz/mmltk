@@ -85,10 +85,10 @@ public:
 
 private:
  friend class ArtifactStore;
- virtual std::optional<common::io::FileSnapshot> compile_directory(const ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&,
-  mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver) const = 0;
- virtual std::optional<common::io::FileSnapshot> compile_benchmark(const ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&,
-  mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver, ArtifactBenchmarkTraceObserver) const = 0;
+ virtual std::optional<common::io::FileSnapshot> compile_directory(
+  const ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&, mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver) const = 0;
+ virtual std::optional<common::io::FileSnapshot> compile_benchmark(
+  const ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&, mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver, ArtifactBenchmarkTraceObserver) const = 0;
 };
 struct ArtifactCompileResult final {
  std::filesystem::path output;

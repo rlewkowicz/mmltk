@@ -104,13 +104,13 @@ static void check_validation_precision(std::optional<bool> backend) {
  auto* const coordinator = &training.matcher_workspace();
  REQUIRE(active_matcher_workspace() == coordinator);
  std::optional<data::testsupport::PhysicalTargets> targets;
- auto path=data::testsupport::compiled_bin_path(fixture);
+ auto path = data::testsupport::compiled_bin_path(fixture);
  if (backend) {
-  targets.emplace(*backend,root.path());
-  path=targets->publish(path,root.path()/"physical").string();
+  targets.emplace(*backend, root.path());
+  path = targets->publish(path, root.path() / "physical").string();
  }
  auto loader_config = make_loader_config(path, 1U, false, 1, 3, {}, 0, 42U);
- loader_config.loading = data::data_loading_options(backend?data::SourceTransfer::DmaRequired:data::SourceTransfer::H2d);
+ loader_config.loading = data::data_loading_options(backend ? data::SourceTransfer::DmaRequired : data::SourceTransfer::H2d);
  loader_config.drop_last = false;
  loader_config.stage_annotations = false;
  if (request.precision == ComputePrecision::Float32) {
@@ -175,13 +175,13 @@ static void check_validation_precision(std::optional<bool> backend) {
  CHECK(validation.execution_facts().admitted_capacity == 4);
  {
   auto& evaluation = validation.runtime();
-  const auto targets = testsupport::one_image_targets(torch::full({1, 4}, 0.25F), torch::zeros({1}, torch::kInt64));
+  const auto supervision = testsupport::one_image_targets(torch::full({1, 4}, 0.25F), torch::zeros({1}, torch::kInt64));
   ModelOutputs output;
   output.main.pred_logits = torch::zeros({1, 1, 1});
   output.main.pred_boxes = torch::full({1, 1, 4}, 0.5F);
   DetectionConfig detection;
   detection.num_classes = 1;
-  const auto criterion_loss = [&] { return detection_loss_terms(output, targets, detection, true, 1.0).at({CriterionTerm::l1}).item<float>(); };
+  const auto criterion_loss = [&] { return detection_loss_terms(output, supervision, detection, true, 1.0).at({CriterionTerm::l1}).item<float>(); };
   {
    ScopedRuntimeContext standalone(nullptr);
    CHECK(criterion_loss() == 1.0F);
@@ -421,7 +421,7 @@ static void check_validation_precision(std::optional<bool> backend) {
  }
 }
 TEST_CASE("Training validation owns independent capacity and versioned immutable lane weights", "[rfdetr][evaluation][precision][gpu]") { check_validation_precision(std::nullopt); }
-TEST_CASE("Training validation preserves immutable lane weights on physical storage","[rfdetr][evaluation][dma_consumers][dma_inputs]") {
+TEST_CASE("Training validation preserves immutable lane weights on physical storage", "[rfdetr][evaluation][dma_consumers][dma_inputs]") {
  SECTION("authorized file") { check_validation_precision(false); }
  SECTION("enrolled raw") { check_validation_precision(true); }
 }

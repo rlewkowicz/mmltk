@@ -73,7 +73,7 @@ struct RegionStorage {
    gpu::ensure_cuda_ok(allocation.AllocateCandidate([total](void*& bytes) { return cudaMalloc(&bytes, total); }).failure, "allocate Live analysis storage");
    gpu::ensure_cuda_ok(allocation.PromoteCandidate([](void* bytes) { return cudaFree(bytes); }).failure, "replace Live analysis storage");
    capacity = total;
-   if (auto* activity=runtime::AnalysisActivity::current) ++activity->result_allocations;
+   if (auto* activity = runtime::AnalysisActivity::current) ++activity->result_allocations;
   }
   const auto base = reinterpret_cast<std::uintptr_t>(allocation.active());
   runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule, runtime::AnalysisDeviceBuffer& plane) {
@@ -94,11 +94,11 @@ struct AnalysisStorage {
   output.resize(areas.size());
   capacity = 0;
   for (std::size_t i = 0; i < areas.size(); ++i) {
-   if (generation!=configuration || regions[i]->output.source_region!=areas[i]) regions[i]->prepare(providers[i]->capacity(areas[i]), areas[i]);
+   if (generation != configuration || regions[i]->output.source_region != areas[i]) regions[i]->prepare(providers[i]->capacity(areas[i]), areas[i]);
    output[i] = regions[i]->output;
    capacity += regions[i]->capacity;
   }
-  generation=configuration;
+  generation = configuration;
  }
 };
 struct AnalysisLane {
@@ -123,7 +123,7 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
   const auto read = [&](unsigned x, unsigned y) {
    std::array<std::uint8_t, 3> bgr{};
    if (cudaMemcpy(bgr.data(), reinterpret_cast<void*>(frame.pixels + y * frame.pitch_bytes + 3 * x), 3, cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
-   if (frame.clean_order==frameworks::gpu::SourceChannels::Rgb) std::swap(bgr[0],bgr[2]);
+   if (frame.clean_order == frameworks::gpu::SourceChannels::Rgb) std::swap(bgr[0], bgr[2]);
    return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
   };
   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})", frame.frame.session, frame.frame.sequence, generation,
@@ -201,12 +201,12 @@ struct AnalysisFailure {
    if (status == cudaErrorMemoryAllocation) return {true};
    return {false, status};
   } catch (const gpu::ImageStreamExecutionFailure& failure) {
-   auto physical=runtime::runtime_physical_failure(failure.secondary());
-   if (!physical) physical=runtime::runtime_physical_failure(failure.primary());
-   return {false,physical ? static_cast<cudaError_t>(physical) : cudaErrorUnknown};
-  } catch (const gpu::CudaContextFailure&) {
-   return {false, cudaErrorUnknown};
-  } catch (...) { return {}; }
+   auto physical = runtime::runtime_physical_failure(failure.secondary());
+   if (!physical) physical = runtime::runtime_physical_failure(failure.primary());
+   return {false, physical ? static_cast<cudaError_t>(physical) : cudaErrorUnknown};
+  } catch (const gpu::CudaContextFailure&) { return {false, cudaErrorUnknown}; } catch (...) {
+   return {};
+  }
  }
 };
 // An unsettled read retains its exact source planes, pinned destination, event
@@ -267,8 +267,7 @@ struct LiveAnalyzerWorker::ResultStorage {
  const std::size_t limit;
  const int device;
  const std::shared_ptr<LiveCudaReleaseStatus> release;
- ResultStorage(const LiveDataPlaneConfig& config, int ordinal, const std::shared_ptr<LiveCudaReleaseStatus>& status)
-     : limit(config.result_slot_count()), device(ordinal), release(status) {}
+ ResultStorage(const LiveDataPlaneConfig& config, int ordinal, const std::shared_ptr<LiveCudaReleaseStatus>& status) : limit(config.result_slot_count()), device(ordinal), release(status) {}
  template <class T>
  struct Slot {
   T value;
@@ -303,8 +302,8 @@ struct LiveAnalyzerWorker::ResultStorage {
   const auto output = std::ranges::find_if(device_slots, idle);
   const auto compact = std::ranges::find_if(compact_slots, idle);
   if ((output == device_slots.end() && device_slots.size() >= limit) || (compact == compact_slots.end() && compact_slots.size() >= limit)) return {};
-  const auto index = static_cast<std::size_t>(output-device_slots.begin());
-  return {borrow(device_slots, output, device, release), borrow(compact_slots, compact, LiveCandidateProduct::Storage::Pinned),index};
+  const auto index = static_cast<std::size_t>(output - device_slots.begin());
+  return {borrow(device_slots, output, device, release), borrow(compact_slots, compact, LiveCandidateProduct::Storage::Pinned), index};
  }
  void retire_idle() {
   // A returning frame can publish availability before its physical slot reference is destroyed.
@@ -318,7 +317,7 @@ LiveAnalyzerWorker::LiveAnalyzerWorker(const LiveDataPlaneConfig& config, std::f
 LiveAnalyzerWorker::~LiveAnalyzerWorker() { stop(); }
 void LiveAnalyzerWorker::InvalidateAdmission() {
  // The stop-aware credit wait never takes the analyzer lock.
- publication_.subscriber=nullptr;
+ publication_.subscriber = nullptr;
  progress_->install(0);
  admission_.request_stop();
  admission_ = std::stop_source{};
@@ -361,9 +360,10 @@ void LiveAnalyzerWorker::replace(LiveAnalysisProviderFactory factory, std::share
      if (failure || physical != cudaSuccess) {
       progress_->install(0);
       state_ = {
-       LiveModelPhase::Failed, physical != cudaSuccess ? (failure ? std::string(common::types::exception_message(failure,"Live model failed","Live model threw a nonstandard exception"))+" / " : std::string{})+
-                                    gpu::CudaError(physical, "Live model worker").what()
-                                                       : std::string(common::types::exception_message(failure, "Live model worker failed", "Live model worker threw a nonstandard exception"))
+       LiveModelPhase::Failed, physical != cudaSuccess
+                                ? (failure ? std::string(common::types::exception_message(failure, "Live model failed", "Live model threw a nonstandard exception")) + " / " : std::string{}) +
+                                   gpu::CudaError(physical, "Live model worker").what()
+                                : std::string(common::types::exception_message(failure, "Live model worker failed", "Live model worker threw a nonstandard exception"))
       };
       completed_ = {};
       paired_ = false;
@@ -443,7 +443,7 @@ void LiveAnalyzerWorker::configure(bool enabled, LiveDisplaySettings display) {
    revisit_ = true;
   }
   enabled_ = enabled;
-  if (enabled && state_.phase==LiveModelPhase::Ready && !worker_.get_stop_token().stop_requested()) progress_->install(generation_);
+  if (enabled && state_.phase == LiveModelPhase::Ready && !worker_.get_stop_token().stop_requested()) progress_->install(generation_);
   revisit_ |= display.tracking != display_.tracking;
   display_ = display;
   ++display_revision_;
@@ -455,7 +455,7 @@ void LiveAnalyzerWorker::reset_input() {
  std::lock_guard lock(mutex_);
  InvalidateAdmission();
  ++generation_;
- if (enabled_ && state_.phase==LiveModelPhase::Ready && !worker_.get_stop_token().stop_requested()) progress_->install(generation_);
+ if (enabled_ && state_.phase == LiveModelPhase::Ready && !worker_.get_stop_token().stop_requested()) progress_->install(generation_);
  state_.dispatch = {};
  if (performance_) performance_->reset_model();
  completed_ = {};
@@ -469,9 +469,7 @@ void LiveAnalyzerWorker::configure_regions(std::span<const VisualRegion> regions
  regions_.clear();
  for (const auto& region : regions) regions_.push_back({region.x - bounds.x, region.y - bounds.y, region.width, region.height});
 }
-void LiveAnalyzerWorker::arrived(capture::SourceArrival arrival) {
- progress_->arrived(arrival);
-}
+void LiveAnalyzerWorker::arrived(capture::SourceArrival arrival) { progress_->arrived(arrival); }
 void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
  LiveGpuPipeline* subscriber{};
  DeviceFrameLease replaced;
@@ -487,12 +485,12 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
    if (progress_->latest().admits(frame->arrival)) latest_ = frame;
   } else {
    if (!progress_->latest().admits(frame->arrival) || (latest_ && latest_->arrival.session == frame->arrival.session && latest_->arrival.ordinal > frame->arrival.ordinal)) {
-    performance::SourceMeasurement::record(frame->arrival,performance::SourceDisposition::StalePending);
+    performance::SourceMeasurement::record(frame->arrival, performance::SourceDisposition::StalePending);
     return;
    }
    latest_ = frame;
    if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) {
-    performance::SourceMeasurement::record(frame->arrival,performance::SourceDisposition::Disabled);
+    performance::SourceMeasurement::record(frame->arrival, performance::SourceDisposition::Disabled);
     return;
    }
    if (pending_ && performance_) performance_->model_dropped();
@@ -509,21 +507,22 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
   publication_.delivered = true;
  }
  work_.notify_all();
- if (replaced) performance::SourceMeasurement::record(replaced->arrival,performance::SourceDisposition::PendingReplaced);
- if (replaced) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-  const auto id=replaced->frame;
-  replaced.reset();
-  auto* window=performance::AnalysisMeasurement::at(performance::LiveMeasurement::active());
-  const auto start=window?common::system::steady_clock_now_ns():0;
-  log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})", id.session,id.sequence);
-  if (window) window->durations[performance::AnalysisDuration::diagnostic_delivery].add(common::system::steady_clock_now_ns()-start);
- });
+ if (replaced) performance::SourceMeasurement::record(replaced->arrival, performance::SourceDisposition::PendingReplaced);
+ if (replaced)
+  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   const auto id = replaced->frame;
+   replaced.reset();
+   auto* window = performance::AnalysisMeasurement::at(performance::LiveMeasurement::active());
+   const auto start = window ? common::system::steady_clock_now_ns() : 0;
+   log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})", id.session, id.sequence);
+   if (window) window->durations[performance::AnalysisDuration::diagnostic_delivery].add(common::system::steady_clock_now_ns() - start);
+  });
 }
 LiveModelState LiveAnalyzerWorker::state() const {
  std::lock_guard lock(mutex_);
  if (!enabled_) return {};
  auto result = state_;
- result.progress=progress_;
+ result.progress = progress_;
  if (result.phase == LiveModelPhase::Ready) result.generation = generation_;
  return result;
 }
@@ -552,7 +551,7 @@ void LiveAnalyzerWorker::cancel() {
  std::stop_source install{std::nostopstate};
  {
   std::lock_guard lock(mutex_);
-  publication_.subscriber=nullptr;
+  publication_.subscriber = nullptr;
   progress_->install(0);
   admission_.request_stop();
   install = installation_;
@@ -658,9 +657,9 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
     view = view_;
     frame.display = display_;
    }
-   auto* decision_window=initial ? performance::LiveMeasurement::active() : nullptr;
-   auto* decision_sample=performance::GpuMeasurement::at(decision_window);
-   const auto decision_start=decision_sample ? common::system::steady_clock_now_ns() : 0;
+   auto* decision_window = initial ? performance::LiveMeasurement::active() : nullptr;
+   auto* decision_sample = performance::GpuMeasurement::at(decision_window);
+   const auto decision_start = decision_sample ? common::system::steady_clock_now_ns() : 0;
    const bool materialization_refused = initial && !refusal.empty();
    if (refusal.empty()) {
     try {
@@ -678,10 +677,9 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
    }
    gpu::ensure_cuda_ok(release->status(), "complete Live decision");
    const auto decided = initial && frame.decisions ? common::system::steady_clock_now_ns() : 0;
-   if (decision_sample && decided>=decision_start && decided<decision_window->end_ns &&
-       initial->timing.started>=decision_window->begin_ns && initial->timing.started<decision_window->end_ns) {
-    const auto& completed=*initial->completion;
-    decision_sample->decisions.add({{{completed.arrival(),completed.generation(),completed.detector().end_ns},initial->timing.ended},decided-decision_start});
+   if (decision_sample && decided >= decision_start && decided < decision_window->end_ns && initial->timing.started >= decision_window->begin_ns && initial->timing.started < decision_window->end_ns) {
+    const auto& completed = *initial->completion;
+    decision_sample->decisions.add({{{completed.arrival(), completed.generation(), completed.detector().end_ns}, initial->timing.ended}, decided - decision_start});
    }
    // Called under the analyzer lock only for an initial decision.
    const auto current = [&] {
@@ -808,7 +806,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
   return true;
  };
  auto retire_provider = [&] {
-  if (const auto status=lane->pipeline.Close(); status!=cudaSuccess) {
+  if (const auto status = lane->pipeline.Close(); status != cudaSuccess) {
    physical_failure(status);
    return false;
   }
@@ -834,7 +832,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     lane->streams.emplace_back();
     gpu::ensure_cuda_ok(cudaStreamCreateWithFlags(&lane->streams.back(), cudaStreamNonBlocking), "create Live crop inference stream");
    }
-   if (lane->providers.size()>count) gpu::ensure_cuda_ok(lane->pipeline.Close(),"retire removed Live engines");
+   if (lane->providers.size() > count) gpu::ensure_cuda_ok(lane->pipeline.Close(), "retire removed Live engines");
    while (lane->providers.size() > count) {
     auto& provider = lane->providers.back();
     if (!provider->Shutdown()) {
@@ -859,47 +857,47 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
   std::uint64_t installed{};
   decltype(regions_) regions;
   std::vector<runtime::AnalysisResult> submissions;
-  bool prepare_next=false;
+  bool prepare_next = false;
   for (;;) {
    LiveAnalysisProviderFactory factory;
    LiveSampleCollector::Credit credit;
    std::stop_token cancelled;
    std::uint64_t generation;
-   bool replace, revalidate, await_source=false;
+   bool replace, revalidate, await_source = false;
    performance::GpuMeasurement::Admission resources;
    std::optional<runtime::AnalysisActivity::Scope> observation;
    {
     std::unique_lock lock(mutex_);
-    const auto active=[&]{ return pending_ || (prepare_next && latest_ && enabled_ && state_.phase==LiveModelPhase::Ready); };
+    const auto active = [&] { return pending_ || (prepare_next && latest_ && enabled_ && state_.phase == LiveModelPhase::Ready); };
     work_.wait(lock, stop, [&] { return decisions.failure || replace_ || revalidate_ || (decisions.ready && !lane->providers.empty() && active()) || release->status() != cudaSuccess; });
     if (stop.stop_requested() || release->status() != cudaSuccess) break;
     if (decisions.failure) std::rethrow_exception(decisions.failure);
     if (performance::GpuMeasurement::at(performance::LiveMeasurement::active())) {
-     resources.observed=true;
+     resources.observed = true;
      observation.emplace(&resources.activity);
     }
     if (!replace_ && !revalidate_ && config_.samples) {
      const auto admission = admission_.get_token();
      lock.unlock();
-     const auto reserving=observation ? common::system::steady_clock_now_ns() : 0;
+     const auto reserving = observation ? common::system::steady_clock_now_ns() : 0;
      credit = config_.samples->Reserve(admission);
      if (observation) {
-      resources.sample_requested=true;
-      resources.sample_ns=common::system::steady_clock_now_ns()-reserving;
+      resources.sample_requested = true;
+      resources.sample_ns = common::system::steady_clock_now_ns() - reserving;
      }
      lock.lock();
      if (stop.stop_requested() || admission.stop_requested() || replace_ || !active() || decisions.failure || release->status() != cudaSuccess) continue;
     }
-    prepare_next=false;
+    prepare_next = false;
     replace = std::exchange(replace_, false);
     revalidate = std::exchange(revalidate_, false) && !replace;
     if (revalidate && lane->providers.empty()) continue;
     if (replace)
      factory = std::move(factory_);
     else if (!revalidate) {
-     await_source=!pending_;
+     await_source = !pending_;
      if (!await_source && !progress_->latest().admits(pending_->arrival)) {
-      performance::SourceMeasurement::record(pending_->arrival,performance::SourceDisposition::StalePending);
+      performance::SourceMeasurement::record(pending_->arrival, performance::SourceDisposition::StalePending);
       pending_.reset();
       if (performance_) performance_->model_dropped();
       continue;
@@ -954,83 +952,81 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     }
     if (regions.empty()) regions.push_back({0, 0, lane->input->width, lane->input->height});
     ensure_lanes(regions.size(), cancelled);
-    const auto lease_start=observation ? common::system::steady_clock_now_ns() : 0;
+    const auto lease_start = observation ? common::system::steady_clock_now_ns() : 0;
     auto [storage, raw, slot] = results_->reserve();
-    if (observation) resources.result_ns=common::system::steady_clock_now_ns()-lease_start;
+    if (observation) resources.result_ns = common::system::steady_clock_now_ns() - lease_start;
     if (!storage) {
-     if (!await_source) performance::SourceMeasurement::record(lane->input->arrival,performance::SourceDisposition::ResultPressure);
+     if (!await_source) performance::SourceMeasurement::record(lane->input->arrival, performance::SourceDisposition::ResultPressure);
      if (performance_ && !await_source) performance_->model_dropped();
      lane->input.reset();
      changed_();
      continue;
     }
     lane->output = std::move(storage);
-    lane->output->prepare(lane->providers, regions,generation);
+    lane->output->prepare(lane->providers, regions, generation);
     auto& output = lane->output->output;
-    const auto previous_capacity=observation ? raw->capacity_bytes() : 0;
+    const auto previous_capacity = observation ? raw->capacity_bytes() : 0;
     raw->ReserveReadback(output);
-    if (observation && raw->capacity_bytes()>previous_capacity) {
+    if (observation && raw->capacity_bytes() > previous_capacity) {
      // This reservation replaces the whole pinned compact buffer on growth.
      ++resources.activity.compact_readback_replacements;
-     resources.activity.compact_replacement_bytes+=raw->capacity_bytes();
+     resources.activity.compact_replacement_bytes += raw->capacity_bytes();
     }
     const auto output_bytes = lane->output->capacity;
-    auto& pipeline=lane->pipeline;
-    const bool prepared=pipeline.Prepare(lane->input,generation,slot,lane->providers,lane->streams,output);
+    auto& pipeline = lane->pipeline;
+    const bool prepared = pipeline.Prepare(lane->input, generation, slot, lane->providers, lane->streams, output);
     std::uint64_t started{};
     if (await_source) {
      Publication next;
      if (prepared && pipeline.CanPublish(lane->input)) {
       // All sample, output, input, scratch and configuration reservations
       // now exist. This arm precedes the incoming producer generation.
-      const auto arming=observation ? common::system::steady_clock_now_ns() : 0;
+      const auto arming = observation ? common::system::steady_clock_now_ns() : 0;
       pipeline.Arm(lane->input);
-      if (observation) resources.arm_ns=common::system::steady_clock_now_ns()-arming;
+      if (observation) resources.arm_ns = common::system::steady_clock_now_ns() - arming;
       {
        std::unique_lock lock(mutex_);
-       const auto interrupted=[&] {return stop.stop_requested() || pending_ || !enabled_ || generation_!=generation || replace_ ||
-           decisions.failure || release->status()!=cudaSuccess;};
+       const auto interrupted = [&] { return stop.stop_requested() || pending_ || !enabled_ || generation_ != generation || replace_ || decisions.failure || release->status() != cudaSuccess; };
        if (!interrupted()) {
-        publication_.subscriber=&pipeline;
-        work_.wait(lock,stop,[&] {return publication_.delivered || interrupted();});
-        publication_.subscriber=nullptr;
+        publication_.subscriber = &pipeline;
+        work_.wait(lock, stop, [&] { return publication_.delivered || interrupted(); });
+        publication_.subscriber = nullptr;
         // A grant already checked out has physical custody even if stop,
         // withdrawal or replacement arrived during the producer submission.
-        if (publication_.input) work_.wait(lock,[&]{return publication_.delivered;});
-        next=std::exchange(publication_,{});
+        if (publication_.input) work_.wait(lock, [&] { return publication_.delivered; });
+        next = std::exchange(publication_, {});
        }
       }
       if (!next.input) pipeline.Withdraw();
      }
-     lane->input=std::move(next.input);
+     lane->input = std::move(next.input);
      if (!lane->input) {
       lane->output.reset();
       continue;
      }
      if (next.error) std::rethrow_exception(next.error);
-     started=next.start;
+     started = next.start;
     } else {
      std::lock_guard lock(mutex_);
      // Setup can include first-use capture. Never start an obsolete input
      // once a more recent compatible generation is waiting.
-     if (!enabled_ || generation_!=generation || cancelled.stop_requested() || stop.stop_requested() ||
-         !progress_->latest().admits(lane->input->arrival) || (prepared && pending_)) {
-      performance::SourceMeasurement::record(lane->input->arrival,
-       enabled_ && generation_==generation && !cancelled.stop_requested() && !stop.stop_requested()
-        ? performance::SourceDisposition::Superseded : performance::SourceDisposition::PreparationInterrupted);
+     if (!enabled_ || generation_ != generation || cancelled.stop_requested() || stop.stop_requested() || !progress_->latest().admits(lane->input->arrival) || (prepared && pending_)) {
+      performance::SourceMeasurement::record(lane->input->arrival, enabled_ && generation_ == generation && !cancelled.stop_requested() && !stop.stop_requested()
+                                                                    ? performance::SourceDisposition::Superseded
+                                                                    : performance::SourceDisposition::PreparationInterrupted);
       lane->input.reset();
       lane->output.reset();
       if (performance_) performance_->model_dropped();
       continue;
      }
     }
-    auto& input=*lane->input;
+    auto& input = *lane->input;
     runtime::AnalysisRequest request{
      .identity = {input.frame.sequence, input.frame.session},
      .captured_ns = input.captured_ns,
      .source =
       {{input.pixels, input.remaining_bytes(), {3, {input.height, input.width, DeviceFrameView::channels}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height,
-       DeviceFrameView::channels, device,input.clean_order,input.requested_order},
+       DeviceFrameView::channels, device, input.clean_order, input.requested_order},
      .source_ready = {device, reinterpret_cast<std::uintptr_t>(input.ready), reinterpret_cast<std::uintptr_t>(input.stream)},
      .regions = {},
      .annotations = {},
@@ -1040,7 +1036,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     // Reserve the notification before inference so a compact readback refusal
     // can still deliver the exact completed source.
     auto completion = std::shared_ptr<LiveDetectionCompletion>(new LiveDetectionCompletion(lane->input, {lane->output, &output}, origin, generation, lane->catalog));
-    if (!started) started=common::system::steady_clock_now_ns();
+    if (!started) started = common::system::steady_clock_now_ns();
     if (started)
      common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
       log.trace(
@@ -1052,41 +1048,42 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      for (auto& annotation : output) annotation.ranking.emplace();
     // Submit every crop on its own retained stream before observing any completion.
     // The source lease and all outputs remain owned by this frame until every lane settles.
-    if (prepared && !await_source) pipeline.Submit(input,lane->streams);
+    if (prepared && !await_source) pipeline.Submit(input, lane->streams);
     submissions.clear();
     submissions.reserve(regions.size());
-    if (!pipeline.Captured()) for (std::size_t i = 0; i < regions.size(); ++i) {
-     request.prepared_input=prepared ? pipeline.Destination(i) : nullptr;
-     request.regions = {&regions[i], 1};
-     request.annotations = {&output[i], 1};
-     submissions.push_back(lane->providers[i]->Analyze(request));
-     if (prepared && submissions.back().terminal()==runtime::AnalysisTerminal::Completed) pipeline.EndBranch(i,lane->streams[i]);
-    }
+    if (!pipeline.Captured())
+     for (std::size_t i = 0; i < regions.size(); ++i) {
+      request.prepared_input = prepared ? pipeline.Destination(i) : nullptr;
+      request.regions = {&regions[i], 1};
+      request.annotations = {&output[i], 1};
+      submissions.push_back(lane->providers[i]->Analyze(request));
+      if (prepared && submissions.back().terminal() == runtime::AnalysisTerminal::Completed) pipeline.EndBranch(i, lane->streams[i]);
+     }
     auto terminal = runtime::AnalysisTerminal::Completed;
     auto physical = runtime::kRuntimeSuccess;
     bool issued = false, released = true, measured = true;
     runtime::DetectorExecution detector{};
     if (pipeline.Captured()) {
-     detector=pipeline.Finish(output);
-     if (pipeline.disposition()!=detail::DeviceFrameDisposition::Completed) {
+     detector = pipeline.Finish(output);
+     if (pipeline.disposition() != detail::DeviceFrameDisposition::Completed) {
       // A source already visible before arming can still be the newest
       // pending host candidate. Never requeue superseded generations.
       std::lock_guard lock(mutex_);
-      if (pipeline.disposition()==detail::DeviceFrameDisposition::Cancelled && !pending_ && enabled_ && generation==generation_ &&
-          !replace_ && !stop.stop_requested() && !cancelled.stop_requested() && progress_->latest().admits(input.arrival)) {
-       performance::SourceMeasurement::record(input.arrival,performance::SourceDisposition::CancelledRetry);
-       pending_=lane->input;
+      if (pipeline.disposition() == detail::DeviceFrameDisposition::Cancelled && !pending_ && enabled_ && generation == generation_ && !replace_ && !stop.stop_requested() &&
+          !cancelled.stop_requested() && progress_->latest().admits(input.arrival)) {
+       performance::SourceMeasurement::record(input.arrival, performance::SourceDisposition::CancelledRetry);
+       pending_ = lane->input;
       } else {
-       performance::SourceMeasurement::record(input.arrival,pipeline.disposition()==detail::DeviceFrameDisposition::Cancelled ?
-        performance::SourceDisposition::Cancelled : performance::SourceDisposition::Superseded);
+       performance::SourceMeasurement::record(
+        input.arrival, pipeline.disposition() == detail::DeviceFrameDisposition::Cancelled ? performance::SourceDisposition::Cancelled : performance::SourceDisposition::Superseded);
        if (performance_) performance_->model_dropped();
       }
       lane->input.reset();
       lane->output.reset();
       continue;
      }
-     measured=detector.valid();
-     issued=true;
+     measured = detector.valid();
+     issued = true;
     }
     for (std::size_t i = 0; i < submissions.size(); ++i) {
      auto& result = submissions[i];
@@ -1102,12 +1099,11 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      if (physical == runtime::kRuntimeSuccess) physical = status;
     }
     if (physical != runtime::kRuntimeSuccess || (!released && terminal == runtime::AnalysisTerminal::Completed)) terminal = runtime::AnalysisTerminal::ExecutionFailure;
-    if (prepared && !pipeline.Captured() && terminal==runtime::AnalysisTerminal::Completed) pipeline.SettleBranches();
+    if (prepared && !pipeline.Captured() && terminal == runtime::AnalysisTerminal::Completed) pipeline.SettleBranches();
     const auto ended = common::system::steady_clock_now_ns();
-    if (base && terminal==runtime::AnalysisTerminal::Completed) {
-     if (auto* inventory=performance::AnalysisMeasurement::configured()) inventory->completed.fetch_add(1,std::memory_order_relaxed);
-     if (auto* source=performance::AnalysisMeasurement::source(input.arrival))
-      source->settled.add({{input.arrival,generation,measured?detector.end_ns:0},ended});
+    if (base && terminal == runtime::AnalysisTerminal::Completed) {
+     if (auto* inventory = performance::AnalysisMeasurement::configured()) inventory->completed.fetch_add(1, std::memory_order_relaxed);
+     if (auto* source = performance::AnalysisMeasurement::source(input.arrival)) source->settled.add({{input.arrival, generation, measured ? detector.end_ns : 0}, ended});
     }
     if (auto* ended_window = base ? base->at(ended) : nullptr; ended_window && ended_window == sample_window)
      if (auto* analysis = performance::AnalysisMeasurement::at(ended_window))
@@ -1116,16 +1112,15 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     if (terminal == runtime::AnalysisTerminal::Completed) {
      for (auto& annotation : output) annotation.count.SetKnown(annotation.count.value(), annotation.value_capacity);
      std::unique_lock lock(mutex_);
-     if (prepared && base && sample_window && base->at(ended)==sample_window) {
-      if (measured) resources.forward_ns=detector.end_ns-detector.begin_ns;
-      pipeline.Observe(performance::GpuMeasurement::at(sample_window),input,started,output_bytes,
-                       {{input.arrival,generation,measured ? detector.end_ns : 0},ended},resources);
+     if (prepared && base && sample_window && base->at(ended) == sample_window) {
+      if (measured) resources.forward_ns = detector.end_ns - detector.begin_ns;
+      pipeline.Observe(performance::GpuMeasurement::at(sample_window), input, started, output_bytes, {{input.arrival, generation, measured ? detector.end_ns : 0}, ended}, resources);
      }
-     if (generation_==generation && !replace_) {
-      const bool launched=state_.dispatch.device_launched;
-      if (state_.dispatch!=pipeline.facts()) state_.dispatch=pipeline.facts();
+     if (generation_ == generation && !replace_) {
+      const bool launched = state_.dispatch.device_launched;
+      if (state_.dispatch != pipeline.facts()) state_.dispatch = pipeline.facts();
       state_.dispatch.device_launched |= launched && state_.dispatch.device_eligible;
-      prepare_next=prepared && pipeline.CanPublish(lane->input);
+      prepare_next = prepared && pipeline.CanPublish(lane->input);
      }
      if (measured) completion->detector_ = detector;
      if (performance_ && generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested()) {

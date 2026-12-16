@@ -23,7 +23,7 @@ std::vector<TrainingImageClasses> image_classes(const mmltk::backend::data::Data
    auto& membership = images[image];
    membership.eligible = loader.eligible(static_cast<std::uint32_t>(image));
    if (!membership.eligible) continue;
-   const auto row=loader.annotations(static_cast<std::uint32_t>(image));
+   const auto row = loader.annotations(static_cast<std::uint32_t>(image));
    const auto labels = row.labels;
    membership.classes.reserve(labels.size());
    for (const auto& instance : labels)
@@ -163,8 +163,8 @@ std::shared_ptr<const TrainingEpochDraws> TrainingDataPlan::epoch(std::size_t mo
  return std::make_shared<const TrainingEpochDraws>(std::move(result));
 }
 std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> TrainingDataPlan::rank_schedule(const TrainingEpochDraws& global, TrainingRankSlice slice) const {
- const auto [begin,count]=slice;
- if (begin>batch_ || count>batch_-begin) throw std::invalid_argument("worker batch crosses global draw");
+ const auto [begin, count] = slice;
+ if (begin > batch_ || count > batch_ - begin) throw std::invalid_argument("worker batch crosses global draw");
  if (begin == 0 && count == batch_) return global.schedule;
  auto local = std::make_shared<mmltk::backend::data::DatasetIndexSchedule>();
  if (!count) return local;
@@ -191,9 +191,9 @@ TrainingDonorHistory::TrainingDonorHistory(std::size_t streams, std::size_t batc
 TrainingDonorSource resolve_training_donor(const mmltk::backend::data::DatasetLoader& loader, const TrainingDonorDescriptor& descriptor) {
  TrainingDonorSource result;
  if (!descriptor.valid) return result;
- const auto annotations=donor_instance(loader,descriptor);
- const auto& instance=annotations.labels[descriptor.annotation_index];
- result.custody=annotations.custody;
+ const auto annotations = donor_instance(loader, descriptor);
+ const auto& instance = annotations.labels[descriptor.annotation_index];
+ result.custody = annotations.custody;
  result.support = annotations.instance_rle(instance);
  result.joints = annotations.instance_joints(descriptor.annotation_index);
  const auto source_box = augmentation_instance_box(instance, loader.image_width(), loader.image_height());

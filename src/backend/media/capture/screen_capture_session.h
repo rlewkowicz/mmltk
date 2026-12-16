@@ -47,13 +47,13 @@ struct ScreenFrame final {
  std::uint64_t format_epoch{};
  ScreenDmaFormat format{};
  std::uint32_t spa_format{};
- std::array<std::uint32_t,4> color{}; // range, primaries, transfer, matrix
+ std::array<std::uint32_t, 4> color{};  // range, primaries, transfer, matrix
  SourceRate rate{};
  std::uint8_t bytes_per_pixel{};
  bool bgr{}, neutral{};
  std::uint32_t plane_count{};
  std::array<ScreenPlane, 4> planes{};
- std::stop_token withdrawn,route_withdrawn;
+ std::stop_token withdrawn, route_withdrawn;
  std::optional<frameworks::gpu::CaptureDmaProof> proof;
 };
 class ScreenFrameLease final {
@@ -90,10 +90,10 @@ struct ScreenCaptureOptions final {
  std::string bus_address;
  SourceArrivalListener arrival{};
  bool require_dma{};
- std::function<void(std::string)> bind_dma;
- std::stop_token withdrawn;
- std::optional<frameworks::gpu::CaptureDmaProof> proof;
- std::function<bool()> observing;
+ std::function<void(std::string)> bind_dma{};
+ std::stop_token withdrawn{};
+ std::optional<frameworks::gpu::CaptureDmaProof> proof{};
+ std::function<bool()> observing{};
 };
 // One authorized monitor and one owner thread. Start returns immediately. State/frame
 // changes wake the supplied listener; it must only signal its consumer. A zero sequence

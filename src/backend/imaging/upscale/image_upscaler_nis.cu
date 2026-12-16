@@ -35,7 +35,8 @@ constexpr std::uint32_t kThreads = 256U;
 }
 __device__ __forceinline__ float3 source_pixel(const void* source, const frameworks::gpu::ImagePlaneDescriptor input, const std::uint32_t x, const std::uint32_t y) {
  constexpr float kByteScale = 1.0F / 255.0F;
- return make_float3(input.channel(source,x,y,0)*kByteScale, input.channel(source,x,y,1)*kByteScale, input.channel(source,x,y,2)*kByteScale);
+ return make_float3(
+  static_cast<float>(input.channel(source, x, y, 0)) * kByteScale, static_cast<float>(input.channel(source, x, y, 1)) * kByteScale, static_cast<float>(input.channel(source, x, y, 2)) * kByteScale);
 }
 struct PixelThread {
  std::uint64_t index;
@@ -58,7 +59,7 @@ __device__ __forceinline__ std::uint8_t source_alpha_byte(const void* source, co
  const std::uint32_t source_y = config.crop_y + nearest_source_coordinate(y, config.crop_height, config.output_height);
  auto input = config.input;
  input.pitch_bytes = pitch;
- return input.channel(source,source_x,source_y,3);
+ return input.channel(source, source_x, source_y, 3);
 }
 __global__ void horizontal_kernel(const void* source, const std::size_t source_pitch, HalfRgba* horizontal, const Configuration config) {
  PixelThread pixel;

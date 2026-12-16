@@ -51,7 +51,7 @@ FilledCaptureSlotLease& FilledCaptureSlotLease::operator=(FilledCaptureSlotLease
  short_frame_ = other.short_frame_;
  transport_ = other.transport_;
  source_ = std::move(other.source_);
- conversion_=std::move(other.conversion_);
+ conversion_ = std::move(other.conversion_);
  other.reset();
  return *this;
 }
@@ -74,7 +74,7 @@ void FilledCaptureSlotLease::reset() noexcept {
  short_frame_ = false;
  transport_ = CaptureTransport::V4l2;
  source_ = {};
- conversion_={};
+ conversion_ = {};
 }
 FilledCaptureSlotLease FilledCaptureSlotLeaseAuthority::Create(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,
  const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame,

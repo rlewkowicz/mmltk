@@ -404,29 +404,29 @@ extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes
 namespace mmltk::backend::media::live {
 namespace {
 using test_support::LiveAnalysisFixture;
-TEST_CASE("Desktop DMA eligibility follows the actual transferred source through replacement","[live][dma_capture]") {
+TEST_CASE("Desktop DMA eligibility follows the actual transferred source through replacement", "[live][dma_capture]") {
  DeviceFrameMetadata selected{};
- selected.capture.identity={2,1};
- selected.arrival={2,1};
- selected.desktop_transfer(true,true);
+ selected.capture.identity = {2, 1};
+ selected.arrival = {2, 1};
+ selected.desktop_transfer(true, true);
  CHECK_FALSE(selected.physical_capture);
- selected.arrival.ordinal=2;
- selected.desktop_transfer(true,false);
+ selected.arrival.ordinal = 2;
+ selected.desktop_transfer(true, false);
  REQUIRE(selected.physical_capture);
- selected.arrival.ordinal=3;
- selected.desktop_transfer(true,true);
+ selected.arrival.ordinal = 3;
+ selected.desktop_transfer(true, true);
  CHECK_FALSE(selected.physical_capture);
- selected.arrival.ordinal=4;
- selected.desktop_transfer(true,false);
+ selected.arrival.ordinal = 4;
+ selected.desktop_transfer(true, false);
  DeviceFrameView view{};
- static_cast<DeviceFrameMetadata&>(view)=selected;
+ static_cast<DeviceFrameMetadata&>(view) = selected;
  CHECK(DeviceFrameMetadata::From(view).physical_capture);
- selected.capture.preview=true;
- selected.desktop_transfer(true,false);
+ selected.capture.preview = true;
+ selected.desktop_transfer(true, false);
  CHECK_FALSE(selected.physical_capture);
- selected={};
+ selected = {};
  CHECK_FALSE(selected.physical_capture);
- selected.desktop_transfer(false,false);
+ selected.desktop_transfer(false, false);
  CHECK_FALSE(selected.physical_capture);
 }
 LiveAssistLayer additive_color_layer(LiveAssistLayer layer) {
@@ -997,9 +997,7 @@ public:
  ml::runtime::AnalysisInput binding{};
  std::function<ml::runtime::CapturedAnalysis(ml::runtime::AnalysisAnnotationStorage)> capture;
  ml::runtime::AnalysisInput AcquireInput(std::uintptr_t) override { return binding; }
- ml::runtime::CapturedAnalysis Capture(const ml::runtime::AnalysisInput&, ml::runtime::AnalysisAnnotationStorage output) override {
-  return capture(std::move(output));
- }
+ ml::runtime::CapturedAnalysis Capture(const ml::runtime::AnalysisInput&, ml::runtime::AnalysisAnnotationStorage output) override { return capture(std::move(output)); }
  std::function<void()> verify_selection;
  bool startup_primed{};
  bool primed() const noexcept override { return startup_primed; }
@@ -1374,8 +1372,8 @@ TEST_CASE("Settled RF-DETR treatment preserves transient changes and confirmed o
  work.scores.rank = 3;
  work.input_resolution = 0;
  CHECK_FALSE(crop.record_ranking(work));
- auto owned_window=std::make_unique<Analysis::Window>();
- auto& w=*owned_window;
+ auto owned_window = std::make_unique<Analysis::Window>();
+ auto& w = *owned_window;
  Analysis::Treatment t{.model = 8, .installation = 6, .count = 1};
  w.observe(t, {4, 1, 10}, 14, 15, true);
  auto changed = t;
@@ -1781,7 +1779,7 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
   const auto& frame = observation->frame;
   const auto status = observation->expired ? LivePresentationStatus::Lost : LivePresentationStatus::Presented;
   display.presented(timing, {frame.session, frame.revision, stamp, status, frame.peer, frame.texture, 5 * ms, 6 * ms, frame.surface, frame.publication}, 7 * ms);
-  CHECK(frame.publication==(observation->expired ? 0U : texture+1000U));
+  CHECK(frame.publication == (observation->expired ? 0U : texture + 1000U));
   display.merge(facts);
  };
  frames.Remember({1, 4, 8, 2, 1, 1001});
@@ -1790,7 +1788,7 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
  CHECK_FALSE(frames.Observe(1, 3 * ms));
  // Only the selected wrapper reaches Wayland. More than one table of ready
  // candidates can coalesce without producing a physical observation.
- for (std::uint64_t id = 2; id <= 140; ++id) frames.Remember({id, 4, 8, 2, 1, id+1000});
+ for (std::uint64_t id = 2; id <= 140; ++id) frames.Remember({id, 4, 8, 2, 1, id + 1000});
  physical(140, 4 * ms);
  CHECK(timing.screen.samples == 1);
  CHECK_FALSE(timing.screen_window_incomplete);
@@ -1980,7 +1978,7 @@ TEST_CASE("Camera prefers full-color BGR when both BGR and NV12 are available", 
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
- config.capture.selection.clean_order=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
+ config.capture.selection.clean_order = GENERATE(gpu::SourceChannels::Bgr, gpu::SourceChannels::Rgb);
  config.capture.rate_cap = {cap, 1};
  config.capture.device_api = {&driver, [](void* context, int fd, unsigned long operation, void* argument) noexcept {
   auto& device = *static_cast<Driver*>(context);
@@ -2028,7 +2026,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
- config.capture.selection.clean_order=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
+ config.capture.selection.clean_order = GENERATE(gpu::SourceChannels::Bgr, gpu::SourceChannels::Rgb);
  const auto topology = common::system::NumaTopology::Capture();
  config.capture.execution = gpu::resolve_device_execution(0, topology);
  if (cpus != CpuSet::Available) {
@@ -2603,18 +2601,18 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  CHECK(roi->visibility_stamp == first->visibility_stamp);
  CHECK(roi->admission_owner == first->admission_owner);
  {
-  auto replacement=cropped;
-  replacement.crop_regions={{25,27,2,5},{27,27,3,5},{30,27,2,5}};
-  auto revised=crop_device_frame(roi,replacement);
+  auto replacement = cropped;
+  replacement.crop_regions = {{25, 27, 2, 5}, {27, 27, 3, 5}, {30, 27, 2, 5}};
+  auto revised = crop_device_frame(roi, replacement);
   REQUIRE(revised);
-  CHECK(revised->pixels==roi->pixels);
-  CHECK(revised->capture==replacement);
-  CHECK(roi->capture==cropped);
-  std::swap(replacement.crop_regions[0],replacement.crop_regions[1]);
-  auto reordered=crop_device_frame(revised,replacement);
+  CHECK(revised->pixels == roi->pixels);
+  CHECK(revised->capture == replacement);
+  CHECK(roi->capture == cropped);
+  std::swap(replacement.crop_regions[0], replacement.crop_regions[1]);
+  auto reordered = crop_device_frame(revised, replacement);
   REQUIRE(reordered);
-  CHECK(reordered->capture==replacement);
-  CHECK(reordered->source==roi->source);
+  CHECK(reordered->capture == replacement);
+  CHECK(reordered->source == roi->source);
  }
  CHECK(roi->pixels == first->pixels + 27 * first->pitch_bytes + 25 * 3);
  CHECK(roi->remaining_bytes() == first->allocation_bytes - (roi->pixels - first->pixels));
@@ -4291,8 +4289,8 @@ TEST_CASE("Model warm-up follows the installed provider across stationary input,
  CHECK(observations[7] >= 1);
  CHECK(observations[8] == 1);
 }
-TEST_CASE("Forward clocks span the joined detector only and retain capture failure order","[live][cuda][planes]") {
- namespace runtime=ml::runtime;
+TEST_CASE("Forward clocks span the joined detector only and retain capture failure order", "[live][cuda][planes]") {
+ namespace runtime = ml::runtime;
  // 100 ns of preparation and a long trailing selection are outside the
  // product span. Changing postprocessing shifts neither detector endpoint.
  for (std::uint64_t trailing : {0U, 20000U}) {
@@ -4321,17 +4319,17 @@ TEST_CASE("Forward clocks span the joined detector only and retain capture failu
  REQUIRE(skewed.include(runtime::DetectorExecution::Correlate(1120, 1360, 1450, 2760)));
  CHECK(skewed.duration_estimated());
  CHECK_FALSE(runtime::DetectorExecution::Correlate(1100, 1240, 1450, 0).valid());
- CHECK_FALSE(runtime::DetectorExecution::Correlate(123,200,199,300).valid());
- const auto original=std::make_exception_ptr(std::invalid_argument("output mapping"));
- const auto cleanup=std::make_exception_ptr(runtime::CudaOperationError(cudaErrorIllegalAddress,"cleanup"));
- CHECK_THROWS_AS(runtime::finish_capture(original,{},runtime::runtime_physical_failure),std::invalid_argument);
+ CHECK_FALSE(runtime::DetectorExecution::Correlate(123, 200, 199, 300).valid());
+ const auto original = std::make_exception_ptr(std::invalid_argument("output mapping"));
+ const auto cleanup = std::make_exception_ptr(runtime::CudaOperationError(cudaErrorIllegalAddress, "cleanup"));
+ CHECK_THROWS_AS(runtime::finish_capture(original, {}, runtime::runtime_physical_failure), std::invalid_argument);
  try {
-  runtime::finish_capture(original,cleanup,runtime::runtime_physical_failure);
+  runtime::finish_capture(original, cleanup, runtime::runtime_physical_failure);
   FAIL("Independent cleanup failure was lost");
  } catch (const gpu::ImageStreamExecutionFailure& failed) {
-  CHECK(failed.primary()==original);
-  CHECK(failed.secondary()==cleanup);
-  CHECK(runtime::runtime_physical_failure(std::current_exception())==cudaErrorIllegalAddress);
+  CHECK(failed.primary() == original);
+  CHECK(failed.secondary() == cleanup);
+  CHECK(runtime::runtime_physical_failure(std::current_exception()) == cudaErrorIllegalAddress);
  }
 }
 auto single_detection_planes(ml::runtime::AnalysisAnnotationStorage& output, cudaStream_t stream) {
@@ -4348,70 +4346,72 @@ auto single_detection_planes(ml::runtime::AnalysisAnnotationStorage& output, cud
  REQUIRE(bytes <= sizeof(*planes));
  return planes;
 }
-TEST_CASE("A host dependency in the second Live crop retires the entire proposed graph and preserves final inputs","[live][cuda][planes][dma_capture]") {
+TEST_CASE("A host dependency in the second Live crop retires the entire proposed graph and preserves final inputs", "[live][cuda][planes][dma_capture]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- namespace runtime=ml::runtime;
- testsupport::ScopedTestStream first(0),second(0);
- const std::array streams{first.get(),second.get()};
- auto producer=std::make_shared<testsupport::ScopedTestStream>(0);
- const auto original=single_pixel_input(producer,1,{},{1,1,1,1});
- auto frame=std::make_shared<DeviceFrameView>(*original);
- auto pixels=testsupport::allocate_cuda_test_object<std::array<std::uint8_t,6>>();
- frame->pixels=frame->allocation_base=reinterpret_cast<CUdeviceptr>(pixels.get());
- frame->pitch_bytes=frame->allocation_bytes=6;
- frame->width=frame->region.width=frame->allocation_extent.width=frame->initialized_extent.width=2;
- frame->capture.sampled.width=frame->capture.source_extent.width=2;
- frame->capture.crop_regions={{0,0,1,1},{1,0,1,1}};
- REQUIRE(cudaMemsetAsync(pixels.get(),255,6,producer->get())==cudaSuccess);
- REQUIRE(cudaEventRecord(frame->ready,producer->get())==cudaSuccess);
+ namespace runtime = ml::runtime;
+ testsupport::ScopedTestStream first(0), second(0);
+ const std::array streams{first.get(), second.get()};
+ auto producer = std::make_shared<testsupport::ScopedTestStream>(0);
+ const auto original = single_pixel_input(producer, 1, {}, {1, 1, 1, 1});
+ auto frame = std::make_shared<DeviceFrameView>(*original);
+ auto pixels = testsupport::allocate_cuda_test_object<std::array<std::uint8_t, 6>>();
+ frame->pixels = frame->allocation_base = reinterpret_cast<CUdeviceptr>(pixels.get());
+ frame->pitch_bytes = frame->allocation_bytes = 6;
+ frame->width = frame->region.width = frame->allocation_extent.width = frame->initialized_extent.width = 2;
+ frame->capture.sampled.width = frame->capture.source_extent.width = 2;
+ frame->capture.crop_regions = {{0, 0, 1, 1}, {1, 0, 1, 1}};
+ REQUIRE(cudaMemsetAsync(pixels.get(), 255, 6, producer->get()) == cudaSuccess);
+ REQUIRE(cudaEventRecord(frame->ready, producer->get()) == cudaSuccess);
  REQUIRE(frame->valid());
- auto tensors=testsupport::allocate_cuda_test_object<std::array<float,6>>();
+ auto tensors = testsupport::allocate_cuda_test_object<std::array<float, 6>>();
  struct Scratch {
   cudaGraph_t graph{};
   std::int64_t host{-1};
-  std::shared_ptr<std::int64_t> count=testsupport::allocate_cuda_test_object<std::int64_t>();
-  ~Scratch(){if (graph) static_cast<void>(cudaGraphDestroy(graph));}
+  std::shared_ptr<std::int64_t> count = testsupport::allocate_cuda_test_object<std::int64_t>();
+  ~Scratch() {
+   if (graph) static_cast<void>(cudaGraphDestroy(graph));
+  }
  };
- std::array<std::weak_ptr<Scratch>,2> scratch;
- std::array<std::shared_ptr<runtime::AnalysisProvider>,2> providers;
- std::array<runtime::AnalysisAnnotationStorage,2> output;
+ std::array<std::weak_ptr<Scratch>, 2> scratch;
+ std::array<std::shared_ptr<runtime::AnalysisProvider>, 2> providers;
+ std::array<runtime::AnalysisAnnotationStorage, 2> output;
  const std::array planes{single_detection_planes(output[0], first.get()), single_detection_planes(output[1], first.get())};
  REQUIRE(planes[0].get() != planes[1].get());
  unsigned captured{};
  bool executed{}, host_dependency = true;
- for (unsigned i=0;i<2;++i) {
-  auto provider=std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(streams[i]),true);
-  provider->binding={.tensor={reinterpret_cast<float*>(tensors.get())+3*i,3*sizeof(float),{4,{1,3,1,1}}},.stddev={1,1,1}};
-  output[i].source_region={i,0,1,1};
-  provider->capture=[&,i](runtime::AnalysisAnnotationStorage destination) {
-   auto data=std::make_shared<Scratch>();
-   scratch[i]=data;
+ for (unsigned i = 0; i < 2; ++i) {
+  auto provider = std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(streams[i]), true);
+  provider->binding = {.tensor = {reinterpret_cast<float*>(tensors.get()) + 3 * i, 3 * sizeof(float), {4, {1, 3, 1, 1}}}, .stddev = {1, 1, 1}};
+  output[i].source_region = {i, 0, 1, 1};
+  provider->capture = [&, i](runtime::AnalysisAnnotationStorage destination) {
+   auto data = std::make_shared<Scratch>();
+   scratch[i] = data;
    ++captured;
-   const auto stream=streams[i];
-   REQUIRE(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal)==cudaSuccess);
-   REQUIRE(cudaMemsetAsync(data->count.get(),0,sizeof(std::int64_t),stream)==cudaSuccess);
-   if (i && host_dependency) REQUIRE(cudaLaunchHostFunc(stream,[](void* address){*static_cast<bool*>(address)=true;},&executed)==cudaSuccess);
-   REQUIRE(cudaStreamEndCapture(stream,&data->graph)==cudaSuccess);
-   destination.count.PublishPending(data->count.get(),&data->host,data,1);
-   const auto definition=reinterpret_cast<std::uintptr_t>(data->graph);
-   return runtime::CapturedAnalysis{definition,definition,data,std::move(destination)};
+   const auto stream = streams[i];
+   REQUIRE(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess);
+   REQUIRE(cudaMemsetAsync(data->count.get(), 0, sizeof(std::int64_t), stream) == cudaSuccess);
+   if (i && host_dependency) REQUIRE(cudaLaunchHostFunc(stream, [](void* address) { *static_cast<bool*>(address) = true; }, &executed) == cudaSuccess);
+   REQUIRE(cudaStreamEndCapture(stream, &data->graph) == cudaSuccess);
+   destination.count.PublishPending(data->count.get(), &data->host, data, 1);
+   const auto definition = reinterpret_cast<std::uintptr_t>(data->graph);
+   return runtime::CapturedAnalysis{definition, definition, data, std::move(destination)};
   };
-  providers[i]=std::move(provider);
+  providers[i] = std::move(provider);
  }
  LiveGpuPipeline pipeline;
- for (unsigned generation:{1U,1U,2U}) {
-  REQUIRE(pipeline.Prepare(frame,generation,0,providers,streams,output));
-  CHECK(captured==generation*2);
+ for (unsigned generation : {1U, 1U, 2U}) {
+  REQUIRE(pipeline.Prepare(frame, generation, 0, providers, streams, output));
+  CHECK(captured == generation * 2);
   CHECK(scratch[0].expired());
   CHECK(scratch[1].expired());
   CHECK_FALSE(pipeline.Captured());
   CHECK_FALSE(pipeline.CanPublish(frame));
   CHECK_FALSE(pipeline.facts().reason.empty());
-  pipeline.Submit(*frame,streams);
-  for (const auto stream:streams) REQUIRE(cudaStreamSynchronize(stream)==cudaSuccess);
-  std::array<float,6> actual{};
-  REQUIRE(cudaMemcpy(actual.data(),tensors.get(),sizeof(actual),cudaMemcpyDeviceToHost)==cudaSuccess);
-  CHECK(std::ranges::all_of(actual,[](float value){return value==1.F;}));
+  pipeline.Submit(*frame, streams);
+  for (const auto stream : streams) REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+  std::array<float, 6> actual{};
+  REQUIRE(cudaMemcpy(actual.data(), tensors.get(), sizeof(actual), cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(std::ranges::all_of(actual, [](float value) { return value == 1.F; }));
   CHECK_FALSE(executed);
  }
  // A fully capturable slot reads one scalar from each crop, including empty products.
@@ -4441,134 +4441,137 @@ TEST_CASE("A host dependency in the second Live crop retires the entire proposed
   try {
    static_cast<void>(pipeline.Finish(output));
    FAIL("The second count readback failure was lost");
-  } catch (const gpu::CudaError& failure) {
-   CHECK(failure.status() == cudaErrorInvalidResourceHandle);
-  }
+  } catch (const gpu::CudaError& failure) { CHECK(failure.status() == cudaErrorInvalidResourceHandle); }
   CHECK(activity.count_readback_bytes == sizeof(std::int64_t));
   for (const auto& branch : scratch) CHECK_FALSE(branch.expired());
   REQUIRE(cudaStreamSynchronize(first.get()) == cudaSuccess);
  }
  // Once an output capture is attempted, ordinary model, allocation and
  // incomplete-result failures cannot turn into an unsupported route.
- auto failing=std::static_pointer_cast<PlaneTestProvider>(providers[1]);
- failing->capture=[](auto)->runtime::CapturedAnalysis{throw std::bad_alloc{};};
- CHECK_THROWS_AS(pipeline.Prepare(frame,3,0,providers,streams,output),std::bad_alloc);
- failing->capture=[](auto)->runtime::CapturedAnalysis{throw std::invalid_argument("missing plane");};
- CHECK_THROWS_AS(pipeline.Prepare(frame,4,0,providers,streams,output),std::invalid_argument);
- failing->capture=[](auto){return runtime::CapturedAnalysis{};};
- CHECK_THROWS_AS(pipeline.Prepare(frame,5,0,providers,streams,output),std::runtime_error);
- failing->capture=[](auto){return runtime::CapturedAnalysis{.refusal="Unsupported selection node"};};
- REQUIRE(pipeline.Prepare(frame,6,0,providers,streams,output));
- CHECK(pipeline.facts().reason=="Unsupported selection node");
+ auto failing = std::static_pointer_cast<PlaneTestProvider>(providers[1]);
+ failing->capture = [](auto) -> runtime::CapturedAnalysis { throw std::bad_alloc{}; };
+ CHECK_THROWS_AS(pipeline.Prepare(frame, 3, 0, providers, streams, output), std::bad_alloc);
+ failing->capture = [](auto) -> runtime::CapturedAnalysis { throw std::invalid_argument("missing plane"); };
+ CHECK_THROWS_AS(pipeline.Prepare(frame, 4, 0, providers, streams, output), std::invalid_argument);
+ failing->capture = [](auto) { return runtime::CapturedAnalysis{}; };
+ CHECK_THROWS_AS(pipeline.Prepare(frame, 5, 0, providers, streams, output), std::runtime_error);
+ failing->capture = [](auto) { return runtime::CapturedAnalysis{.refusal = "Unsupported selection node"}; };
+ REQUIRE(pipeline.Prepare(frame, 6, 0, providers, streams, output));
+ CHECK(pipeline.facts().reason == "Unsupported selection node");
  // Rebinding the published source to final input storage would turn the
  // transform into an unordered destructive resize. Admission must fail.
- frame->pixels=frame->allocation_base=reinterpret_cast<CUdeviceptr>(tensors.get());
- REQUIRE_THROWS_AS(pipeline.Prepare(frame,2,0,providers,streams,output),std::invalid_argument);
- REQUIRE(pipeline.Close()==cudaSuccess);
+ frame->pixels = frame->allocation_base = reinterpret_cast<CUdeviceptr>(tensors.get());
+ REQUIRE_THROWS_AS(pipeline.Prepare(frame, 2, 0, providers, streams, output), std::invalid_argument);
+ REQUIRE(pipeline.Close() == cudaSuccess);
 }
-TEST_CASE("A selected plane mismatch fails Live device qualification and keeps the host entry","[live][cuda][planes][dma_capture]") {
+TEST_CASE("A selected plane mismatch fails Live device qualification and keeps the host entry", "[live][cuda][planes][dma_capture]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
- namespace runtime=ml::runtime;
- auto producer=std::make_shared<testsupport::ScopedTestStream>(0);
+ namespace runtime = ml::runtime;
+ auto producer = std::make_shared<testsupport::ScopedTestStream>(0);
  testsupport::ScopedTestStream analysis;
  const std::array commands{analysis.get()};
  std::shared_ptr admission{testsupport::allocate_cuda_test_object<detail::DeviceFrameAdmission>()};
- REQUIRE(cudaMemsetAsync(admission.get(),0,sizeof(*admission),producer->get())==cudaSuccess);
- auto frame=single_pixel_input(producer,1,std::array<std::uint8_t,3>{1,1,1},{1,1,1,1},admission);
- auto tensor=testsupport::allocate_cuda_test_object<std::array<float,3>>();
- auto count=testsupport::allocate_cuda_test_object<std::int64_t>();
- const std::int64_t one=1;
- REQUIRE(cudaMemcpy(count.get(),&one,sizeof(one),cudaMemcpyHostToDevice)==cudaSuccess);
- auto provider=std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(analysis.get()),false);
- provider->binding={.tensor={tensor.get(),sizeof(*tensor),{4,{1,3,1,1}}},.stddev={1,1,1}};
- std::array<std::shared_ptr<runtime::AnalysisProvider>,1> providers{provider};
- std::array<runtime::AnalysisAnnotationStorage,1> products;
- auto& output=products[0];
- output.source_region={0,0,1,1};
+ REQUIRE(cudaMemsetAsync(admission.get(), 0, sizeof(*admission), producer->get()) == cudaSuccess);
+ auto frame = single_pixel_input(producer, 1, std::array<std::uint8_t, 3>{1, 1, 1}, {1, 1, 1, 1}, admission);
+ auto tensor = testsupport::allocate_cuda_test_object<std::array<float, 3>>();
+ auto count = testsupport::allocate_cuda_test_object<std::int64_t>();
+ const std::int64_t one = 1;
+ REQUIRE(cudaMemcpy(count.get(), &one, sizeof(one), cudaMemcpyHostToDevice) == cudaSuccess);
+ auto provider = std::make_shared<PlaneTestProvider>(reinterpret_cast<std::uintptr_t>(analysis.get()), false);
+ provider->binding = {.tensor = {tensor.get(), sizeof(*tensor), {4, {1, 3, 1, 1}}}, .stddev = {1, 1, 1}};
+ std::array<std::shared_ptr<runtime::AnalysisProvider>, 1> providers{provider};
+ std::array<runtime::AnalysisAnnotationStorage, 1> products;
+ auto& output = products[0];
+ output.source_region = {0, 0, 1, 1};
  const auto planes = single_detection_planes(output, analysis.get());
  auto* values = reinterpret_cast<std::uint64_t*>(planes.get());
  struct Graph {
   cudaGraph_t definition{};
   std::int64_t readback{};
-  ~Graph(){if(definition) static_cast<void>(cudaGraphDestroy(definition));}
+  ~Graph() {
+   if (definition) static_cast<void>(cudaGraphDestroy(definition));
+  }
  };
- provider->capture=[&](runtime::AnalysisAnnotationStorage selected) {
-  auto graph=std::make_shared<Graph>();
-  REQUIRE(cudaStreamBeginCapture(analysis.get(),cudaStreamCaptureModeThreadLocal)==cudaSuccess);
+ provider->capture = [&](runtime::AnalysisAnnotationStorage selected) {
+  auto graph = std::make_shared<Graph>();
+  REQUIRE(cudaStreamBeginCapture(analysis.get(), cudaStreamCaptureModeThreadLocal) == cudaSuccess);
   // A changing initialized plane must fail parity even with equal counts.
-  REQUIRE(detail::stamp_frame(values,analysis.get())==cudaSuccess);
-  REQUIRE(cudaStreamEndCapture(analysis.get(),&graph->definition)==cudaSuccess);
-  selected.count.PublishPending(count.get(),&graph->readback,graph,1);
-  const auto handle=reinterpret_cast<std::uintptr_t>(graph->definition);
-  return runtime::CapturedAnalysis{handle,handle,graph,std::move(selected)};
+  REQUIRE(detail::stamp_frame(values, analysis.get()) == cudaSuccess);
+  REQUIRE(cudaStreamEndCapture(analysis.get(), &graph->definition) == cudaSuccess);
+  selected.count.PublishPending(count.get(), &graph->readback, graph, 1);
+  const auto handle = reinterpret_cast<std::uintptr_t>(graph->definition);
+  return runtime::CapturedAnalysis{handle, handle, graph, std::move(selected)};
  };
  LiveGpuPipeline pipeline;
- REQUIRE(pipeline.Prepare(frame,1,0,providers,commands,products));
+ REQUIRE(pipeline.Prepare(frame, 1, 0, providers, commands, products));
  REQUIRE(pipeline.Captured());
- REQUIRE(pipeline.facts().qualification==LiveQualification::ParityFailure);
+ REQUIRE(pipeline.facts().qualification == LiveQualification::ParityFailure);
  REQUIRE_FALSE(pipeline.CanPublish(frame));
- pipeline.Submit(*frame,commands);
+ pipeline.Submit(*frame, commands);
  REQUIRE(pipeline.Finish(products).valid());
- CHECK(output.count.value()==1);
+ CHECK(output.count.value() == 1);
  CHECK_FALSE(pipeline.facts().device_launched);
- REQUIRE(pipeline.Close()==cudaSuccess);
+ REQUIRE(pipeline.Close() == cudaSuccess);
 }
-TEST_CASE("Live admits exactly ten newer validated source frames independently of elapsed age","[live][cuda][planes][dma_capture]") {
+TEST_CASE("Live admits exactly ten newer validated source frames independently of elapsed age", "[live][cuda][planes][dma_capture]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  StartupOwner commands;
- auto config=commands.AnalyzerConfiguration();
- auto producer=std::make_shared<testsupport::ScopedTestStream>(0);
- auto release=std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ auto config = commands.AnalyzerConfiguration();
+ auto producer = std::make_shared<testsupport::ScopedTestStream>(0);
+ auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
  testsupport::TestNotification changed;
  testsupport::TestGate active("settle first generation");
  std::atomic_uint submissions{};
  std::atomic_uint64_t paired{};
- config.detection_completed=[&](auto completion){
-  paired=completion->frame().sequence;
+ config.detection_completed = [&](auto completion) {
+  paired = completion->frame().sequence;
   testsupport::TestNotification::Notify(&changed);
  };
- LiveAnalyzerWorker worker(config,[&]{testsupport::TestNotification::Notify(&changed);},{0});
- testsupport::ScopedTestCleanup stop([&]{active.Release();worker.stop();});
- worker.replace([&](auto lane,std::stop_token) {
-  auto provider=std::make_shared<PlaneTestProvider>(lane.native_handle,false,&submissions,false,[&](LiveFrameId id) {
-   if (id.sequence==1) active.receipt().ArriveAndWait();
+ LiveAnalyzerWorker worker(config, [&] { testsupport::TestNotification::Notify(&changed); }, {0});
+ testsupport::ScopedTestCleanup stop([&] {
+  active.Release();
+  worker.stop();
+ });
+ worker.replace([&](auto lane, std::stop_token) {
+  auto provider = std::make_shared<PlaneTestProvider>(lane.native_handle, false, &submissions, false, [&](LiveFrameId id) {
+   if (id.sequence == 1) active.receipt().ArriveAndWait();
   });
-  provider->startup_primed=true;
+  provider->startup_primed = true;
   return provider;
- },release);
- const auto accept=[&](std::uint64_t n){
-  const capture::SourceArrival arrival{1,n,1,1};
+ }, release);
+ const auto accept = [&](std::uint64_t n) {
+  const capture::SourceArrival arrival{1, n, 1, 1};
   worker.arrived(arrival);
-  worker.offer(single_pixel_input(producer,n,{},arrival));
+  worker.offer(single_pixel_input(producer, n, {}, arrival));
  };
  accept(1);
  REQUIRE(active.WaitEntered(std::chrono::seconds(10)));
  accept(2);
  accept(3);
  accept(4);
- worker.arrived({1,12,2,2});
+ worker.arrived({1, 12, 2, 2});
  active.Release();
- REQUIRE(changed.Wait([&]{return paired==4 && worker.latest_completed().source();},std::chrono::seconds(10)));
- const auto result=worker.latest_completed();
- REQUIRE(result.completion->frame()==LiveFrameId{1,4});
- REQUIRE(result.source()->arrival.ordinal==4);
- CHECK(submissions.load()==2);
- worker.arrived({1,14,3,3});
+ REQUIRE(changed.Wait([&] { return paired == 4 && worker.latest_completed().source(); }, std::chrono::seconds(10)));
+ const auto result = worker.latest_completed();
+ REQUIRE(result.completion->frame() == LiveFrameId{1, 4});
+ REQUIRE(result.source()->arrival.ordinal == 4);
+ CHECK(submissions.load() == 2);
+ worker.arrived({1, 14, 3, 3});
  CHECK(worker.display(result));
- worker.arrived({1,15,4,4});
+ worker.arrived({1, 15, 4, 4});
  CHECK_FALSE(worker.display(result));
  CHECK_FALSE(worker.latest_completed().source());
- CHECK(result.source()->frame==result.completion->frame());
- worker.configure(false,{});
+ CHECK(result.source()->frame == result.completion->frame());
+ worker.configure(false, {});
  accept(16);
  CHECK_FALSE(worker.display(result));
  worker.reset_input();
- worker.configure(true,{});
+ worker.configure(true, {});
  accept(17);
- REQUIRE(changed.Wait([&]{return paired==17 && worker.latest_completed().source();},std::chrono::seconds(10)));
- CHECK(submissions.load()==3);
- CHECK(worker.latest_completed().generation()!=result.generation());
- CHECK(release->status()==cudaSuccess);
+ REQUIRE(changed.Wait([&] { return paired == 17 && worker.latest_completed().source(); }, std::chrono::seconds(10)));
+ CHECK(submissions.load() == 3);
+ CHECK(worker.latest_completed().generation() != result.generation());
+ CHECK(release->status() == cudaSuccess);
 }
 TEST_CASE("Live publication checks the admitted Directory catalog independently of detection count", "[live][collection][catalog]") {
  ml::runtime::AnalysisCatalog catalog;
@@ -6059,7 +6062,7 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
  REQUIRE(fixture.transfer.close().ok());
 }
 TEST_CASE("Monitor coordinate identity follows the selected source and its oriented pixels") {
- LiveRegion region({800, 700}, LiveSource::Screen, kDefaultLiveCrop, {{0,0,kDefaultLiveCrop}});
+ LiveRegion region({800, 700}, LiveSource::Screen, kDefaultLiveCrop, {{0, 0, kDefaultLiveCrop}});
  capture::ScreenGeometry source{{17, 1}, 1920, 1080, {0, 0, 1920, 1080}, 0};
  REQUIRE(region.observe(source));
  CHECK(region.facts().default_crop == VisualRegion{640, 220, 640, 640});
@@ -6090,7 +6093,7 @@ TEST_CASE("Monitor coordinate identity follows the selected source and its orien
  CHECK_FALSE(region.facts().previous_crop);
  CHECK(region.facts().crop_refusal.has_value());
  REQUIRE(region.facts().rejected_placements.size() == 1);
- CHECK(region.facts().rejected_placements.front().extent == VisualExtent{500,200});
+ CHECK(region.facts().rejected_placements.front().extent == VisualExtent{500, 200});
  CHECK_FALSE(region.edit(CancelLiveCrop{}));
  CHECK(region.facts().default_crop == VisualRegion{0, 0, 400, 300});
  CHECK_FALSE(region.edit(LiveCrop{first, {{0, 0, 2, 2}}}));
@@ -6113,7 +6116,7 @@ TEST_CASE("Camera regions start at full source and invalidate drafts when the so
  REQUIRE(region.edit(LiveCrop{original, {{901, 221, 641, 479}}}));
  CHECK(region.output().extent == VisualExtent{641, 479});
  CHECK_FALSE(region.output().capture.preview);
- CHECK(region.facts().previous_crop == VisualRegion{0,0,1920,1080});
+ CHECK(region.facts().previous_crop == VisualRegion{0, 0, 1920, 1080});
  REQUIRE(region.observe({17, 3}, {800, 600}));
  CHECK(region.facts().crop_refusal.has_value());
  CHECK_FALSE(region.facts().previous_crop);
@@ -6160,10 +6163,10 @@ TEST_CASE("Live crop layouts retain centered offsets and atomically edit and und
  CHECK(region.facts().regions == initial.regions);
 }
 TEST_CASE("Live keeps rejected signed crops editable and commits full source without freezing dimensions", "[live][crop][dma_capture]") {
- const std::vector<LiveCropPlacement> invalid{{0,0,{500,500}},{-490,0,{500,500}},{INT32_MAX,0,{UINT32_MAX,500}},{0,INT32_MIN,{0,1}}};
- LiveRegion region({1920,1080},LiveSource::VideoDevice,kDefaultLiveCrop,invalid);
+ const std::vector<LiveCropPlacement> invalid{{0, 0, {500, 500}}, {-490, 0, {500, 500}}, {INT32_MAX, 0, {UINT32_MAX, 500}}, {0, INT32_MIN, {0, 1}}};
+ LiveRegion region({1920, 1080}, LiveSource::VideoDevice, kDefaultLiveCrop, invalid);
  REQUIRE(region.edit(CancelLiveCrop{}));
- REQUIRE(region.observe({5,1},{1920,1080}));
+ REQUIRE(region.observe({5, 1}, {1920, 1080}));
  const auto stale = region.facts().identity;
  CHECK(region.output().capture.preview);
  CHECK(region.facts().rejected_placements == invalid);
@@ -6171,13 +6174,13 @@ TEST_CASE("Live keeps rejected signed crops editable and commits full source wit
  const auto cancel = region.edit(CancelLiveCrop{});
  CHECK_FALSE(cancel);
  CHECK(cancel.message == *region.facts().crop_refusal);
- REQUIRE(region.observe({5,2},{1919,1079}));
+ REQUIRE(region.observe({5, 2}, {1919, 1079}));
  CHECK(region.facts().rejected_placements == invalid);
  CHECK(region.facts().regions.empty());
- CHECK_FALSE(region.edit(LiveCrop{stale,{}}));
- REQUIRE(region.observe({5,3},{1920,1080}));
+ CHECK_FALSE(region.edit(LiveCrop{stale, {}}));
+ REQUIRE(region.observe({5, 3}, {1920, 1080}));
  const auto id = region.facts().identity;
- const LiveCrop touching{id, {{710,290,500,500},{210,290,500,500},{1210,290,500,500}}};
+ const LiveCrop touching{id, {{710, 290, 500, 500}, {210, 290, 500, 500}, {1210, 290, 500, 500}}};
  auto overlap = touching;
  ++overlap.regions[1].x;
  CHECK_FALSE(region.edit(overlap));
@@ -6187,15 +6190,15 @@ TEST_CASE("Live keeps rejected signed crops editable and commits full source wit
  CHECK(region.facts().rejected_placements.empty());
  CHECK_FALSE(region.facts().previous_crop);
  REQUIRE(region.edit(BeginLiveCrop{}));
- REQUIRE(region.edit(LiveCrop{id,{}}));
+ REQUIRE(region.edit(LiveCrop{id, {}}));
  CHECK(region.facts().full_source);
- CHECK(region.facts().regions == std::vector<VisualRegion>{{0,0,1920,1080}});
+ CHECK(region.facts().regions == std::vector<VisualRegion>{{0, 0, 1920, 1080}});
  REQUIRE(region.edit(UndoLiveCrop{id}));
  CHECK(region.facts().regions == touching.regions);
  REQUIRE(region.edit(BeginLiveCrop{}));
- REQUIRE(region.edit(LiveCrop{id,{}}));
- REQUIRE(region.observe({5,4},{800,600}));
- CHECK(region.facts().committed == VisualRegion{0,0,800,600});
+ REQUIRE(region.edit(LiveCrop{id, {}}));
+ REQUIRE(region.observe({5, 4}, {800, 600}));
+ CHECK(region.facts().committed == VisualRegion{0, 0, 800, 600});
  CHECK(region.facts().full_source);
 }
 TEST_CASE("An empty Live request follows source geometry independently of authored full-size rectangles", "[live][crop][dma_capture]") {
@@ -6841,8 +6844,8 @@ TEST_CASE("Live crop engines submit together and stitch one retained frame", "[l
  const auto& view = frame.view();
  // Neighbouring crops have no shared pixels. Keep each outer stroke, both
  // mask interiors and the nested mask at x=12 in the first region.
- const auto points = spanning ? std::array{std::array{7U,25U,255U}, std::array{89U,25U,255U}, std::array{40U,25U,115U}, std::array{76U,25U,115U}, std::array{12U,25U,115U}}
-                              : std::array{std::array{19U,10U,255U}, std::array{35U,10U,255U}, std::array{24U,18U,115U}, std::array{76U,28U,115U}, std::array{40U,20U,115U}};
+ const auto points = spanning ? std::array{std::array{7U, 25U, 255U}, std::array{89U, 25U, 255U}, std::array{40U, 25U, 115U}, std::array{76U, 25U, 115U}, std::array{12U, 25U, 115U}}
+                              : std::array{std::array{19U, 10U, 255U}, std::array{35U, 10U, 255U}, std::array{24U, 18U, 115U}, std::array{76U, 28U, 115U}, std::array{40U, 20U, 115U}};
  for (const auto point : points) {
   CAPTURE(spanning, point);
   std::array<std::uint8_t, 4> pixel{};
@@ -6891,7 +6894,7 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
  config.source = LiveSource::Screen;
  config.composite_slots = 1;
  config.output_capacity = {64, 48};
- config.crop_placements = {{0,0,{64,48}}};
+ config.crop_placements = {{0, 0, {64, 48}}};
  config.screen_bus_address = desktop.bus_address();
  struct Signals {
   testsupport::TestNotification changed;
@@ -7889,41 +7892,40 @@ struct DetectionEvidence {
  std::int64_t count{};
 };
 LiveAnalysisProviderFactory generated_detector(std::shared_ptr<DetectionEvidence> device, unsigned passes) {
- namespace runtime=ml::runtime;
+ namespace runtime = ml::runtime;
  struct Graphs {
-  cudaGraph_t forward{},selection{};
+  cudaGraph_t forward{}, selection{};
   std::int64_t count{};
   ~Graphs() {
    if (selection) static_cast<void>(cudaGraphDestroy(selection));
    if (forward) static_cast<void>(cudaGraphDestroy(forward));
   }
  };
- std::shared_ptr input{testsupport::allocate_cuda_test_object<std::array<float,384*384*3>>()};
- REQUIRE(cudaMemset(device.get(),0,sizeof(*device))==cudaSuccess);
- return [device,input,passes](auto stream,std::stop_token) {
-  const auto lane=reinterpret_cast<cudaStream_t>(stream.native_handle);
-  auto provider=std::make_shared<PlaneTestProvider>(stream.native_handle,true);
-  provider->startup_primed=true;
-  provider->binding={.tensor={input.get(),sizeof(*input),{4,{1,3,384,384}}},.stddev={1,1,1}};
-  provider->capture=[device,input,passes,lane,catalog=provider->catalog()](runtime::AnalysisAnnotationStorage output) {
-   auto graphs=std::make_shared<Graphs>();
-   const auto check=[](cudaError_t status){gpu::ensure_cuda_ok(status,"USB delayed detection graph");};
-   check(cudaStreamBeginCapture(lane,cudaStreamCaptureModeThreadLocal));
-   check(detail::stamp_frame(&device->begin,lane));
+ std::shared_ptr input{testsupport::allocate_cuda_test_object<std::array<float, 384 * 384 * 3>>()};
+ REQUIRE(cudaMemset(device.get(), 0, sizeof(*device)) == cudaSuccess);
+ return [device, input, passes](auto stream, std::stop_token) {
+  const auto lane = reinterpret_cast<cudaStream_t>(stream.native_handle);
+  auto provider = std::make_shared<PlaneTestProvider>(stream.native_handle, true);
+  provider->startup_primed = true;
+  provider->binding = {.tensor = {input.get(), sizeof(*input), {4, {1, 3, 384, 384}}}, .stddev = {1, 1, 1}};
+  provider->capture = [device, input, passes, lane, catalog = provider->catalog()](runtime::AnalysisAnnotationStorage output) {
+   auto graphs = std::make_shared<Graphs>();
+   const auto check = [](cudaError_t status) { gpu::ensure_cuda_ok(status, "USB delayed detection graph"); };
+   check(cudaStreamBeginCapture(lane, cudaStreamCaptureModeThreadLocal));
+   check(detail::stamp_frame(&device->begin, lane));
    // Finite data-dependent forward work on the actual prepared tensor.
    // No polling, host release, USB event or transport dependency.
-   for (unsigned pass=0;pass<passes;++pass) check(detail::fingerprint(input.get(),sizeof(*input),&device->digest,lane));
-   check(cudaStreamEndCapture(lane,&graphs->forward));
-   check(cudaStreamBeginCapture(lane,cudaStreamCaptureModeThreadLocal));
-   check(cudaMemsetAsync(&device->count,0,sizeof(device->count),lane));
-   check(detail::stamp_frame(&device->end,lane));
-   check(cudaStreamEndCapture(lane,&graphs->selection));
-   output.class_catalog=catalog.catalog;
-   output.class_domain=catalog.domain;
-   output.masks_available=true;
-   output.count.PublishPending(&device->count,&graphs->count,graphs,output.value_capacity);
-   return runtime::CapturedAnalysis{reinterpret_cast<std::uintptr_t>(graphs->forward),reinterpret_cast<std::uintptr_t>(graphs->selection),
-    graphs,std::move(output)};
+   for (unsigned pass = 0; pass < passes; ++pass) check(detail::fingerprint(input.get(), sizeof(*input), &device->digest, lane));
+   check(cudaStreamEndCapture(lane, &graphs->forward));
+   check(cudaStreamBeginCapture(lane, cudaStreamCaptureModeThreadLocal));
+   check(cudaMemsetAsync(&device->count, 0, sizeof(device->count), lane));
+   check(detail::stamp_frame(&device->end, lane));
+   check(cudaStreamEndCapture(lane, &graphs->selection));
+   output.class_catalog = catalog.catalog;
+   output.class_domain = catalog.domain;
+   output.masks_available = true;
+   output.count.PublishPending(&device->count, &graphs->count, graphs, output.value_capacity);
+   return runtime::CapturedAnalysis{reinterpret_cast<std::uintptr_t>(graphs->forward), reinterpret_cast<std::uintptr_t>(graphs->selection), graphs, std::move(output)};
   };
   return provider;
  };
@@ -7948,7 +7950,7 @@ TEST_CASE("Live settles a failed producer delivery across subscriber withdrawal"
  // Setup and rearming can overlap the next arrival. Only an offer to an
  // armed subscriber uploads on this producer thread. Await each host result.
  for (std::uint64_t ordinal = 1; !bytes && ordinal <= 16; ++ordinal) {
-  auto frame = single_pixel_input(producer, ordinal, std::array<std::uint8_t,3>{1,2,3}, {1,ordinal,1,1}, admission);
+  auto frame = single_pixel_input(producer, ordinal, std::array<std::uint8_t, 3>{1, 2, 3}, {1, ordinal, 1, 1}, admission);
   delivered = frame;
   worker.arrived(frame->arrival);
   {
@@ -7992,108 +7994,108 @@ TEST_CASE("Live settles a failed producer delivery across subscriber withdrawal"
 }
 }  // namespace
 namespace test_support {
-void verify_generated_usb_overlap(capture::CaptureSession& camera,capture::CaptureSessionIdentity identity,
- const std::function<void()>& receive,const std::function<std::array<std::uint64_t,3>()>& counters) {
- const testsupport::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON","Device");
+void verify_generated_usb_overlap(
+ capture::CaptureSession& camera, capture::CaptureSessionIdentity identity, const std::function<void()>& receive, const std::function<std::array<std::uint64_t, 3>()>& counters) {
+ const testsupport::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON", "Device");
  StartupOwner owner;
- auto config=owner.AnalyzerConfiguration();
- auto release=std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ auto config = owner.AnalyzerConfiguration();
+ auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
  gpu::ResourceOwnerCommandAuthority commands(config.resource_worker);
- LivePhysicalCudaContext cuda(commands.binding(),{0},config.device_api,release);
- const auto format=camera.snapshot_format();
- const VisualExtent extent{format.width,format.height};
- const VisualRegion full{0,0,extent.width,extent.height};
- const LiveOutputGeometry geometry{extent,{LiveSource::VideoDevice,{identity.session,identity.generation},extent,full,false,{full}}};
+ LivePhysicalCudaContext cuda(commands.binding(), {0}, config.device_api, release);
+ const auto format = camera.snapshot_format();
+ const VisualExtent extent{format.width, format.height};
+ const VisualRegion full{0, 0, extent.width, extent.height};
+ const LiveOutputGeometry geometry{extent, {LiveSource::VideoDevice, {identity.session, identity.generation}, extent, full, false, {full}}};
  testsupport::TestNotification changed;
- const auto wake=[&]{testsupport::TestNotification::Notify(&changed);};
- LiveVideoIngress::CameraTransfers transfers(camera,cuda,3,extent,wake);
- LiveVideoIngress ingress(&transfers,extent,4,cuda,nullptr);
+ const auto wake = [&] { testsupport::TestNotification::Notify(&changed); };
+ LiveVideoIngress::CameraTransfers transfers(camera, cuda, 3, extent, wake);
+ LiveVideoIngress ingress(&transfers, extent, 4, cuda, nullptr);
  ingress.start();
- auto next=[&] {
-  const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ auto next = [&] {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   do {
    receive();
    if (!ingress.ingest_camera(geometry)) continue;
    ingress.complete_camera(true);
-   auto image=LiveRawFrameCache::retain(ingress.take_latest());
+   auto image = LiveRawFrameCache::retain(ingress.take_latest());
    if (image) return image;
-  } while (std::chrono::steady_clock::now()<end);
+  } while (std::chrono::steady_clock::now() < end);
   throw std::runtime_error("Missing completed Live USB publication");
  };
  std::shared_ptr device{testsupport::allocate_cuda_test_object<DetectionEvidence>()};
  testsupport::ScopedTestStream timing(0);
- LiveAnalyzerWorker worker(config,wake,{0});
- worker.configure_regions(std::span{&full,1},full);
- worker.replace(generated_detector(device,384),release);
- auto publish=[&](const DeviceFrameLease& image) {
+ LiveAnalyzerWorker worker(config, wake, {0});
+ worker.configure_regions(std::span{&full, 1}, full);
+ worker.replace(generated_detector(device, 384), release);
+ auto publish = [&](const DeviceFrameLease& image) {
   worker.arrived(image->arrival);
   worker.offer(image);
  };
- auto wait=[&](LiveFrameId frame) {
+ auto wait = [&](LiveFrameId frame) {
   REQUIRE(changed.Wait([&] {
-   const auto product=worker.latest_completed();
-   return (product.source() && product.source()->frame==frame) || worker.state().phase==LiveModelPhase::Failed;
-  },std::chrono::seconds(60)));
-  const auto status=worker.state();
+   const auto product = worker.latest_completed();
+   return (product.source() && product.source()->frame == frame) || worker.state().phase == LiveModelPhase::Failed;
+  }, std::chrono::seconds(60)));
+  const auto status = worker.state();
   INFO(status.error);
-  REQUIRE(status.phase==LiveModelPhase::Ready);
+  REQUIRE(status.phase == LiveModelPhase::Ready);
   return status.dispatch;
  };
- auto warm=next();
+ auto warm = next();
  publish(warm);
- const auto dispatch=wait(warm->frame);
+ const auto dispatch = wait(warm->frame);
  if (!dispatch.device_eligible) {
-  REQUIRE(dispatch.qualification==LiveQualification::Unsupported);
+  REQUIRE(dispatch.qualification == LiveQualification::Unsupported);
   REQUIRE_FALSE(dispatch.reason.empty());
-  WARN("Generated USB overlap unavailable on this route. "<<dispatch.reason);
+  WARN("Generated USB overlap unavailable on this route. " << dispatch.reason);
   return;
  }
  warm.reset();
  DeviceFrameLease target;
- const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+ const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
  do {
-  auto image=next();
+  auto image = next();
   REQUIRE(image->publication);
   detail::DeviceFrameGeneration ready;
-  REQUIRE(cudaMemcpy(&ready,image->publication,sizeof(ready),cudaMemcpyDeviceToHost)==cudaSuccess);
-  if (ready.ticket) target=std::move(image);
- } while (!target && std::chrono::steady_clock::now()<deadline);
+  REQUIRE(cudaMemcpy(&ready, image->publication, sizeof(ready), cudaMemcpyDeviceToHost) == cudaSuccess);
+  if (ready.ticket) target = std::move(image);
+ } while (!target && std::chrono::steady_clock::now() < deadline);
  REQUIRE(target);
- const auto id=target->frame;
- const auto ordinal=target->arrival.ordinal;
+ const auto id = target->frame;
+ const auto ordinal = target->arrival.ordinal;
  publish(target);
  target.reset();
  // Drain credits that could already have been ready before publication.
- const auto advance=[&](std::uint64_t initial) {
-  const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ const auto advance = [&](std::uint64_t initial) {
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   do {
-   auto later=next();
-   if (counters()[0]>=initial+2) return later;
-  } while (std::chrono::steady_clock::now()<limit);
+   auto later = next();
+   if (counters()[0] >= initial + 2) return later;
+  } while (std::chrono::steady_clock::now() < limit);
   throw std::runtime_error("USB transport stopped advancing during generated detection");
  };
- auto later=advance(counters()[0]);
- REQUIRE(detail::stamp_frame(&device->before,timing.get())==cudaSuccess);
- REQUIRE(cudaStreamSynchronize(timing.get())==cudaSuccess);
- const auto before=counters();
+ auto later = advance(counters()[0]);
+ REQUIRE(detail::stamp_frame(&device->before, timing.get()) == cudaSuccess);
+ REQUIRE(cudaStreamSynchronize(timing.get()) == cudaSuccess);
+ const auto before = counters();
  later.reset();
- later=advance(before[0]);
- REQUIRE(detail::stamp_frame(&device->after,timing.get())==cudaSuccess);
- REQUIRE(cudaStreamSynchronize(timing.get())==cudaSuccess);
+ later = advance(before[0]);
+ REQUIRE(detail::stamp_frame(&device->after, timing.get()) == cudaSuccess);
+ REQUIRE(cudaStreamSynchronize(timing.get()) == cudaSuccess);
  REQUIRE(later->valid());
- CHECK(later->arrival.ordinal>ordinal);
- const auto after=counters();
- for (unsigned i=0;i<before.size();++i) CHECK(after[i]>before[i]);
+ CHECK(later->arrival.ordinal > ordinal);
+ const auto after = counters();
+ for (unsigned i = 0; i < before.size(); ++i) CHECK(after[i] > before[i]);
  REQUIRE(wait(id).device_launched);
  DetectionEvidence times;
- REQUIRE(cudaMemcpy(&times,device.get(),sizeof(times),cudaMemcpyDeviceToHost)==cudaSuccess);
- CAPTURE(times.begin,times.before,times.after,times.end);
- CHECK(times.begin<times.before);
- CHECK(times.before<times.after);
- CHECK(times.after<times.end);
+ REQUIRE(cudaMemcpy(&times, device.get(), sizeof(times), cudaMemcpyDeviceToHost) == cudaSuccess);
+ CAPTURE(times.begin, times.before, times.after, times.end);
+ CHECK(times.begin < times.before);
+ CHECK(times.before < times.after);
+ CHECK(times.after < times.end);
  worker.stop();
  ingress.settle();
- CHECK(release->status()==cudaSuccess);
+ CHECK(release->status() == cudaSuccess);
 }
 }  // namespace test_support
 }  // namespace mmltk::backend::media::live
@@ -8607,11 +8609,11 @@ TEST_CASE("USB evidence distinguishes measured overlap, no matched frame and phy
   CHECK(usb->failure.load() == Capture);
  }
  SECTION("unknown device failure and unavailable capacity remain failures") {
-  usb->failed({GENERATE(camera::StatusCode::kNoDevice,camera::StatusCode::kCapacityRefused), "unsatisfied prerequisite"}, false, true);
+  usb->failed({GENERATE(camera::StatusCode::kNoDevice, camera::StatusCode::kCapacityRefused), "unsatisfied prerequisite"}, false, true);
   CHECK(usb->failure.load() == Capture);
  }
  SECTION("positive pre-admission camera or signal absence") {
-  usb->failed({camera::StatusCode::kNoDevice,"absent",GENERATE(camera::PhysicalAbsence::Camera,camera::PhysicalAbsence::HdmiSignal)},false,true);
+  usb->failed({camera::StatusCode::kNoDevice, "absent", GENERATE(camera::PhysicalAbsence::Camera, camera::PhysicalAbsence::HdmiSignal)}, false, true);
   CHECK(usb->failure.load() == Unavailable);
  }
  SECTION("unplug on an admitted stream") {

@@ -87,7 +87,7 @@ struct DeploymentGraph::State {
    check_stop(stop);
    if (requested->precision == DeploymentPrecision::MixedInt8Float16) {
     plan.emplace(precision::plan_mixed_graph(*graph, stop));
-    calibration.emplace(graph->input(),stop,options.calibration_device,reinterpret_cast<cudaStream_t>(options.calibration_stream.native_handle));
+    calibration.emplace(graph->input(), stop, options.calibration_device, reinterpret_cast<cudaStream_t>(options.calibration_stream.native_handle));
     fact = calibration->deployment_fact(stop);
     inputs.push_back(calibration->input().calibration->path);
     for (const auto& [name, _] : calibration->source_files()) inputs.push_back(name);
@@ -124,7 +124,7 @@ std::unique_ptr<DeploymentGraph> DeploymentGraph::FromModel(
  admit(path, request.class_layout_path, selected, stop);
  selected.RequireNamedSourcesUnchanged(stop);
  std::shared_ptr<common::io::StagingDirectory> trace;
- DeploymentGraphOptions options{.simplify = request.simplify, .selected_training_split = training_split,.calibration_device=request.device_id,.calibration_stream=stream};
+ DeploymentGraphOptions options{.simplify = request.simplify, .selected_training_split = training_split, .calibration_device = request.device_id, .calibration_stream = stream};
  fs::path graph_path = path;
  if (!request.weights_path.empty()) {
   trace = std::make_shared<common::io::StagingDirectory>(fs::temp_directory_path() / "model.onnx", ".", ".trace-XXXXXX", "stage selected deployment weights");
@@ -179,8 +179,9 @@ InspectedOnnxArtifact inspect_onnx_artifact(std::shared_ptr<const ClassArtifactA
 void DeploymentGraph::RequireUnchanged(std::stop_token stop) const {
  state_->sources.RequireNamedSourcesUnchanged(stop);
  if (state_->calibration) {
-  try { state_->calibration->require_live_admission(stop); }
-  catch (const precision::CalibrationCancelled&) { throw ArtifactPublicationCancelled{}; }
+  try {
+   state_->calibration->require_live_admission(stop);
+  } catch (const precision::CalibrationCancelled&) { throw ArtifactPublicationCancelled{}; }
  }
  if (const auto& payload = state_->prepared; payload && common::io::FileSnapshot::Read(payload->file.get()) != payload->snapshot)
   throw std::runtime_error("prepared ONNX payload changed since verification");
@@ -228,8 +229,7 @@ std::string DeploymentGraph::identity(std::stop_token stop) {
 }
 void DeploymentGraph::Prepare(int device, runtime::BorrowedCommandStream stream, std::stop_token stop) {
  auto& s = *state_;
- if (s.calibration && s.options.calibration_device && *s.options.calibration_device!=device)
-  throw std::invalid_argument("mixed ONNX preparation requires the admitted calibration device");
+ if (s.calibration && s.options.calibration_device && *s.options.calibration_device != device) throw std::invalid_argument("mixed ONNX preparation requires the admitted calibration device");
  if (s.prepared) {
   if (s.prepared->calibration_device && *s.prepared->calibration_device != device) throw std::invalid_argument("prepared mixed ONNX generation belongs to a different calibration device");
   return;
@@ -394,7 +394,8 @@ void build_tensorrt_engine(const BuildEngineRequest& request, runtime::BorrowedC
   ArtifactEvidence selected{std::move(admission)};
   admit(request.onnx_path, request.class_layout_path, selected, stop);
   const std::optional<DeploymentBuild> build = request.as_supplied ? std::nullopt : std::optional{request.deployment};
-  DeploymentGraph source(request.onnx_path, std::move(selected), build, stop, {.optimum = request.deployment.batch_size, .maximum = request.deployment.maximum_batch_size,.calibration_device=request.device_id,.calibration_stream=stream});
+  DeploymentGraph source(request.onnx_path, std::move(selected), build, stop,
+   {.optimum = request.deployment.batch_size, .maximum = request.deployment.maximum_batch_size, .calibration_device = request.device_id, .calibration_stream = stream});
   auto lane = source.Compile(fs::absolute(request.output_path), request.device_id, stream, request.resolution, timing, stop, published, {}, {}, std::move(observed));
   const auto status = lane->Close();
   if (status != runtime::kRuntimeSuccess) throw runtime::CudaOperationError(status, "RF-DETR TensorRT engine close");

@@ -49,7 +49,7 @@ struct Batch {
 class DatasetLoader {
 public:
  struct Config {
-  std::string compiled_path;
+  std::string compiled_path{};
   std::shared_ptr<const CompiledDataset> source{};
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool{};
   size_t batch_size = 32;

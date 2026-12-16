@@ -554,14 +554,17 @@ struct AnalysisTestFrame {
   });
  }
  runtime::AnalysisResult Submit(runtime::AnalysisProvider& provider) { return Submit(provider, {&output.source_region, 1}, {&output, 1}); }
- runtime::AnalysisResult Submit(runtime::AnalysisProvider& provider, std::span<const runtime::AnalysisRegion> regions, std::span<runtime::AnalysisAnnotationStorage> annotations,const void* prepared=nullptr) {
+ runtime::AnalysisResult Submit(
+  runtime::AnalysisProvider& provider, std::span<const runtime::AnalysisRegion> regions, std::span<runtime::AnalysisAnnotationStorage> annotations, const void* prepared = nullptr) {
   REQUIRE(cudaEventRecord(ready, stream) == cudaSuccess);
   return provider.Analyze(
    {.identity = {++frame, 1},
-    .source = {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0,stored,requested},
+    .source =
+     {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0, stored, requested},
     .source_ready = {0, reinterpret_cast<std::uintptr_t>(ready), reinterpret_cast<std::uintptr_t>(stream)},
     .regions = regions,
-    .annotations = annotations,.prepared_input=prepared});
+    .annotations = annotations,
+    .prepared_input = prepared});
  }
  torch::Tensor Read(const runtime::AnalysisDeviceBuffer& plane, at::ScalarType scalar) const {
   std::array<std::int64_t, runtime::kMaximumAnalysisRank> shape{};
@@ -570,7 +573,7 @@ struct AnalysisTestFrame {
  }
  cudaStream_t stream;
  torch::Tensor pixels;
- mmltk::frameworks::gpu::SourceChannels stored=mmltk::frameworks::gpu::SourceChannels::Bgr,requested=mmltk::frameworks::gpu::SourceChannels::Bgr;
+ mmltk::frameworks::gpu::SourceChannels stored = mmltk::frameworks::gpu::SourceChannels::Bgr, requested = mmltk::frameworks::gpu::SourceChannels::Bgr;
  cudaEvent_t ready{};
  std::uint64_t frame{};
  runtime::AnalysisAnnotationStorage output;
@@ -921,9 +924,9 @@ static void check_prediction_tail(std::optional<bool> backend) {
  const auto source = data::CompiledDataset::open(request.compiled_path);
  std::optional<data::testsupport::PhysicalTargets> targets;
  if (backend) {
-  targets.emplace(*backend,root.path());
-  request.compiled_path=targets->publish(request.compiled_path,root.path()/"physical");
-  request.source_transfer=data::SourceTransfer::DmaRequired;
+  targets.emplace(*backend, root.path());
+  request.compiled_path = targets->publish(request.compiled_path, root.path() / "physical");
+  request.source_transfer = data::SourceTransfer::DmaRequired;
  }
  const mmltk::testsupport::ScopedTestStream stream(0);
  rfdetr::PredictionSession session;
@@ -959,23 +962,17 @@ static void check_prediction_tail(std::optional<bool> backend) {
  if (backend) {
   std::stop_source stop;
   delivered = 0;
-  const auto cancelled = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {
-   .stop = stop.get_token(),
-   .demand = [&](std::int64_t index) {
-    if (index == 100) stop.request_stop();
-    return rfdetr::PredictionDemand{.native_pixels = true};
-   },
-   .completed = [&](const auto& record, auto, const auto&) {
-    CHECK(record.dataset_index == static_cast<std::int64_t>(delivered++));
-   }
-  });
+  const auto cancelled = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {.stop = stop.get_token(), .demand = [&](std::int64_t index) {
+   if (index == 100) stop.request_stop();
+   return rfdetr::PredictionDemand{.native_pixels = true};
+  }, .completed = [&](const auto& record, auto, const auto&) { CHECK(record.dataset_index == static_cast<std::int64_t>(delivered++)); }});
   CHECK(cancelled.cancelled);
   CHECK(cancelled.processed_images == 100);
   CHECK(delivered == 100);
  }
 }
 TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail", "[model][rfdetr][prediction][gpu][loader]") { check_prediction_tail(std::nullopt); }
-TEST_CASE("Compiled prediction reads a full batch and limited tail on physical storage","[rfdetr][prediction][dma_inputs]") {
+TEST_CASE("Compiled prediction reads a full batch and limited tail on physical storage", "[rfdetr][prediction][dma_inputs]") {
  SECTION("authorized file") { check_prediction_tail(false); }
  SECTION("enrolled raw") { check_prediction_tail(true); }
 }
@@ -1094,16 +1091,16 @@ TEST_CASE("shared preprocessing normalizes every RGB channel without mutating bo
 TEST_CASE("Compiled profiling preserves half-pixel bilinear BGR samples", "[model][rfdetr][prediction][gpu][loader]") {
  const mmltk::testsupport::ScopedTestStream stream(0);
  const c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
- const auto rgb=(torch::arange(3*7*11,torch::kFloat).remainder(97)/96).reshape({1,3,7,11}).to(torch::kCUDA);
+ const auto rgb = (torch::arange(3 * 7 * 11, torch::kFloat).remainder(97) / 96).reshape({1, 3, 7, 11}).to(torch::kCUDA);
  const mmltk::backend::data::CompiledSlice slice{
-  .fragments={reinterpret_cast<const std::uint8_t*>(rgb.data_ptr())},
-  .bytes=3*7*11*sizeof(float),.row_stride=11*sizeof(float),.plane_stride=7*11*sizeof(float)};
- for (const int width:{5,11,27}) {
-  const int height=width+2;
-  auto output=torch::empty({height,width,3},rgb.options().dtype(torch::kUInt8));
-  rfdetr::resize_compiled_bgr(slice,output.data_ptr<std::uint8_t>(),width,height,stream.get());
-  const auto expected=at::upsample_bilinear2d(rgb,{height,width},false).squeeze(0).flip({0}).permute({1,2,0}).mul(255).round().clamp(0,255).to(torch::kUInt8);
-  CHECK(torch::equal(expected,output));
+  .fragments = {reinterpret_cast<const std::uint8_t*>(rgb.data_ptr())}, .bytes = 3 * 7 * 11 * sizeof(float), .row_stride = 11 * sizeof(float), .plane_stride = 7 * 11 * sizeof(float)
+ };
+ for (const int width : {5, 11, 27}) {
+  const int height = width + 2;
+  auto output = torch::empty({height, width, 3}, rgb.options().dtype(torch::kUInt8));
+  rfdetr::resize_compiled_bgr(slice, output.data_ptr<std::uint8_t>(), width, height, stream.get());
+  const auto expected = at::upsample_bilinear2d(rgb, {height, width}, false).squeeze(0).flip({0}).permute({1, 2, 0}).mul(255).round().clamp(0, 255).to(torch::kUInt8);
+  CHECK(torch::equal(expected, output));
  }
 }
 TEST_CASE("Live preprocessing matches prediction RGB tensors for pitched cropped images", "[model][rfdetr][prediction][gpu]") {
@@ -4214,18 +4211,18 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   return result;
  };
  SECTION("provider accepts both clean orders and refuses unconverted YUV") {
-  using Order=mmltk::frameworks::gpu::SourceChannels;
-  for (auto order : {Order::Bgr,Order::Rgb}) {
-   request.source.order=order;
-   request.source.requested_order=Order::Rgb;
-   CHECK(request.source.component(0)==(order==Order::Rgb ? 0 : 2));
-   CHECK(request.source.component(1)==1);
-   CHECK(request.source.component(2)==(order==Order::Rgb ? 2 : 0));
-   auto completion=analyze_completed();
-   CHECK(completion.terminal()==runtime::AnalysisTerminal::Completed);
+  using Order = mmltk::frameworks::gpu::SourceChannels;
+  for (auto order : {Order::Bgr, Order::Rgb}) {
+   request.source.order = order;
+   request.source.requested_order = Order::Rgb;
+   CHECK(request.source.component(0) == (order == Order::Rgb ? 0 : 2));
+   CHECK(request.source.component(1) == 1);
+   CHECK(request.source.component(2) == (order == Order::Rgb ? 2 : 0));
+   auto completion = analyze_completed();
+   CHECK(completion.terminal() == runtime::AnalysisTerminal::Completed);
   }
-  request.source.order=Order::Yuv;
-  CHECK(provider->Analyze(request).terminal()!=runtime::AnalysisTerminal::Completed);
+  request.source.order = Order::Yuv;
+  CHECK(provider->Analyze(request).terminal() != runtime::AnalysisTerminal::Completed);
  }
  SECTION("an unmanaged provider refuses without attributing an earlier execution") {
   Provider unmanaged;
@@ -4928,32 +4925,32 @@ static void check_provider_inputs(std::optional<bool> backend) {
  trt.tensorrt_path = engine.output_path;
  const mmltk::testsupport::ScopedTestStream stream(0);
  c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
- namespace data=mmltk::backend::data;
- namespace gpu=mmltk::frameworks::gpu;
+ namespace data = mmltk::backend::data;
+ namespace gpu = mmltk::frameworks::gpu;
  std::optional<data::testsupport::PhysicalTargets> targets;
- std::optional<data::CompiledDataset> original,source;
+ std::optional<data::CompiledDataset> original, source;
  std::unique_ptr<data::CompiledSourceReader> reader;
  gpu::DeviceDmaPool::Lease bgr;
  AnalysisTestFrame frame(stream.get());
- frame.requested=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
+ frame.requested = GENERATE(gpu::SourceChannels::Bgr, gpu::SourceChannels::Rgb);
  if (backend) {
-  targets.emplace(*backend,root.path());
-  const data::testsupport::FixtureSpec fixture{.root_dir=(root.path()/"source").string(),.width=32,.height=32,.num_images=8,.background_images=2,.pixel_evidence=true};
-  data::testsupport::create_compiled_fixture(fixture,false);
+  targets.emplace(*backend, root.path());
+  const data::testsupport::FixtureSpec fixture{.root_dir = (root.path() / "source").string(), .width = 32, .height = 32, .num_images = 8, .background_images = 2, .pixel_evidence = true};
+  data::testsupport::create_compiled_fixture(fixture, false);
   original.emplace(data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture)));
-  source.emplace(data::CompiledDataset::open(targets->publish(original->path(),root.path()/"physical")));
-  auto* pool=gpu::DeviceDmaSession::Application().Find(0);
+  source.emplace(data::CompiledDataset::open(targets->publish(original->path(), root.path() / "physical")));
+  auto* pool = gpu::DeviceDmaSession::Application().Find(0);
   REQUIRE(pool);
   auto input = std::make_shared<data::CompiledTransferWindow::Counts>();
-  reader=std::make_unique<data::CompiledSourceReader>(*source,*pool,data::data_loading_options(data::SourceTransfer::DmaRequired), data::DiskQueue{.counters=input});
+  reader = std::make_unique<data::CompiledSourceReader>(*source, *pool, data::data_loading_options(data::SourceTransfer::DmaRequired), data::DiskQueue{.counters = input});
   const std::uint32_t sample = 0;
-  reader->images({&sample,1}, stream.get(), [](std::size_t,const data::CompiledSlice&) {});
+  reader->images({&sample, 1}, stream.get(), [](std::size_t, const data::CompiledSlice&) {});
   const auto requests = input->physical.load();
   const auto physical_bytes = input->file.load() + input->raw.load();
   {
    data::CompiledTransferWindow independent;
-   data::CompiledSourceReader other(*original,*pool,data::data_loading_options(data::SourceTransfer::H2d));
-   other.images({&sample,1}, stream.get(), [](std::size_t,const data::CompiledSlice&) {});
+   data::CompiledSourceReader other(*original, *pool, data::data_loading_options(data::SourceTransfer::H2d));
+   other.images({&sample, 1}, stream.get(), [](std::size_t, const data::CompiledSlice&) {});
    CHECK(independent.counts().host.load() == original->header().image_stride);
    CHECK(independent.counts().h2d_readers.load() == 1);
   }
@@ -4965,12 +4962,15 @@ static void check_provider_inputs(std::optional<bool> backend) {
   CHECK(input->file.load() + input->raw.load() == physical_bytes);
   CHECK(input->raw_readers.load() == static_cast<unsigned>(*backend));
   CHECK(input->file_readers.load() == static_cast<unsigned>(!*backend));
-  constexpr unsigned bytes=32*32*3;
-  bgr=pool->Reserve({.key={.generation=1,.useful_bytes=bytes},
-   .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,32,32,96},0,bytes},
-   .padded_bytes=bytes,.alignment=1,.producer=gpu::DmaProducer::Cuda});
+  constexpr unsigned bytes = 32 * 32 * 3;
+  bgr = pool->Reserve(
+   {.key = {.generation = 1, .useful_bytes = bytes},
+    .view = {{gpu::SourceLayout::Packed, gpu::SourceChannels::Bgr, gpu::SourceElement::U8, 32, 32, 96}, 0, bytes},
+    .padded_bytes = bytes,
+    .alignment = 1,
+    .producer = gpu::DmaProducer::Cuda});
   REQUIRE(bgr);
-  frame.pixels=torch::from_blob(reinterpret_cast<void*>(bgr.Submit().address),{32,32,3},frame.pixels.options());
+  frame.pixels = torch::from_blob(reinterpret_cast<void*>(bgr.Submit().address), {32, 32, 3}, frame.pixels.options());
  }
  const runtime::AnalysisRegion region{3, 4, 19, 13};
  for (const auto& model : {weights, onnx, trt}) {
@@ -4983,13 +4983,11 @@ static void check_provider_inputs(std::optional<bool> backend) {
   TensorRtGraphObservation graph;
   const auto run = [&](runtime::AnalysisProvider& provider, bool ordinary_after_refusal = false) {
    if (reader) {
-    const auto slot=static_cast<std::uint32_t>(artifact.kind)%8;
-    reader->images({&slot,1},stream.get(),[&](std::size_t,const data::CompiledSlice& slice) {
-     rfdetr::resize_compiled_bgr(slice,frame.pixels.data_ptr<std::uint8_t>(),32,32,stream.get());
-    });
-    auto rgb=torch::from_blob(const_cast<float*>(original->image_pixels(slot)),{3,32,32},torch::kFloat32);
-    const auto expected=rgb.flip({0}).permute({1,2,0}).mul(255).round().clamp(0,255).to(torch::kUInt8);
-    CHECK(torch::equal(expected,frame.pixels.cpu()));
+    const auto slot = static_cast<std::uint32_t>(artifact.kind) % 8;
+    reader->images({&slot, 1}, stream.get(), [&](std::size_t, const data::CompiledSlice& slice) { rfdetr::resize_compiled_bgr(slice, frame.pixels.data_ptr<std::uint8_t>(), 32, 32, stream.get()); });
+    auto rgb = torch::from_blob(const_cast<float*>(original->image_pixels(slot)), {3, 32, 32}, torch::kFloat32);
+    const auto expected = rgb.flip({0}).permute({1, 2, 0}).mul(255).round().clamp(0, 255).to(torch::kUInt8);
+    CHECK(torch::equal(expected, frame.pixels.cpu()));
    }
    const auto launches = graph.launches;
    auto result = frame.Submit(provider);
@@ -5133,18 +5131,17 @@ static void check_provider_inputs(std::optional<bool> backend) {
     live_config.retained_analysis_slots = 5;
     treatment.lane.retained_count_slots = live_config.result_slot_count();
     REQUIRE(treatment.lane.retained_count_slots == 10);
-    if (method == rfdetr::PostprocessSelectionMethod::StableSort)
-     treatment.lane.retirement = std::make_shared<gpu::TerminalCudaRetirementOwner>(2U);
+    if (method == rfdetr::PostprocessSelectionMethod::StableSort) treatment.lane.retirement = std::make_shared<gpu::TerminalCudaRetirementOwner>(2U);
    }
    const auto retained_slots = method == rfdetr::PostprocessSelectionMethod::Bounded ? treatment.lane.retained_count_slots : 0U;
    runtime::AnalysisActivity installed;
-   auto* previous_activity=runtime::AnalysisActivity::current;
+   auto* previous_activity = runtime::AnalysisActivity::current;
    auto compared = [&] {
     const runtime::AnalysisActivity::Scope recording(&installed);
     return rfdetr::MakeRfdetrAnalysisProvider(treatment);
    }();
-   CHECK(runtime::AnalysisActivity::current==previous_activity);
-   CHECK(installed.input_allocations==1);
+   CHECK(runtime::AnalysisActivity::current == previous_activity);
+   CHECK(installed.input_allocations == 1);
    // Give each retained graph its own result planes, all fed from the same source and final input.
    struct Slot {
     runtime::AnalysisAnnotationStorage output;
@@ -5187,124 +5184,124 @@ static void check_provider_inputs(std::optional<bool> backend) {
    REQUIRE(compared->ReleaseAfterCompletion(std::move(last)));
    REQUIRE_FALSE(frame.output.ranking->operation.empty());
    // Changing only the source argument cannot change a prepared tensor.
-   const auto lane=reinterpret_cast<std::uintptr_t>(stream.get());
-   const auto input=compared->AcquireInput(lane);
+   const auto lane = reinterpret_cast<std::uintptr_t>(stream.get());
+   const auto input = compared->AcquireInput(lane);
    REQUIRE(input.tensor.device_data);
-   REQUIRE(input.tensor.shape==runtime::RuntimeShape{4,{1,3,config.resolution,config.resolution}});
-   auto original_pixels=std::exchange(frame.pixels,torch::full_like(frame.pixels,7));
+   REQUIRE(input.tensor.shape == runtime::RuntimeShape{4, {1, 3, config.resolution, config.resolution}});
+   auto original_pixels = std::exchange(frame.pixels, torch::full_like(frame.pixels, 7));
    frame.output.count.Reset();
-   auto prepared=frame.Submit(*compared,{&frame.output.source_region,1},{&frame.output,1},input.tensor.device_data);
+   auto prepared = frame.Submit(*compared, {&frame.output.source_region, 1}, {&frame.output, 1}, input.tensor.device_data);
    REQUIRE(compared->ReleaseAfterCompletion(std::move(prepared)));
-   frame.pixels=std::move(original_pixels);
-   const auto check_product=[&] {
-    REQUIRE(compared->AcquireInput(lane).tensor==input.tensor);
-    for (unsigned i=0;i<reference.size();++i) CHECK(torch::equal(frame.planes[i].cpu(),reference[i]));
+   frame.pixels = std::move(original_pixels);
+   const auto check_product = [&] {
+    REQUIRE(compared->AcquireInput(lane).tensor == input.tensor);
+    for (unsigned i = 0; i < reference.size(); ++i) CHECK(torch::equal(frame.planes[i].cpu(), reference[i]));
    };
    check_product();
    frame.output.count.Reset();
    {
-    auto captured=compared->Capture(input,frame.output);
+    auto captured = compared->Capture(input, frame.output);
     if (!captured.selection) {
      REQUIRE_FALSE(captured.refusal.empty());
-     auto ordinary=frame.Submit(*compared);
+     auto ordinary = frame.Submit(*compared);
      REQUIRE(compared->ReleaseAfterCompletion(std::move(ordinary)));
      check_product();
     } else {
      REQUIRE(tensorrt);
-     REQUIRE(captured.inference!=0);
+     REQUIRE(captured.inference != 0);
      REQUIRE(captured.scratch);
      REQUIRE(captured.product.masks_available);
      REQUIRE(captured.product.proposals_available);
      REQUIRE(captured.product.count.pending());
-     cudaGraphExec_t forward{},selection{};
+     cudaGraphExec_t forward{}, selection{};
      const mmltk::testsupport::ScopedTestCleanup retire([&] {
       static_cast<void>(cudaStreamSynchronize(stream.get()));
       if (selection) static_cast<void>(cudaGraphExecDestroy(selection));
       if (forward) static_cast<void>(cudaGraphExecDestroy(forward));
      });
-     REQUIRE(cudaGraphInstantiate(&forward,reinterpret_cast<cudaGraph_t>(captured.inference),0)==cudaSuccess);
-     REQUIRE(cudaGraphInstantiate(&selection,reinterpret_cast<cudaGraph_t>(captured.selection),0)==cudaSuccess);
-     for (unsigned replay=0;replay<2;++replay) {
-      for (auto& plane:frame.planes) plane.fill_(255);
-      REQUIRE(cudaGraphLaunch(forward,stream.get())==cudaSuccess);
-      REQUIRE(cudaGraphLaunch(selection,stream.get())==cudaSuccess);
-      auto output=captured.product;
-      REQUIRE(captured.EnqueueCountReadback(lane)==runtime::kRuntimeSuccess);
-      REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+     REQUIRE(cudaGraphInstantiate(&forward, reinterpret_cast<cudaGraph_t>(captured.inference), 0) == cudaSuccess);
+     REQUIRE(cudaGraphInstantiate(&selection, reinterpret_cast<cudaGraph_t>(captured.selection), 0) == cudaSuccess);
+     for (unsigned replay = 0; replay < 2; ++replay) {
+      for (auto& plane : frame.planes) plane.fill_(255);
+      REQUIRE(cudaGraphLaunch(forward, stream.get()) == cudaSuccess);
+      REQUIRE(cudaGraphLaunch(selection, stream.get()) == cudaSuccess);
+      auto output = captured.product;
+      REQUIRE(captured.EnqueueCountReadback(lane) == runtime::kRuntimeSuccess);
+      REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
       output.count.SettleAfterCompletion(output.value_capacity);
-      REQUIRE(output.count.value()==2);
+      REQUIRE(output.count.value() == 2);
       REQUIRE(captured.product.count.pending());
       check_product();
      }
     }
    }
    if (retained_slots) {
-    namespace support=mmltk::testsupport;
-    const support::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON","Device");
+    namespace support = mmltk::testsupport;
+    const support::ScopedEnvironmentVariable comparison("MMLTK_LIVE_DISPATCH_COMPARISON", "Device");
     // Exercise the real mask engine, its selected-output graph, the joined
     // forward and the source-driven receipt on an independent upload lane.
     support::ScopedTestStream producer(0);
     std::shared_ptr admission{support::allocate_cuda_test_object<live::detail::DeviceFrameAdmission>()};
     auto marker = support::allocate_cuda_test_object<live::detail::DeviceFrameGeneration>();
-    REQUIRE(cudaMemsetAsync(admission.get(),0,sizeof(*admission),producer.get())==cudaSuccess);
-    auto image=std::make_shared<live::DeviceFrameView>();
-    image->capture_identity={1,1};
-    image->capture.identity={1,1};
-    image->capture.source_extent=image->allocation_extent=image->initialized_extent={32,32};
-    image->capture.sampled={0,0,32,32};
-    image->requested_order=frame.requested;
-    image->clean_order=frame.stored;
-    image->width=image->height=image->region.width=image->region.height=32;
-    image->pixels=image->allocation_base=reinterpret_cast<CUdeviceptr>(frame.pixels.data_ptr());
-    image->pitch_bytes=96;
-    image->allocation_bytes=frame.pixels.nbytes();
-    image->ready=frame.ready;
-    image->stream=producer.get();
-    image->admission=admission.get();
-    image->admission_owner=admission;
-    image->publication=marker.get();
-    const auto publish=[&](std::uint64_t ordinal, std::uint64_t session = 1) {
-     image->arrival={session,ordinal,1,1};
-     image->frame={session,ordinal};
-     REQUIRE(live::detail::produce_frame(marker.get(),{admission.get(),frame.pixels.data_ptr<std::uint8_t>(),session,ordinal},false,producer.get())==cudaSuccess);
-     REQUIRE(cudaEventRecord(frame.ready,producer.get())==cudaSuccess);
+    REQUIRE(cudaMemsetAsync(admission.get(), 0, sizeof(*admission), producer.get()) == cudaSuccess);
+    auto image = std::make_shared<live::DeviceFrameView>();
+    image->capture_identity = {1, 1};
+    image->capture.identity = {1, 1};
+    image->capture.source_extent = image->allocation_extent = image->initialized_extent = {32, 32};
+    image->capture.sampled = {0, 0, 32, 32};
+    image->requested_order = frame.requested;
+    image->clean_order = frame.stored;
+    image->width = image->height = image->region.width = image->region.height = 32;
+    image->pixels = image->allocation_base = reinterpret_cast<CUdeviceptr>(frame.pixels.data_ptr());
+    image->pitch_bytes = 96;
+    image->allocation_bytes = frame.pixels.nbytes();
+    image->ready = frame.ready;
+    image->stream = producer.get();
+    image->admission = admission.get();
+    image->admission_owner = admission;
+    image->publication = marker.get();
+    const auto publish = [&](std::uint64_t ordinal, std::uint64_t session = 1) {
+     image->arrival = {session, ordinal, 1, 1};
+     image->frame = {session, ordinal};
+     REQUIRE(live::detail::produce_frame(marker.get(), {admission.get(), frame.pixels.data_ptr<std::uint8_t>(), session, ordinal}, false, producer.get()) == cudaSuccess);
+     REQUIRE(cudaEventRecord(frame.ready, producer.get()) == cudaSuccess);
     };
     frame.output.count.Reset();
-    auto invalid=frame.output;
-    invalid.source_region.width=0;
-    CHECK_THROWS_AS(compared->Capture(input,invalid),std::invalid_argument);
-    invalid=frame.output;
-    invalid.value_capacity=0;
-    CHECK_THROWS_AS(compared->Capture(input,invalid),std::invalid_argument);
+    auto invalid = frame.output;
+    invalid.source_region.width = 0;
+    CHECK_THROWS_AS(compared->Capture(input, invalid), std::invalid_argument);
+    invalid = frame.output;
+    invalid.value_capacity = 0;
+    CHECK_THROWS_AS(compared->Capture(input, invalid), std::invalid_argument);
     live::LiveGpuPipeline pipeline;
     const std::array providers{compared};
     const std::array commands{stream.get()};
-    std::span output{&frame.output,1};
+    std::span output{&frame.output, 1};
     publish(1);
     runtime::AnalysisActivity setup;
     {
      const runtime::AnalysisActivity::Scope recording(&setup);
-     REQUIRE(pipeline.Prepare(image,50,0,providers,commands,output));
+     REQUIRE(pipeline.Prepare(image, 50, 0, providers, commands, output));
     }
     INFO(pipeline.facts().reason);
     REQUIRE(pipeline.CanPublish(image));
-    CHECK(setup.control_allocations==1);
-    CHECK(setup.control_registrations==1);
-    CHECK(setup.input_allocations==0);
-    CHECK(setup.input_binding_changes==1);
-    CHECK(setup.selection_pools==1);
-    CHECK(setup.count_readback_bytes>=sizeof(std::int64_t));
-    const auto usable=[](const runtime::AnalysisAnnotationStorage& product, std::size_t expected) {
+    CHECK(setup.control_allocations == 1);
+    CHECK(setup.control_registrations == 1);
+    CHECK(setup.input_allocations == 0);
+    CHECK(setup.input_binding_changes == 1);
+    CHECK(setup.selection_pools == 1);
+    CHECK(setup.count_readback_bytes >= sizeof(std::int64_t));
+    const auto usable = [](const runtime::AnalysisAnnotationStorage& product, std::size_t expected) {
      REQUIRE_FALSE(product.count.pending());
-     REQUIRE(product.count.value()==expected);
+     REQUIRE(product.count.value() == expected);
      REQUIRE(product.proposals_available);
      REQUIRE(product.masks_available);
      REQUIRE(product.valid_planes(runtime::AnalysisPlaneUse::Initialized));
     };
-    pipeline.Submit(*image,commands);
+    pipeline.Submit(*image, commands);
     REQUIRE(pipeline.Finish(output).valid());
     CHECK_FALSE(pipeline.facts().device_launched);
-    usable(frame.output,2);
+    usable(frame.output, 2);
     const auto* first_count = frame.output.count.device_view();
     REQUIRE(first_count);
     std::set<const std::int64_t*> counts{first_count};
@@ -5343,49 +5340,48 @@ static void check_provider_inputs(std::optional<bool> backend) {
     runtime::AnalysisActivity beside;
     {
      const runtime::AnalysisActivity::Scope recording(&beside);
-     auto ordinary=frame.Submit(*compared,{&region,1},output,pipeline.Destination(0));
+     auto ordinary = frame.Submit(*compared, {&region, 1}, output, pipeline.Destination(0));
      REQUIRE(compared->ReleaseAfterCompletion(std::move(ordinary)));
     }
     CHECK(beside.count_registrations == 1);
     CHECK(beside.count_readback_bytes == sizeof(std::int64_t));
-    usable(frame.output,2);
+    usable(frame.output, 2);
     CHECK_FALSE(counts.contains(frame.output.count.device_view()));
     std::vector<torch::Tensor> host;
-    for (const auto& plane:frame.planes) host.push_back(plane.cpu().clone());
+    for (const auto& plane : frame.planes) host.push_back(plane.cpu().clone());
     for (const auto& slot : additional) {
      REQUIRE(slot.planes.size() == host.size());
-     for (std::size_t i = 0; i < host.size(); ++i)
-      CHECK(torch::equal(slot.planes[i].cpu(), host[i].narrow(0, 0, slot.planes[i].numel())));
+     for (std::size_t i = 0; i < host.size(); ++i) CHECK(torch::equal(slot.planes[i].cpu(), host[i].narrow(0, 0, slot.planes[i].numel())));
     }
     frame.output.count.Reset();
     runtime::AnalysisActivity replay;
     {
      const runtime::AnalysisActivity::Scope recording(&replay);
-     REQUIRE(pipeline.Prepare(image,50,0,providers,commands,output));
+     REQUIRE(pipeline.Prepare(image, 50, 0, providers, commands, output));
      pipeline.Arm(image);
-     REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+     REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
      publish(2);
      pipeline.SourceReady(image);
      REQUIRE(pipeline.Finish(output).valid());
     }
-    CHECK(replay.input_allocations==0);
-    CHECK(replay.input_binding_changes==0);
-    CHECK(replay.control_allocations==0);
-    CHECK(replay.control_registrations==0);
-    CHECK(replay.count_registrations==0);
-    CHECK(replay.selection_pools==0);
-    CHECK(replay.output_allocations==0);
-    CHECK(replay.count_readback_bytes==sizeof(std::int64_t));
-    CHECK(replay.receipt_readback_bytes>=sizeof(live::detail::DeviceFrameContinuation));
-    REQUIRE(pipeline.disposition()==live::detail::DeviceFrameDisposition::Completed);
+    CHECK(replay.input_allocations == 0);
+    CHECK(replay.input_binding_changes == 0);
+    CHECK(replay.control_allocations == 0);
+    CHECK(replay.control_registrations == 0);
+    CHECK(replay.count_registrations == 0);
+    CHECK(replay.selection_pools == 0);
+    CHECK(replay.output_allocations == 0);
+    CHECK(replay.count_readback_bytes == sizeof(std::int64_t));
+    CHECK(replay.receipt_readback_bytes >= sizeof(live::detail::DeviceFrameContinuation));
+    REQUIRE(pipeline.disposition() == live::detail::DeviceFrameDisposition::Completed);
     REQUIRE(pipeline.facts().device_launched);
-    usable(frame.output,2);
+    usable(frame.output, 2);
     CHECK(frame.output.count.device_view() == first_count);
-    for (unsigned i=0;i<host.size();++i) CHECK(torch::equal(frame.planes[i].cpu(),host[i]));
+    for (unsigned i = 0; i < host.size(); ++i) CHECK(torch::equal(frame.planes[i].cpu(), host[i]));
     // Present the same completed generation again, then exercise newer
     // publications without giving the host any detection-start decision.
     frame.output.count.Reset();
-    REQUIRE(pipeline.Prepare(image,50,0,providers,commands,output));
+    REQUIRE(pipeline.Prepare(image, 50, 0, providers, commands, output));
     const auto prior = std::make_shared<const live::DeviceFrameView>(*image);
     const auto arm = [&] {
      pipeline.Arm(prior);
@@ -5424,7 +5420,7 @@ static void check_provider_inputs(std::optional<bool> backend) {
     reject(Disposition::Superseded);  // Newer producer marker already visible.
     arm();
     pipeline.Withdraw();
-    REQUIRE(pipeline.Close()==cudaSuccess);
+    REQUIRE(pipeline.Close() == cudaSuccess);
    }
    REQUIRE(compared->Shutdown());
    if (treatment.lane.retirement) {
@@ -5445,33 +5441,33 @@ static void check_provider_inputs(std::optional<bool> backend) {
   if (tensorrt) {
    // Retaining a deferred reader changes the raw mask address on the next
    // submission. The previous model-resolution values remain readable.
-   auto backend = rfdetr::make_rfdetr_runtime_backend(options);
-   const auto shape = backend->model_info().input.shape;
+   auto mask_backend = rfdetr::make_rfdetr_runtime_backend(options);
+   const auto shape = mask_backend->model_info().input.shape;
    auto pixels = torch::zeros(at::IntArrayRef(shape.extents.data(), shape.rank), torch::TensorOptions().device(torch::kCUDA).dtype(at::kFloat));
    runtime::RuntimeTensorBuffer input{pixels.data_ptr(), pixels.nbytes(), shape, runtime::RuntimeElementType::Float32};
    TensorRtGraphObservation held;
-   auto warm = backend->Prime(input);
-   backend->ReleaseAfterCompletion(std::move(warm));
+   auto warm = mask_backend->Prime(input);
+   mask_backend->ReleaseAfterCompletion(std::move(warm));
    std::array<rfdetr::RfdetrOutputSelection, 1> selections;
    const auto select = [&](float value) {
     pixels.fill_(value);
     frame.Reserve(region, admitted);
-    auto submission = backend->Run(input, {&frame.output, 1}, selections, true);
-    backend->ReleaseAfterCompletion(std::move(submission));
+    auto submission = mask_backend->Run(input, {&frame.output, 1}, selections, true);
+    mask_backend->ReleaseAfterCompletion(std::move(submission));
     REQUIRE(selections[0].mask_logits);
     const auto& mask = *selections[0].mask_logits;
     return torch::from_blob(mask.device_data, at::IntArrayRef(mask.shape.extents.data(), mask.shape.rank), pixels.options()).cpu();
    };
-   const auto original = select(-1);
-   const auto reader = selections[0];
+   const auto original_masks = select(-1);
+   const auto held_masks = selections[0];
    REQUIRE(held.launches == 1);
    const auto next = select(1);
-   REQUIRE(reader.mask_logits->device_data != selections[0].mask_logits->device_data);
-   CHECK_FALSE(torch::equal(original, next));
-   CHECK(torch::equal(original, torch::from_blob(reader.mask_logits->device_data, original.sizes(), pixels.options()).cpu()));
+   REQUIRE(held_masks.mask_logits->device_data != selections[0].mask_logits->device_data);
+   CHECK_FALSE(torch::equal(original_masks, next));
+   CHECK(torch::equal(original_masks, torch::from_blob(held_masks.mask_logits->device_data, original_masks.sizes(), pixels.options()).cpu()));
    CHECK(torch::equal(next, select(1)));
    held.CheckSingleRetirement();
-   CHECK(backend->Close() == cudaSuccess);
+   CHECK(mask_backend->Close() == cudaSuccess);
    // The model-only profile stages changing source slots into fixed crop bindings.
    for (unsigned count : {1U, 3U}) {
     TensorRtGraphObservation replay;
@@ -5487,8 +5483,8 @@ static void check_provider_inputs(std::optional<bool> backend) {
       lanes.push_back(lanes.front()->MakeLane({reinterpret_cast<std::uintptr_t>(worker.stream()), true}));
      }
     }
-    for (unsigned source : {0U, 1U, 0U}) {
-     for (auto& binding : bindings) binding.copy_(sources[source]);
+    for (unsigned source_index : {0U, 1U, 0U}) {
+     for (auto& binding : bindings) binding.copy_(sources[source_index]);
      c10::cuda::getCurrentCUDAStream().synchronize();
      std::vector<runtime::RuntimeSubmission> pending;
      for (unsigned i = 0; i < count; ++i) pending.push_back(lanes[i]->Prime({bindings[i].data_ptr(), bindings[i].nbytes(), shape, runtime::RuntimeElementType::Float32}));
@@ -5544,13 +5540,13 @@ static void check_provider_inputs(std::optional<bool> backend) {
   }
  }
  if (bgr) {
-  REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
-  frame.pixels=torch::Tensor{};
-  bgr.Complete({.original=true,.visible=true,.valid_payload=false});
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+  frame.pixels = torch::Tensor{};
+  bgr.Complete({.original = true, .visible = true, .valid_payload = false});
  }
 }
 TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") { check_provider_inputs(std::nullopt); }
-TEST_CASE("Segmentation providers retain one BGR grant through receipts and shutdown on physical storage","[rfdetr][analysis][dma_inputs]") {
+TEST_CASE("Segmentation providers retain one BGR grant through receipts and shutdown on physical storage", "[rfdetr][analysis][dma_inputs]") {
  SECTION("authorized file") { check_provider_inputs(false); }
  SECTION("enrolled raw") { check_provider_inputs(true); }
 }

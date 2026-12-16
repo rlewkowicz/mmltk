@@ -27,15 +27,15 @@ TEST_CASE("desktop NUMA override is reflected, validated and materialized") {
   const auto configuration = mmltk::entrypoints::desktop::parse_browser_runtime_options(arguments);
   CHECK(configuration.presentation.cuda_device_index == 2);
   CHECK(configuration.presentation.numa_node == 3);
-  CHECK(configuration.source_transfer==mmltk::backend::data::SourceTransfer::GdrCopy);
+  CHECK(configuration.source_transfer == mmltk::backend::data::SourceTransfer::GdrCopy);
  }
  using mmltk::backend::data::SourceTransfer;
  using mmltk::entrypoints::desktop::parse_browser_runtime_options;
  CHECK_FALSE(parse_browser_runtime_options({}).source_transfer);
- for (const std::string_view value:{"--gdrcopy=true","--gdrcopy=1"}) CHECK(parse_browser_runtime_options(std::array{value}).source_transfer==SourceTransfer::GdrCopy);
- for (const std::string_view value:{"--gdrcopy=false","--gdrcopy=0"}) CHECK(parse_browser_runtime_options(std::array{value}).source_transfer==SourceTransfer::H2d);
- CHECK(parse_browser_runtime_options(std::array<std::string_view,1>{"--source-transfer=dma-required"}).source_transfer==SourceTransfer::DmaRequired);
- CHECK_THROWS(parse_browser_runtime_options(std::array<std::string_view,2>{"--gdrcopy","--source-transfer=auto"}));
+ for (const std::string_view value : {"--gdrcopy=true", "--gdrcopy=1"}) CHECK(parse_browser_runtime_options(std::array{value}).source_transfer == SourceTransfer::GdrCopy);
+ for (const std::string_view value : {"--gdrcopy=false", "--gdrcopy=0"}) CHECK(parse_browser_runtime_options(std::array{value}).source_transfer == SourceTransfer::H2d);
+ CHECK(parse_browser_runtime_options(std::array<std::string_view, 1>{"--source-transfer=dma-required"}).source_transfer == SourceTransfer::DmaRequired);
+ CHECK_THROWS(parse_browser_runtime_options(std::array<std::string_view, 2>{"--gdrcopy", "--source-transfer=auto"}));
  const std::array<std::string_view, 1> removed{"--h2d-dataloader"};
  CHECK_THROWS(mmltk::entrypoints::desktop::parse_browser_runtime_options(removed));
  const std::array<std::string_view, 2> invalid{"--numa-node", "-2"};

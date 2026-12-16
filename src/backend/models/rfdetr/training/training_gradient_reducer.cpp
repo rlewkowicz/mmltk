@@ -144,14 +144,16 @@ struct TrainingGradientReducer::Impl final {
    auto& bucket = buckets[next_bucket];
    bucket.ready.block(launch);
    bucket.values.record_stream(launch);
-   if (work) bucket.work_slot = work->all_reduce(distributed,bucket.values,observation?&timings[next_bucket]:nullptr);
+   if (work) bucket.work_slot = work->all_reduce(distributed, bucket.values, observation ? &timings[next_bucket] : nullptr);
    ++next_bucket;
   }
  }
  void mark_ready() noexcept {
   if (observation) {
-   try { gradients_ready->record(accumulation); ready_recorded=true; }
-   catch (...) { ready_recorded=false; }
+   try {
+    gradients_ready->record(accumulation);
+    ready_recorded = true;
+   } catch (...) { ready_recorded = false; }
   }
  }
  void close(Slot& slot, std::size_t ordinal) {
@@ -262,19 +264,22 @@ void TrainingGradientReducer::retire() noexcept {
 void TrainingGradientReducer::rebuild(const std::vector<std::string>& names, const std::vector<torch::Tensor>& master, const std::vector<std::vector<torch::Tensor>>& leaves) {
  impl_->rebuild(names, master, leaves);
 }
-void TrainingGradientReducer::begin_attempt(std::size_t count,TrainingRunObservation* observation) {
+void TrainingGradientReducer::begin_attempt(std::size_t count, TrainingRunObservation* observation) {
  auto& p = *impl_;
  std::lock_guard lock(p.mutex);
  p.check();
  if (p.active || !count) throw std::logic_error("invalid gradient attempt admission");
  torch::NoGradGuard no_grad;
- p.observation=p.work?observation:nullptr;
+ p.observation = p.work ? observation : nullptr;
  if (p.observation) {
-  p.ready_recorded=false;
+  p.ready_recorded = false;
   try {
    if (!p.gradients_ready) p.gradients_ready.emplace(cudaEventDefault);
    p.timings.resize(p.buckets.size());
-  } catch (...) { ++p.observation->missing_publications; p.observation=nullptr; }
+  } catch (...) {
+   ++p.observation->missing_publications;
+   p.observation = nullptr;
+  }
  }
  p.direct = !p.distributed.enabled && count == 1 && p.slots.size() == 1 && p.direct_layout;
  // The optimizer's preceding reads/writes must finish before bucket reuse.
@@ -417,19 +422,22 @@ void TrainingGradientReducer::finalize_attempt() {
   // Ordinary stream and metric fences have already released the transport.
   // This CPU wait retires only our disjoint observation events. No production
   // stream consumes an observation or relies on it for transport custody.
-  const auto started=std::chrono::steady_clock::now();
-  for (auto& timing:p.timings) {
-   if (!timing.recorded || !p.ready_recorded) { ++p.observation->missing_publications; continue; }
+  const auto started = std::chrono::steady_clock::now();
+  for (auto& timing : p.timings) {
+   if (!timing.recorded || !p.ready_recorded) {
+    ++p.observation->missing_publications;
+    continue;
+   }
    try {
     timing.end.synchronize();
-    const auto published=timing.begin.elapsed_time(timing.end);
-    p.observation->publication_ms+=published;
-    p.observation->overlap_ms+=std::clamp(timing.begin.elapsed_time(*p.gradients_ready),0.F,published);
+    const auto published = timing.begin.elapsed_time(timing.end);
+    p.observation->publication_ms += published;
+    p.observation->overlap_ms += std::clamp(timing.begin.elapsed_time(*p.gradients_ready), 0.F, published);
     ++p.observation->publication_samples;
    } catch (...) { ++p.observation->missing_publications; }
-   timing.recorded=false;
+   timing.recorded = false;
   }
-  p.observation->observation_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+  p.observation->observation_wait_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
  }
  const auto* used = p.host_usage.const_data_ptr<std::int32_t>();
  for (std::size_t i = 0; i < p.parameters.size(); ++i)
@@ -443,7 +451,7 @@ void TrainingGradientReducer::abort(std::exception_ptr error) noexcept {
   if (p.failure) return;
   p.failure = error;
  }
- distributed_abort(p.distributed,error);
+ distributed_abort(p.distributed, error);
 }
 std::size_t TrainingGradientReducer::launched_buckets() const {
  std::lock_guard lock(impl_->mutex);

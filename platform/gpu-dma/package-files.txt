@@ -33,6 +33,7 @@ systemd/mmltk-dma-helper.socket
 systemd/mmltk-dma-helper@.service
 systemd/mmltk-dma-recovery.service
 systemd/mmltk-dma-recovery.timer
+uapi/.clang-format
 uapi/linux/io_uring.h
 uapi/linux/io_uring/zcrx.h
 uapi/nv_drm_common_ioctl.h

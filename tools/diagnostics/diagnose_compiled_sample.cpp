@@ -26,16 +26,16 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  const auto& file = input.file();
  const auto& tensor = input.object();
  const auto header = input.header();
- const auto classes = tensor ? tensor->class_catalog() :
-  std::make_shared<const data::catalog::ClassCatalog>(data::read_compiled_catalog(file, header));
+ const auto classes = tensor ? tensor->class_catalog() : std::make_shared<const data::catalog::ClassCatalog>(data::read_compiled_catalog(file, header));
  const auto& catalog = *classes;
  if (slot >= header.num_slots) throw std::out_of_range("sample slot is outside the compiled dataset");
  data::ImageEntry entry;
  data::FileLayout layout;
- if (tensor) entry=tensor->entry(slot);
+ if (tensor)
+  entry = tensor->entry(slot);
  else {
-  layout=data::validate_compiled_file_sections(header,file.size());
-  file.pread_all(&entry,sizeof(entry),layout.index_offset+std::size_t{slot}*sizeof(entry));
+  layout = data::validate_compiled_file_sections(header, file.size());
+  file.pread_all(&entry, sizeof(entry), layout.index_offset + std::size_t{slot} * sizeof(entry));
  }
  if (!entry.eligible()) throw std::invalid_argument("sample slot is not eligible");
  const auto extent = data::annotation_layout(entry.num_instances, entry.num_runs);
@@ -44,10 +44,11 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  std::optional<data::tensor::Selection> selection;
  if (tensor) {
   const auto& selected = selection.emplace(tensor->select(slot));
-  const auto bytes=tensor->cpu_bytes(selected.targets.shard,selected.targets.offset,selected.targets.padded);
-  if (mmltk::common::io::sha256_bytes(bytes)!=selected.targets.digest) throw std::runtime_error("tensor target checksum mismatch");
-  if (entry.label_bytes) std::memcpy(payload.data(),bytes.data()+data::tensor::width<data::tensor::NumericIdentity>(),entry.label_bytes);
- } else file.pread_all(payload.data(),entry.label_bytes,layout.checked_label_offset(entry));
+  const auto bytes = tensor->cpu_bytes(selected.targets.shard, selected.targets.offset, selected.targets.padded);
+  if (mmltk::common::io::sha256_bytes(bytes) != selected.targets.digest) throw std::runtime_error("tensor target checksum mismatch");
+  if (entry.label_bytes) std::memcpy(payload.data(), bytes.data() + data::tensor::width<data::tensor::NumericIdentity>(), entry.label_bytes);
+ } else
+  file.pread_all(payload.data(), entry.label_bytes, layout.checked_label_offset(entry));
  const auto annotations = data::annotation_view(entry, {payload.data(), entry.label_bytes}, &catalog);
  auto labels = nlohmann::json::array();
  std::size_t ordinal = 0;
@@ -67,10 +68,11 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  };
  if (selection) {
   const auto& selected = *selection;
-  const auto& member=tensor->manifest().members.at(selected.location.shard);
-  result["tensor"]={{"version",data::kTensorVersion},{"object",data::tensor::uuid_text(tensor->manifest().control.object)},
-   {"generation",tensor->manifest().control.generation},{"shard",data::tensor::uuid_text(member.shard)},
-   {"image_offset",selected.image.offset},{"image_bytes",selected.image.useful},{"target_offset",selected.targets.offset}};
+  const auto& member = tensor->manifest().members.at(selected.location.shard);
+  result["tensor"] = {
+   {"version", data::kTensorVersion}, {"object", data::tensor::uuid_text(tensor->manifest().control.object)}, {"generation", tensor->manifest().control.generation},
+   {"shard", data::tensor::uuid_text(member.shard)}, {"image_offset", selected.image.offset}, {"image_bytes", selected.image.useful}, {"target_offset", selected.targets.offset}
+  };
  }
  if (argc == 5) {
   const auto count = parse_number(argv[3], "invalid opening worker count");
@@ -80,10 +82,11 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
   const bool cold = std::string_view(argv[4]) == "1";
   if (cold) {
    file.advise(0, file.size(), POSIX_FADV_DONTNEED);
-   if (tensor) for (unsigned i=0;i<tensor->manifest().members.size();++i) {
-    const auto& shard=tensor->shard(i);
-    (void)::posix_fadvise(shard.file.descriptor(),0,shard.index.section(data::tensor::Kind::Images).offset,POSIX_FADV_DONTNEED);
-   }
+   if (tensor)
+    for (unsigned i = 0; i < tensor->manifest().members.size(); ++i) {
+     const auto& shard = tensor->shard(i);
+     (void)::posix_fadvise(shard.file.descriptor(), 0, shard.index.section(data::tensor::Kind::Images).offset, POSIX_FADV_DONTNEED);
+    }
   }
   const auto started = std::chrono::steady_clock::now();
   const auto source = data::CompiledDataset::open(argv[1], data::CompiledDataset::AccessPattern::Random, {.workers = workers.get()});

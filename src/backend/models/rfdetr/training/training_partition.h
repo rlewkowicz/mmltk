@@ -12,13 +12,13 @@ namespace mmltk::backend::models::rfdetr {
 // A private authenticated result socket carries the retained native failure
 // from the worker even if another rank is reaped first.
 [[nodiscard]] std::optional<TrainingFailure> receive_training_failure(int descriptor);
-void relay_training_failure(int descriptor,const TrainingFailure&) noexcept;
+void relay_training_failure(int descriptor, const TrainingFailure&) noexcept;
 // Only the rank exec receives this bounded NCCL profile. The parent keeps its
 // existing environment, including any unrelated CUDA consumers.
 [[nodiscard]] std::vector<std::string> training_rank_environment(TrainingTransport);
 [[nodiscard]] std::vector<common::io::ScopedFd> training_worker_channels(const TrainRequest&);
 // Bind the resolved launch once before exec, or verify the complete saved plan.
-void validate_training_cores(const std::vector<TrainingWorker>&,const common::system::NumaTopology&);
+void validate_training_cores(const std::vector<TrainingWorker>&, const common::system::NumaTopology&);
 void bind_training_workers(TrainRequest&);
 [[nodiscard]] TrainRequest training_rank_request(const TrainRequest& launch, int rank, const std::filesystem::path& store);
 void apply_training_partition(TrainRequest&, const TrainingWorker&);

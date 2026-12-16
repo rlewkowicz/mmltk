@@ -1,7 +1,6 @@
 #pragma once
 #include <cstdint>
 #include <torch/types.h>
-
 namespace mmltk::backend::models::rfdetr::detail {
 // Each feature-device row holds an exact double count followed by two channel vectors.
 struct BatchMoments final {

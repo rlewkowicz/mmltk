@@ -54,26 +54,25 @@ AssistImage AssistImage::FromCompletedClean(gpu::BorrowedImageProductReadView re
  const auto& clean = read.plane(0);
  const auto view = clean.plane();
  require(view.valid() && view.descriptor.kind == gpu::ImagePlaneKind::Clean, "Completed assist image requires a clean plane");
- const bool retained=view.descriptor.format!=gpu::ImageFormat::Rgba8;
+ const bool retained = view.descriptor.format != gpu::ImageFormat::Rgba8;
  const VisualExtent extent{view.descriptor.width, view.descriptor.height};
  const auto pitch = view.descriptor.pitch_bytes;
- const auto span=checked_add(checked_multiply(pitch,std::size_t(extent.height-1),overflow),view.descriptor.row_bytes(),overflow);
- const auto* source=clean.source();
+ const auto span = checked_add(checked_multiply(pitch, std::size_t(extent.height - 1), overflow), view.descriptor.row_bytes(), overflow);
+ const auto* source = clean.source();
  gpu::ImagePlaneView bound{};
- require(!retained || (source && source->valid(&bound) && bound.data==view.data && span<=source->view.bytes),"Completed assist crop exceeds its retained source");
- const auto bytes=retained ? span+2*view.descriptor.plane_bytes : checked_multiply(pitch,std::size_t(extent.height),overflow);
+ require(!retained || (source && source->valid(&bound) && bound.data == view.data && span <= source->view.bytes), "Completed assist crop exceeds its retained source");
+ const auto bytes = retained ? span + 2 * view.descriptor.plane_bytes : checked_multiply(pitch, std::size_t(extent.height), overflow);
  return {
   reinterpret_cast<const std::uint8_t*>(view.data), pitch, bytes, extent, {0, 0, extent.width, extent.height}, view.descriptor.format, clean.device(), 0,
-  AssistLease::Read<gpu::ImageProductReadCompletion>(std::move(read)),view.descriptor.plane_bytes
+  AssistLease::Read<gpu::ImageProductReadCompletion>(std::move(read)), view.descriptor.plane_bytes
  };
 }
 namespace detail {
 device::Image plane(const AssistImage& source, int device_id) {
  require(source.device == device_id && source.custody && source.pixels && source.crop.fits_within(source.extent), "image assist source custody, device or crop is invalid");
- const gpu::ImagePlaneDescriptor descriptor{gpu::ImagePlaneKind::Clean,source.format,source.extent.width,source.extent.height,
-    source.pitch_bytes,source.plane_bytes,source.allocation_bytes};
- require(descriptor.valid(),"unsupported image assist layout");
- const int channels = source.plane_bytes ? 1 : source.format==AssistPixelFormat::Rgba8 ? 4 : 3;
+ const gpu::ImagePlaneDescriptor descriptor{gpu::ImagePlaneKind::Clean, source.format, source.extent.width, source.extent.height, source.pitch_bytes, source.plane_bytes, source.allocation_bytes};
+ require(descriptor.valid(), "unsupported image assist layout");
+ const int channels = source.plane_bytes ? 1 : source.format == AssistPixelFormat::Rgba8 ? 4 : 3;
  const auto row = checked_multiply<std::size_t>(source.extent.width, channels, overflow);
  const auto before_last = checked_multiply<std::size_t>(source.extent.height - 1U, source.pitch_bytes, overflow);
  require(source.pitch_bytes >= row && checked_add(before_last, row, overflow) <= source.allocation_bytes, "image assist source exceeds its allocation");

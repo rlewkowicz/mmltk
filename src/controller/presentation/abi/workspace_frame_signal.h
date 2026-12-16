@@ -14,28 +14,28 @@ namespace mmltk::controller::presentation::detail {
 inline constexpr std::size_t kWorkspaceMetadataByteCapacity = 16U * 1024U * 1024U + 4096U;
 // The graphics transport prefixes only linear-source metadata. The ordinary
 // application payload retains its complete independent capacity.
-inline constexpr std::uint32_t kSamplingTag=0x435253ffU;
+inline constexpr std::uint32_t kSamplingTag = 0x435253ffU;
 struct SourceSampling final {
- std::uint32_t offset{},pitch{},plane{},swap{},bytes{},width{},height{},range{};
+ std::uint32_t offset{}, pitch{}, plane{}, swap{}, bytes{}, width{}, height{}, range{};
 };
 struct SamplingIdentity final {
- std::uint32_t tag{},layer{},slot{},reserved{};
- std::uint64_t high{},low{},source_high{},source_low{},session{},sequence{},publication{},transfer{},generation{},revision{};
+ std::uint32_t tag{}, layer{}, slot{}, reserved{};
+ std::uint64_t high{}, low{}, source_high{}, source_low{}, session{}, sequence{}, publication{}, transfer{}, generation{}, revision{};
 };
 static_assert(std::has_unique_object_representations_v<SourceSampling> && std::has_unique_object_representations_v<SamplingIdentity>);
-inline constexpr auto kSamplingEnvelopeBytes=sizeof(SourceSampling)+sizeof(SamplingIdentity);
-inline constexpr auto kGraphicsMetadataByteCapacity=kWorkspaceMetadataByteCapacity+kSamplingEnvelopeBytes;
+inline constexpr auto kSamplingEnvelopeBytes = sizeof(SourceSampling) + sizeof(SamplingIdentity);
+inline constexpr auto kGraphicsMetadataByteCapacity = kWorkspaceMetadataByteCapacity + kSamplingEnvelopeBytes;
 // The nested, padding-free layout is accessed as atomic words under the
 // existing generation seqlock. Addresses are always slot-relative.
 struct WorkspaceSourceView {
- std::uint64_t generation{},revision{};
- std::uint32_t slot{},offset{},bytes{},pitch{},plane_bytes{},origin_x{},origin_y{};
- std::uint8_t layout{},channels{},element{},reserved{};
- std::uint32_t initialized_begin{},initialized_end{};
+ std::uint64_t generation{}, revision{};
+ std::uint32_t slot{}, offset{}, bytes{}, pitch{}, plane_bytes{}, origin_x{}, origin_y{};
+ std::uint8_t layout{}, channels{}, element{}, reserved{};
+ std::uint32_t initialized_begin{}, initialized_end{};
  std::uint64_t epoch{};
 };
-static_assert(sizeof(WorkspaceSourceView)==64 && std::has_unique_object_representations_v<WorkspaceSourceView>);
-constexpr auto kSourceWords=sizeof(WorkspaceSourceView)/sizeof(std::uint64_t);
+static_assert(sizeof(WorkspaceSourceView) == 64 && std::has_unique_object_representations_v<WorkspaceSourceView>);
+constexpr auto kSourceWords = sizeof(WorkspaceSourceView) / sizeof(std::uint64_t);
 // CLEANUP-IGNORE: This cache-line signal is a fixed shared-memory protocol, not an application layout abstraction.
 struct alignas(64) WorkspaceFrameSignal final {
  // CLEANUP-IGNORE: Signal timeline fields have atomic ABI offsets unrelated to image-layout dimension sequences.
@@ -76,7 +76,7 @@ static_assert(std::atomic_ref<std::uint32_t>::is_always_lock_free);
 }
 inline void publish_workspace_frame_signal(WorkspaceFrameSignal* const signal, const std::uint64_t timeline_ready, const std::uint64_t transfer_sequence, const WorkspacePresentationLayer layer,
  const WorkspaceContentIdentity logical_content, const std::uint64_t presentation_revision, const std::uint32_t content_width, const std::uint32_t content_height,
- const std::uint64_t physical_revision, const std::span<const std::byte> metadata = {},const WorkspaceSourceView& source={}) {
+ const std::uint64_t physical_revision, const std::span<const std::byte> metadata = {}, const WorkspaceSourceView& source = {}) {
  if (signal == nullptr) return;
  if (metadata.size() > kWorkspaceMetadataByteCapacity) throw std::length_error("workspace image metadata exceeds its graphics envelope");
  std::atomic_ref<std::uint64_t> sequence{signal->sequence_lock};
@@ -87,9 +87,8 @@ inline void publish_workspace_frame_signal(WorkspaceFrameSignal* const signal, c
   // CLEANUP-IGNORE: Opaque metadata copying and physical atomic stores have distinct effects from the later extent and revision
   // stores.
   std::memcpy(reinterpret_cast<std::byte*>(signal) + sizeof(WorkspaceFrameSignal), metadata.data(), metadata.size());
- const auto words=std::bit_cast<std::array<std::uint64_t,kSourceWords>>(source);
- for (std::size_t index=0;index<words.size();++index)
-  std::atomic_ref{signal->source[index]}.store(words[index],std::memory_order_seq_cst);
+ const auto words = std::bit_cast<std::array<std::uint64_t, kSourceWords>>(source);
+ for (std::size_t index = 0; index < words.size(); ++index) std::atomic_ref{signal->source[index]}.store(words[index], std::memory_order_seq_cst);
  std::atomic_ref<std::uint64_t>{signal->timeline_ready}.store(timeline_ready, std::memory_order_seq_cst);
  std::atomic_ref<std::uint64_t>{signal->transfer_sequence}.store(transfer_sequence, std::memory_order_seq_cst);
  std::atomic_ref<std::uint64_t>{signal->layer}.store(static_cast<std::uint64_t>(layer), std::memory_order_seq_cst);

@@ -406,98 +406,98 @@ void require_explore_transport(const bool h2d) {
  if (!(status == CUDA_SUCCESS && dmabuf != 0) && ::access("/dev/gdrdrv", R_OK | W_OK) != 0) SKIP("GDR hardware unavailable; Explore GDR acceptance remains unverified");
 }
 std::filesystem::path compile_skeleton_gallery(const std::filesystem::path& root) {
- const data::testsupport::FixtureSpec spec{.root_dir=(root/"pose").string(),.width=32,.height=32,.num_images=12};
+ const data::testsupport::FixtureSpec spec{.root_dir = (root / "pose").string(), .width = 32, .height = 32, .num_images = 12};
  data::testsupport::create_synthetic_dataset(spec);
- const std::filesystem::path directory=data::testsupport::dataset_dir(spec);
- std::ofstream(directory/"categories.json")
+ const std::filesystem::path directory = data::testsupport::dataset_dir(spec);
+ std::ofstream(directory / "categories.json")
   << R"({"classes":[{"id":0,"name":"plain"},{"id":1,"name":"marker","keypoints":["left","right"],"skeleton":[[0,1]],"horizontal_flip":[1,0],"oks_sigmas":[0.1,0.1]},)"
   << R"({"id":2,"name":"axis","keypoints":["base","tip","side"],"skeleton":[[1,0],[1,2]],"horizontal_flip":[0,1,2],"oks_sigmas":[0.2,0.2,0.2]}]})";
- std::ofstream(directory/spec.split/"000011.jsonl")
-  << R"({"class":"marker","bbox_xyxy":[2,2,30,30],"mask_rle_encoding":"row_major_start_length","mask_rle":"","keypoints":[6,16,1,26,16,2]})" << '\n';
- std::ofstream(directory/spec.split/"000012.jsonl")
-  << R"({"class":"axis","bbox_xyxy":[2,2,30,30],"keypoints":[16,6,2,16,26,1,24,26,2]})" << '\n';
+ std::ofstream(directory / spec.split / "000011.jsonl") << R"({"class":"marker","bbox_xyxy":[2,2,30,30],"mask_rle_encoding":"row_major_start_length","mask_rle":"","keypoints":[6,16,1,26,16,2]})"
+                                                        << '\n';
+ std::ofstream(directory / spec.split / "000012.jsonl") << R"({"class":"axis","bbox_xyxy":[2,2,30,30],"keypoints":[16,6,2,16,26,1,24,26,2]})" << '\n';
  data::testsupport::compile_existing_fixture(spec);
  return data::testsupport::compiled_bin_path(spec);
 }
-static void check_explore_storage(std::optional<bool> backend,bool compare_gdr=false,bool keypoints=false) {
- namespace gpu=mmltk::frameworks::gpu;
- using Clock=std::chrono::steady_clock;
+static void check_explore_storage(std::optional<bool> backend, bool compare_gdr = false, bool keypoints = false) {
+ namespace gpu = mmltk::frameworks::gpu;
+ using Clock = std::chrono::steady_clock;
  mmltk::testsupport::ScopedTempDir root{"mmltk-explore-ranges"};
- const auto original=keypoints?compile_skeleton_gallery(root.path()):mmltk::testsupport::compile_explore_fixture(root.path(),"fixture",12);
- const auto object=root.path()/"gallery";
+ const auto original = keypoints ? compile_skeleton_gallery(root.path()) : mmltk::testsupport::compile_explore_fixture(root.path(), "fixture", 12);
+ const auto object = root.path() / "gallery";
  std::optional<data::testsupport::PhysicalTargets> targets;
- mmltk::common::io::StagingDirectory destination(root.path()/"dma",".","-XXXXXX","reserve gallery target");
- data::CompileOutputOptions layout{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={destination.path().string()}};
+ mmltk::common::io::StagingDirectory destination(root.path() / "dma", ".", "-XXXXXX", "reserve gallery target");
+ data::CompileOutputOptions layout{.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {destination.path().string()}};
  if (backend) {
-  targets.emplace(*backend,root.path());
-  layout=targets->layout;
+  targets.emplace(*backend, root.path());
+  layout = targets->layout;
  }
- const std::array sources{data::CompiledSplitSource{"train",original}};
- const auto publication=data::migrate_compiled_dataset(sources,object,layout);
- REQUIRE(publication.images==12);
- auto* pool=gpu::DeviceDmaSession::Application().Find(0);
+ const std::array sources{data::CompiledSplitSource{"train", original}};
+ const auto publication = data::migrate_compiled_dataset(sources, object, layout);
+ REQUIRE(publication.images == 12);
+ auto* pool = gpu::DeviceDmaSession::Application().Find(0);
  REQUIRE(pool);
- const auto backing=pool->backing();
+ const auto backing = pool->backing();
  std::vector<std::vector<std::uint8_t>> expected;
- for (const auto transfer:{data::SourceTransfer::H2d,data::SourceTransfer::DmaRequired,data::SourceTransfer::GdrCopy}) {
-  const auto name=std::string(mmltk::frameworks::reflection::enum_name(transfer));
+ for (const auto transfer : {data::SourceTransfer::H2d, data::SourceTransfer::DmaRequired, data::SourceTransfer::GdrCopy}) {
+  const auto name = std::string(mmltk::frameworks::reflection::enum_name(transfer));
   CAPTURE(name);
-  if (transfer==data::SourceTransfer::DmaRequired && (!backend || compare_gdr)) continue;
-  if (transfer==data::SourceTransfer::GdrCopy && !compare_gdr) continue;
+  if (transfer == data::SourceTransfer::DmaRequired && (!backend || compare_gdr)) continue;
+  if (transfer == data::SourceTransfer::GdrCopy && !compare_gdr) continue;
   data::CompiledTransferWindow transfers;
-  const auto& counts=transfers.counts();
+  const auto& counts = transfers.counts();
   controller::SettingsSystem settings;
-  load_explore_transport(settings,root.path()/(name+".json"),transfer);
+  load_explore_transport(settings, root.path() / (name + ".json"), transfer);
   controller::contracts::SettingsUpdateRequest augmentation;
-  augmentation.updates.push_back({.path="workflows.train.request.gpu_augmentation.copy_paste_probability",.value=mmltk::frameworks::serialization::wire::FlatValue{1.0}});
+  augmentation.updates.push_back({.path = "workflows.train.request.gpu_augmentation.copy_paste_probability", .value = mmltk::frameworks::serialization::wire::FlatValue{1.0}});
   static_cast<void>(settings.Update(std::move(augmentation)));
-  NativeExploreFixture fixture(settings,transfer);
-  auto& system=fixture.system;
-  auto& audit=fixture.audit;
+  NativeExploreFixture fixture(settings, transfer);
+  auto& system = fixture.system;
+  auto& audit = fixture.audit;
   NativeExploreReceiver receiver;
   std::size_t reference{};
-  const auto elapsed=[](Clock::time_point start){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();};
-  const auto observe=[&](const char* scenario,Clock::time_point start) {
-   const auto published=elapsed(start);
+  const auto elapsed = [](Clock::time_point start) { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count(); };
+  const auto observe = [&](const char* scenario, Clock::time_point start) {
+   const auto published = elapsed(start);
    check_published_frame(system);
-   const auto snapshot=system.snapshot();
-   auto product=system.BorrowFrame();
-   const auto output_start=Clock::now();
-   static_cast<void>(receiver.receiver.CopyFrom(receiver.stream,std::move(product)));
-   const auto output_copy=elapsed(output_start);
-   auto completed=receiver.receiver.Borrow();
+   const auto snapshot = system.snapshot();
+   auto product = system.BorrowFrame();
+   const auto output_start = Clock::now();
+   static_cast<void>(receiver.receiver.CopyFrom(receiver.stream, std::move(product)));
+   const auto output_copy = elapsed(output_start);
+   auto completed = receiver.receiver.Borrow();
    std::size_t output_bytes{}, oracle_bytes{};
    receiver.context.Bind();
    CUcontext context{};
-   REQUIRE(cuCtxGetCurrent(&context)==CUDA_SUCCESS);
-   for (unsigned i=0;i<2;++i) {
-    const auto plane=completed.plane(i).plane();
-    const auto pitch=std::size_t(plane.descriptor.width)*4;
-    output_bytes+=std::size_t(plane.descriptor.pitch_bytes)*plane.descriptor.height;
-    std::vector<std::uint8_t> pixels(pitch*plane.descriptor.height);
-    receiver.backend->CopyDeviceToHost(reinterpret_cast<std::uintptr_t>(context),plane,pixels.data(),pitch);
-    oracle_bytes+=pixels.size();
-    if (snapshot.mode==controller::ExploreMode::Gallery) {
-     const auto& view=snapshot.gallery.layout;
-     REQUIRE(view.row_count==1);
-     const auto begin=pixels.begin()+pitch*view.card_extent*view.row_origin;
-     pixels=std::vector<std::uint8_t>(begin,begin+pitch*view.card_extent);
-     if (keypoints && i==1 && reference==1) {
+   REQUIRE(cuCtxGetCurrent(&context) == CUDA_SUCCESS);
+   for (unsigned i = 0; i < 2; ++i) {
+    const auto plane = completed.plane(i).plane();
+    const auto pitch = std::size_t(plane.descriptor.width) * 4;
+    output_bytes += std::size_t(plane.descriptor.pitch_bytes) * plane.descriptor.height;
+    std::vector<std::uint8_t> pixels(pitch * plane.descriptor.height);
+    receiver.backend->CopyDeviceToHost(reinterpret_cast<std::uintptr_t>(context), plane, pixels.data(), pitch);
+    oracle_bytes += pixels.size();
+    if (snapshot.mode == controller::ExploreMode::Gallery) {
+     const auto& view = snapshot.gallery.layout;
+     REQUIRE(view.row_count == 1);
+     const auto begin = pixels.begin() + pitch * view.card_extent * view.row_origin;
+     pixels = std::vector<std::uint8_t>(begin, begin + pitch * view.card_extent);
+     if (keypoints && i == 1 && reference == 1) {
       // Before augmentation each card's center lies on a skeleton edge,
       // clear of its box, mask and joint discs.
-      REQUIRE(view.card_extent==32);
-      CHECK(pixels[16*pitch+16*4+3]==255);
-      CHECK(pixels[16*pitch+48*4+3]==255);
+      REQUIRE(view.card_extent == 32);
+      CHECK(pixels[16 * pitch + 16 * 4 + 3] == 255);
+      CHECK(pixels[16 * pitch + 48 * 4 + 3] == 255);
      }
     }
-    if (transfer==data::SourceTransfer::H2d) expected.push_back(std::move(pixels));
+    if (transfer == data::SourceTransfer::H2d)
+     expected.push_back(std::move(pixels));
     else {
-     REQUIRE(reference<expected.size());
-     CHECK((pixels==expected[reference]));
+     REQUIRE(reference < expected.size());
+     CHECK((pixels == expected[reference]));
     }
     ++reference;
    }
-   CHECK(pool->backing()==backing);
+   CHECK(pool->backing() == backing);
    std::cout<<nlohmann::json{{"consumer","Explore"},{"scenario",scenario},{"transfer",name},{"generation",publication.generation},
     {"device",0},{"source_epoch",backing.epoch},{"source_bytes",gpu::kDmaSourceBytes},{"visible_indices",snapshot.order.visible_indices},
     {"file_readers",counts.file_readers.load()},{"raw_readers",counts.raw_readers.load()},{"h2d_readers",counts.h2d_readers.load()},
@@ -507,68 +507,68 @@ static void check_explore_storage(std::optional<bool> backend,bool compare_gdr=f
     {"publication_ns",published},{"retained_product_copy_ns",output_copy},{"output_bytes",output_bytes},{"oracle_d2h_bytes",oracle_bytes},
     {"reads_total",audit.ReadAdmissions()},{"reused_tiles_total",audit.reused_tiles()},{"pinned_staging_bytes",audit.pinned_storage()}}.dump()<<'\n';
   };
-  const controller::ExploreViewport first{.extent={64U,32U},.first_row=5U,.row_count=1U,.columns=2U};
-  auto start=Clock::now();
-  static_cast<void>(system.Open({.viewport=first,.compiled_source=object.string()}));
-  wait_for_native_gallery(audit,system,0,0);
-  observe("cold",start);
-  for (const auto row:{0U,5U}) {
-   const auto previous=audit.placeholder_count(),tiles=audit.tile_count();
-   auto viewport=first;
-   viewport.first_row=row;
-   start=Clock::now();
-   system.UpdateViewport({.viewport=viewport});
-   wait_for_native_gallery(audit,system,previous,tiles);
-   observe(row?"reverse":"seek",start);
+  const controller::ExploreViewport first{.extent = {64U, 32U}, .first_row = 5U, .row_count = 1U, .columns = 2U};
+  auto start = Clock::now();
+  static_cast<void>(system.Open({.viewport = first, .compiled_source = object.string()}));
+  wait_for_native_gallery(audit, system, 0, 0);
+  observe("cold", start);
+  for (const auto row : {0U, 5U}) {
+   const auto previous = audit.placeholder_count(), tiles = audit.tile_count();
+   auto viewport = first;
+   viewport.first_row = row;
+   start = Clock::now();
+   system.UpdateViewport({.viewport = viewport});
+   wait_for_native_gallery(audit, system, previous, tiles);
+   observe(row ? "reverse" : "seek", start);
   }
   {
-   const auto previous=audit.placeholder_count(),tiles=audit.tile_count();
-   start=Clock::now();
-   for (auto row:{1U,4U,0U,3U}) {
-    auto viewport=first;
-    viewport.first_row=row;
-    system.UpdateViewport({.viewport=viewport});
+   const auto previous = audit.placeholder_count(), tiles = audit.tile_count();
+   start = Clock::now();
+   for (auto row : {1U, 4U, 0U, 3U}) {
+    auto viewport = first;
+    viewport.first_row = row;
+    system.UpdateViewport({.viewport = viewport});
    }
    REQUIRE(audit.Wait([&] {
-    const auto snapshot=system.snapshot();
-    return !snapshot.busy && snapshot.mode==controller::ExploreMode::Gallery && snapshot.gallery.layout.first_row==3U &&
-     audit.placeholder_count()>previous && audit.tile_count()>tiles && audit.last_tile_generation()==snapshot.gallery.generation &&
-     audit.last_tile_cumulative()==2U && audit.last_ready_frame()==snapshot.frame.revision;
+    const auto snapshot = system.snapshot();
+    return !snapshot.busy && snapshot.mode == controller::ExploreMode::Gallery && snapshot.gallery.layout.first_row == 3U && audit.placeholder_count() > previous && audit.tile_count() > tiles &&
+           audit.last_tile_generation() == snapshot.gallery.generation && audit.last_tile_cumulative() == 2U && audit.last_ready_frame() == snapshot.frame.revision;
    }));
-   observe("rapid_seek",start);
+   observe("rapid_seek", start);
   }
-  start=Clock::now();
-  const auto admission=system.UpdateAugmentation({.enabled=true});
-  REQUIRE(audit.Wait([&]{return !system.snapshot().busy && system.snapshot().revision>admission.revision && audit.augmentation_count() && audit.last_tile_cumulative()==2U;}));
-  observe("augmented",start);
-  start=Clock::now();
-  const auto detail=system.Select({.compiled_index=10U});
-  REQUIRE(audit.Wait([&]{return !system.snapshot().busy && system.snapshot().revision>detail.revision && audit.last_ready_frame()>detail.frame.revision;}));
-  observe("detail",start);
-  CHECK(reference==expected.size());
-  if (transfer==data::SourceTransfer::DmaRequired) {
-   CHECK(counts.host.load()==0);
-   CHECK(counts.physical.load()>0);
-   CHECK((*backend?counts.raw:counts.file).load()>0);
-  } else CHECK(counts.host.load()>0);
+  start = Clock::now();
+  const auto admission = system.UpdateAugmentation({.enabled = true});
+  REQUIRE(audit.Wait([&] { return !system.snapshot().busy && system.snapshot().revision > admission.revision && audit.augmentation_count() && audit.last_tile_cumulative() == 2U; }));
+  observe("augmented", start);
+  start = Clock::now();
+  const auto detail = system.Select({.compiled_index = 10U});
+  REQUIRE(audit.Wait([&] { return !system.snapshot().busy && system.snapshot().revision > detail.revision && audit.last_ready_frame() > detail.frame.revision; }));
+  observe("detail", start);
+  CHECK(reference == expected.size());
+  if (transfer == data::SourceTransfer::DmaRequired) {
+   CHECK(counts.host.load() == 0);
+   CHECK(counts.physical.load() > 0);
+   CHECK((*backend ? counts.raw : counts.file).load() > 0);
+  } else
+   CHECK(counts.host.load() > 0);
   static_cast<void>(system.Stop());
-  REQUIRE(audit.Wait([&]{return !system.snapshot().busy;}));
+  REQUIRE(audit.Wait([&] { return !system.snapshot().busy; }));
  }
 }
-TEST_CASE("Compiled Explore matches progressive and retained GPU products across fixed source transfers","[acceptance][explore][dma][benchmark]") { check_explore_storage(std::nullopt); }
-TEST_CASE("Compiled Explore compares retained planes on fixed GDRCopy storage","[acceptance][explore][dma_consumers]") {
+TEST_CASE("Compiled Explore matches progressive and retained GPU products across fixed source transfers", "[acceptance][explore][dma][benchmark]") { check_explore_storage(std::nullopt); }
+TEST_CASE("Compiled Explore compares retained planes on fixed GDRCopy storage", "[acceptance][explore][dma_consumers]") {
  require_explore_transport(false);
- SECTION("local") { check_explore_storage(std::nullopt,true); }
- SECTION("authorized file") { check_explore_storage(false,true); }
- SECTION("enrolled raw") { check_explore_storage(true,true); }
+ SECTION("local") { check_explore_storage(std::nullopt, true); }
+ SECTION("authorized file") { check_explore_storage(false, true); }
+ SECTION("enrolled raw") { check_explore_storage(true, true); }
 }
-TEST_CASE("Compiled Explore matches held gallery and detail on physical storage","[acceptance][explore][dma_consumers]") {
+TEST_CASE("Compiled Explore matches held gallery and detail on physical storage", "[acceptance][explore][dma_consumers]") {
  SECTION("authorized file") { check_explore_storage(false); }
  SECTION("enrolled raw") { check_explore_storage(true); }
 }
-TEST_CASE("Compiled Explore retains class skeletons with absent and empty masks","[acceptance][explore][dma_consumers][keypoints]") {
- SECTION("authorized file") { check_explore_storage(false,false,true); }
- SECTION("enrolled raw") { check_explore_storage(true,false,true); }
+TEST_CASE("Compiled Explore retains class skeletons with absent and empty masks", "[acceptance][explore][dma_consumers][keypoints]") {
+ SECTION("authorized file") { check_explore_storage(false, false, true); }
+ SECTION("enrolled raw") { check_explore_storage(true, false, true); }
 }
 void test_compiled_explore_sparse_physical_slots() {
  const auto slot_count = GENERATE(66U, 68U);
@@ -1488,7 +1488,8 @@ void test_compiled_explore_cancelled_lane_preserves_atomic_product() {
  }};
  const controller::VisualDeviceSettings device{.device = 0, .maximum_width = 256U, .maximum_height = 256U};
  controller::ExploreSystem system{
-  settings, device, 1U, controller::make_native_explore_runtime_factory(device, 1U, {.loading = data::data_loading_options(mmltk::backend::data::legacy_transfer(h2d)), .acceptance = gate, .diagnostics = diagnostics}),
+  settings, device, 1U,
+  controller::make_native_explore_runtime_factory(device, 1U, {.loading = data::data_loading_options(mmltk::backend::data::legacy_transfer(h2d)), .acceptance = gate, .diagnostics = diagnostics}),
   [&audit, &system](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event), system); }, diagnostics
  };
  // Stop blocked I/O before system destruction, including assertion unwinding.
@@ -1504,7 +1505,13 @@ void test_compiled_explore_cancelled_lane_preserves_atomic_product() {
  // Explore owns a blocked source worker. The training loader must still
  // complete an epoch using its independent pool and the same transport.
  data::DatasetLoader training(
-  {.compiled_path = compiled.string(), .batch_size = 2U, .shuffle = false, .prefetch_factor = 2, .gather_workers = 1, .cpu_affinity = {}, .loading = data::data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
+  {.compiled_path = compiled.string(),
+   .batch_size = 2U,
+   .shuffle = false,
+   .prefetch_factor = 2,
+   .gather_workers = 1,
+   .cpu_affinity = {},
+   .loading = data::data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
  training.begin_epoch();
  std::uint32_t next_image = 0U;
  data::Batch batch{};
@@ -1817,7 +1824,8 @@ TEST_CASE("Explore export reports completions independently of visual revisions"
  const auto parallelism = controller::normalize_explore_parallelism(2);
  controller::ExploreSystem system{
   settings, NativeExploreFixture::device, parallelism,
-  controller::make_native_explore_runtime_factory(NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(mmltk::backend::data::SourceTransfer::H2d), .diagnostics = audit.diagnostics()}),
+  controller::make_native_explore_runtime_factory(
+   NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(mmltk::backend::data::SourceTransfer::H2d), .diagnostics = audit.diagnostics()}),
   [&](controller::ExploreSystem::event_type event) {
   const auto* changed = std::get_if<controller::ExploreExportChanged>(&event);
   const auto progress = changed ? changed->snapshot : controller::ExploreExportState{};
@@ -1888,7 +1896,8 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
  const auto parallelism = controller::normalize_explore_parallelism(2);
  controller::ExploreSystem system{
   settings, NativeExploreFixture::device, parallelism,
-  controller::make_native_explore_runtime_factory(NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(mmltk::backend::data::SourceTransfer::H2d), .diagnostics = audit.diagnostics()}),
+  controller::make_native_explore_runtime_factory(
+   NativeExploreFixture::device, parallelism, {.loading = data::data_loading_options(mmltk::backend::data::SourceTransfer::H2d), .diagnostics = audit.diagnostics()}),
   [&](controller::ExploreSystem::event_type event) {
   const auto* changed = std::get_if<controller::ExploreExportChanged>(&event);
   const bool progress = changed && changed->snapshot.status == Status::Running && changed->snapshot.processed == 1;

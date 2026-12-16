@@ -51,8 +51,9 @@ struct SourceImageView final {
  [[nodiscard]] constexpr bool fits(std::uint32_t extent) const noexcept {
   const auto& s = shape;
   const std::uint64_t element = s.element_bytes();
-  if (!element || !s.width || !s.height || !s.row_bytes || s.row_bytes % element || offset % element ||
-      offset > extent || bytes > extent - offset || !ImageRegion{s.origin_x, s.origin_y, s.width, s.height}.valid()) return false;
+  if (!element || !s.width || !s.height || !s.row_bytes || s.row_bytes % element || offset % element || offset > extent || bytes > extent - offset ||
+      !ImageRegion{s.origin_x, s.origin_y, s.width, s.height}.valid())
+   return false;
   const bool rgb = s.channels == SourceChannels::Rgb || s.channels == SourceChannels::Bgr;
   const auto row = element * s.width * (s.layout == SourceLayout::Packed ? 3U : 1U);
   if (row > s.row_bytes) return false;
@@ -61,8 +62,9 @@ struct SourceImageView final {
   switch (s.layout) {
    case SourceLayout::Packed: return rgb && !s.plane_bytes;
    case SourceLayout::Planar: return rgb && s.plane_bytes >= plane && s.plane_bytes % element == 0 && 2ULL * s.plane_bytes + plane <= bytes;
-   case SourceLayout::Nv12: return s.channels == SourceChannels::Yuv && element == 1 && !((s.origin_x | s.origin_y | s.width | s.height) & 1U) &&
-    s.plane_bytes >= plane && s.plane_bytes + std::uint64_t{s.height / 2 - 1} * s.row_bytes + row <= bytes;
+   case SourceLayout::Nv12:
+    return s.channels == SourceChannels::Yuv && element == 1 && !((s.origin_x | s.origin_y | s.width | s.height) & 1U) && s.plane_bytes >= plane &&
+           s.plane_bytes + std::uint64_t{s.height / 2 - 1} * s.row_bytes + row <= bytes;
    case SourceLayout::Numeric: return s.channels == SourceChannels::Scalar && !s.plane_bytes;
    case SourceLayout::Packet: return s.channels == SourceChannels::Scalar && !s.plane_bytes && element == 1;
   }
@@ -71,25 +73,26 @@ struct SourceImageView final {
  // Dense original completion proves every byte in the root. Pitched
  // gaps and a partial final word need explicit producer initialization.
  [[nodiscard]] constexpr std::uint32_t dense_bytes(std::uint32_t extent) const noexcept {
-  if (!fits(extent) || shape.element!=SourceElement::U8) return 0;
-  const auto plane=std::uint64_t{shape.width}*shape.height;
-  if (shape.layout==SourceLayout::Packed && shape.row_bytes==3ULL*shape.width) return static_cast<std::uint32_t>(plane*3);
-  if (shape.layout==SourceLayout::Planar && shape.row_bytes==shape.width && shape.plane_bytes==plane) return static_cast<std::uint32_t>(plane*3);
+  if (!fits(extent) || shape.element != SourceElement::U8) return 0;
+  const auto plane = std::uint64_t{shape.width} * shape.height;
+  if (shape.layout == SourceLayout::Packed && shape.row_bytes == 3ULL * shape.width) return static_cast<std::uint32_t>(plane * 3);
+  if (shape.layout == SourceLayout::Planar && shape.row_bytes == shape.width && shape.plane_bytes == plane) return static_cast<std::uint32_t>(plane * 3);
   return 0;
  }
  // Minimal span of the validated rows, including inter-row and inter-plane
  // gaps but excluding any unused tail of the original grant.
  [[nodiscard]] constexpr std::uint32_t covered_bytes(std::uint32_t extent) const noexcept {
   if (!fits(extent)) return 0;
-  const auto& s=shape;
-  const auto channels=s.layout==SourceLayout::Packed ? 3U : 1U;
-  const auto rows=s.layout==SourceLayout::Nv12 ? s.height/2U : s.height;
-  const auto planes=s.layout==SourceLayout::Planar ? 2U : s.layout==SourceLayout::Nv12 ? 1U : 0U;
-  return planes*s.plane_bytes+(rows-1)*s.row_bytes+channels*s.width*s.element_bytes();
+  const auto& s = shape;
+  const auto channels = s.layout == SourceLayout::Packed ? 3U : 1U;
+  const auto rows = s.layout == SourceLayout::Nv12 ? s.height / 2U : s.height;
+  const auto planes = s.layout == SourceLayout::Planar ? 2U : s.layout == SourceLayout::Nv12 ? 1U : 0U;
+  return planes * s.plane_bytes + (rows - 1) * s.row_bytes + channels * s.width * s.element_bytes();
  }
  [[nodiscard]] constexpr std::optional<SourceImageView> crop(ImageRegion region, std::uint32_t extent) const noexcept {
-  if (!fits(extent) || !region.valid() || region.x + region.width > shape.width || region.y + region.height > shape.height ||
-      shape.layout == SourceLayout::Packet || shape.layout == SourceLayout::Numeric) return {};
+  if (!fits(extent) || !region.valid() || region.x + region.width > shape.width || region.y + region.height > shape.height || shape.layout == SourceLayout::Packet ||
+      shape.layout == SourceLayout::Numeric)
+   return {};
   const auto horizontal = std::uint64_t{region.x} * shape.element_bytes() * (shape.layout == SourceLayout::Packed ? 3U : 1U);
   const auto delta = horizontal + std::uint64_t{region.y} * shape.row_bytes;
   if (delta >= bytes) return {};

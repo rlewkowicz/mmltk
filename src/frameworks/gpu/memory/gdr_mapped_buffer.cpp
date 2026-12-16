@@ -163,7 +163,7 @@ struct GdrMappedBuffer::Storage {
   }
   lifetime->allocations.fetch_sub(1, std::memory_order_release);
  }
- void initialize(std::size_t bytes,CUdeviceptr fixed=0) {
+ void initialize(std::size_t bytes, CUdeviceptr fixed = 0) {
   auto& p = *physical;
   Context binding(*p.backend, p.context);
   p.device = p.backend->current_device();
@@ -214,8 +214,8 @@ void GdrMappedBuffer::require_usable() const {
 }
 void GdrMappedBuffer::pin_fixed(CUdeviceptr address, std::size_t bytes) {
  if (!address || !bytes || storage_) throw std::logic_error("invalid fixed GDR registration");
- storage_=std::make_shared<Storage>(backend_,context_,0,lifetime_);
- storage_->initialize(bytes,address);
+ storage_ = std::make_shared<Storage>(backend_, context_, 0, lifetime_);
+ storage_->initialize(bytes, address);
 }
 void GdrMappedBuffer::ensure_bytes(std::size_t bytes) {
  require_usable();
@@ -229,12 +229,12 @@ void GdrMappedBuffer::ensure_bytes(std::size_t bytes) {
 }
 std::size_t GdrMappedBuffer::capacity_bytes() const noexcept { return storage_ ? storage_->physical->capacity : 0; }
 bool GdrMappedBuffer::uses_dmabuf() const noexcept { return storage_ && storage_->physical->dmabuf; }
-bool GdrMappedBuffer::write(std::size_t offset, std::span<const std::byte> bytes, std::stop_token stop,std::chrono::nanoseconds* wait) {
+bool GdrMappedBuffer::write(std::size_t offset, std::span<const std::byte> bytes, std::stop_token stop, std::chrono::nanoseconds* wait) {
  require_usable();
  if (!storage_) throw std::logic_error("GDR buffer has no storage");
- const auto before=wait?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+ const auto before = wait ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
  std::lock_guard lock(storage_->mutex);
- if (wait) *wait=std::chrono::steady_clock::now()-before;
+ if (wait) *wait = std::chrono::steady_clock::now() - before;
  auto& p = *storage_->physical;
  if (offset > p.capacity || bytes.size() > p.capacity - offset) throw std::out_of_range("GDR write exceeds capacity");
  if (storage_->readers || storage_->writers) throw std::logic_error("GDR buffer is retained by a consumer");

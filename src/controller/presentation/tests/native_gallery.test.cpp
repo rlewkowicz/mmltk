@@ -737,7 +737,7 @@ TEST_CASE("Native gallery return selects its actual completed product and resume
  CHECK(gallery.runtime->Completed().revision() != revision);
  gallery.Drain();
 }
-TEST_CASE("Native gallery restores demand after superseding a blocked final image prefix","[explore][native][demand]") {
+TEST_CASE("Native gallery restores demand after superseding a blocked final image prefix", "[explore][native][demand]") {
  namespace data = mmltk::backend::data;
  namespace gpu = mmltk::frameworks::gpu;
  int devices = 0;
@@ -758,7 +758,9 @@ TEST_CASE("Native gallery restores demand after superseding a blocked final imag
   queue.observation.context = &blocked;
   queue.observation.issued = [](void* context, const data::TensorRead& read, std::chrono::nanoseconds) noexcept {
    if (!read.draws) {
-    try { static_cast<std::promise<void>*>(context)->set_value(); } catch (const std::future_error&) {}
+    try {
+     static_cast<std::promise<void>*>(context)->set_value();
+    } catch (const std::future_error&) {}
    }
   };
   data::CompiledSourceReader reader(source, *pool, data::data_loading_options(data::SourceTransfer::H2d), queue);

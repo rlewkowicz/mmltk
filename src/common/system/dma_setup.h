@@ -1,12 +1,11 @@
 #pragma once
 #include <cstdint>
 #include <functional>
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include "src/frameworks/reflection/reflection_metadata.h"
-
 namespace mmltk::common::system {
 // Both the standalone driver and the unprivileged application speak this
 // protocol. The application uses the mounted host root and its build identity.
@@ -22,7 +21,11 @@ struct DmaSetupExchange {
  std::function<int()> fixture{};
  std::function<std::string()> capture{};
 };
-struct DmaSetupDenied final : std::runtime_error { using std::runtime_error::runtime_error; };
-struct DmaSetupUncertain final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct DmaSetupDenied final : std::runtime_error {
+ using std::runtime_error::runtime_error;
+};
+struct DmaSetupUncertain final : std::runtime_error {
+ using std::runtime_error::runtime_error;
+};
 [[nodiscard]] nlohmann::json transact_dma_setup(const DmaSetupExchange&);
 }  // namespace mmltk::common::system

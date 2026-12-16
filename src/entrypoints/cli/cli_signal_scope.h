@@ -50,18 +50,22 @@ public:
   }
  }
  ~CliSignalScope() {
-  if (observer_.joinable()) { observer_.request_stop(); observer_.join(); }
+  if (observer_.joinable()) {
+   observer_.request_stop();
+   observer_.join();
+  }
   (void)::sigaction(SIGTERM, &previous_terminate_, nullptr);
   (void)::sigaction(SIGINT, &previous_interrupt_, nullptr);
   retire_descriptor();
  }
  [[nodiscard]] std::stop_token token() {
-  if (!observer_.joinable()) observer_=std::jthread([this](std::stop_token done) {
-   std::stop_callback wake(done,[] { request_cli_cancel(0); });
-   pollfd event{descriptor(),POLLIN,0};
-   while (::poll(&event,1,-1)<0 && errno==EINTR) {}
-   if (!done.stop_requested()) operation_.request_stop();
-  });
+  if (!observer_.joinable())
+   observer_ = std::jthread([this](std::stop_token done) {
+    std::stop_callback wake(done, [] { request_cli_cancel(0); });
+    pollfd event{descriptor(), POLLIN, 0};
+    while (::poll(&event, 1, -1) < 0 && errno == EINTR) {}
+    if (!done.stop_requested()) operation_.request_stop();
+   });
   return operation_.get_token();
  }
  [[nodiscard]] bool cancelled() const noexcept { return mmltk::common::concurrency::detail::cancellation_descriptor_requested(descriptor_.get()); }
@@ -80,5 +84,4 @@ private:
  struct sigaction previous_interrupt_{};
  struct sigaction previous_terminate_{};
 };
-
 }  // namespace mmltk::entrypoints::cli

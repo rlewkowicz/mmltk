@@ -840,27 +840,32 @@ fn system_info_header_opens_one_read_only_request_and_keeps_settings_edits_separ
     for width in [320.0, 1024.0] {
         let (mut app, mut shell, mut capture) = fixture(FeatureId::Train);
         shell.width = width;
-        let info = shell.bounds(&app,status::INFO_ID);
-        let preferences = shell.bounds(&app,status::SETTINGS_ID);
-        assert!(info.width>0.0 && info.x>=0.0 && info.x+info.width<=preferences.x);
-        assert!(preferences.x+preferences.width<=width);
-        shell.focus(&app,status::TRIGGER_ID);
-        shell.tab(&mut app,false,status::INFO_ID);
-        shell.key(&mut app,Named::Enter,false);
+        let info = shell.bounds(&app, status::INFO_ID);
+        let preferences = shell.bounds(&app, status::SETTINGS_ID);
+        assert!(info.width > 0.0 && info.x >= 0.0 && info.x + info.width <= preferences.x);
+        assert!(preferences.x + preferences.width <= width);
+        shell.focus(&app, status::TRIGGER_ID);
+        shell.tab(&mut app, false, status::INFO_ID);
+        shell.key(&mut app, Named::Enter, false);
         assert!(app.settings.info_open());
-        let Ok(CapturedRecord::Intent(inspection))=capture.try_recv() else {
+        let Ok(CapturedRecord::Intent(inspection)) = capture.try_recv() else {
             panic!("System Info inspection missing")
         };
-        assert_eq!(crate::generated::decode_application_intent_endpoint(inspection.endpoint_id),
-            Some(ApplicationIntentEndpoint::SettingsSetup));
+        assert_eq!(
+            crate::generated::decode_application_intent_endpoint(inspection.endpoint_id),
+            Some(ApplicationIntentEndpoint::SettingsSetup)
+        );
         assert!(!app.settings.has_local_edits());
-        shell.key(&mut app,Named::Escape,false);
+        shell.key(&mut app, Named::Escape, false);
         assert!(!app.settings.info_open());
-        assert_eq!(shell.focused(&app),[Some(widget::Id::new(status::INFO_ID))]);
-        shell.click(&mut app,status::INFO_ID);
+        assert_eq!(
+            shell.focused(&app),
+            [Some(widget::Id::new(status::INFO_ID))]
+        );
+        shell.click(&mut app, status::INFO_ID);
         assert!(app.settings.info_open());
         assert!(capture.try_recv().is_err());
-        shell.click(&mut app,settings::CLOSE_ID);
+        shell.click(&mut app, settings::CLOSE_ID);
         assert!(!app.settings.is_open());
     }
 }
@@ -870,30 +875,46 @@ fn reconnect_requests_only_current_confirmation_facts() {
     use crate::generated::{DmaState, SetupAction, SetupRequest, encode_settings_Setup};
     use crate::view::system_info::confirmation;
     let (mut app, mut shell, mut records) = fixture(FeatureId::Train);
-    shell.click(&mut app,status::INFO_ID);
+    shell.click(&mut app, status::INFO_ID);
     assert!(app.settings.info_open());
-    assert!(matches!(records.try_recv(),Ok(CapturedRecord::Intent(_))));
+    assert!(matches!(records.try_recv(), Ok(CapturedRecord::Intent(_))));
     app.model.clear_peer_state();
     app.install_bootstrap(Bootstrap {
         input_epoch: 2,
         schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT,
         snapshots: crate::view_model::test_support::bootstrap_snapshots(),
     });
-    let mut refreshes=0;
-    while let Ok(record)=records.try_recv() {
-        if let CapturedRecord::Intent(intent)=record
-            && crate::generated::decode_application_intent_endpoint(intent.endpoint_id)==Some(ApplicationIntentEndpoint::SettingsSetup)
+    let mut refreshes = 0;
+    while let Ok(record) = records.try_recv() {
+        if let CapturedRecord::Intent(intent) = record
+            && crate::generated::decode_application_intent_endpoint(intent.endpoint_id)
+                == Some(ApplicationIntentEndpoint::SettingsSetup)
         {
-            assert_eq!(intent,encode_settings_Setup(intent.correlation,SetupRequest {
-                action:SetupAction::Inspect,revision:0,operation:0,
-            }).record);
-            refreshes+=1;
+            assert_eq!(
+                intent,
+                encode_settings_Setup(
+                    intent.correlation,
+                    SetupRequest {
+                        action: SetupAction::Inspect,
+                        revision: 0,
+                        operation: 0,
+                    }
+                )
+                .record
+            );
+            refreshes += 1;
         }
     }
-    assert_eq!(refreshes,1);
+    assert_eq!(refreshes, 1);
     assert!(!app.settings.has_local_edits());
-    assert_ne!(confirmation(DmaState::Revoked),confirmation(DmaState::Qualified));
-    assert_ne!(confirmation(DmaState::Unavailable),confirmation(DmaState::Qualified));
+    assert_ne!(
+        confirmation(DmaState::Revoked),
+        confirmation(DmaState::Qualified)
+    );
+    assert_ne!(
+        confirmation(DmaState::Unavailable),
+        confirmation(DmaState::Qualified)
+    );
 }
 
 #[test]

@@ -260,22 +260,43 @@ impl Component {
             (
                 "Time before detect",
                 &timing.before,
-                Some("Time from source availability until preprocessing has finished for the first crop and its detector begins."),
+                Some(
+                    "Time from source availability until preprocessing has finished for the first crop and its detector begins.",
+                ),
                 false,
             ),
             ("Time to detect", &timing.detector, Some(DETECTOR), false),
             ("Time to post process", &timing.post, Some(POST), false),
             ("Time to screen", &timing.screen, None, false),
-            ("Frame budget post detect", &timing.sourcetodetector, Some(BUDGET), true),
-            ("Frame budget post processing", &timing.sourcetoproduct, Some(BUDGET), true),
-            ("Frame budget post display", &timing.sourcetodisplay, None, true),
+            (
+                "Frame budget post detect",
+                &timing.sourcetodetector,
+                Some(BUDGET),
+                true,
+            ),
+            (
+                "Frame budget post processing",
+                &timing.sourcetoproduct,
+                Some(BUDGET),
+                true,
+            ),
+            (
+                "Frame budget post display",
+                &timing.sourcetodisplay,
+                None,
+                true,
+            ),
         ] {
             let elapsed = if explanation.is_some() || screen_available {
                 selected(metric)
             } else {
                 None
             };
-            let measure = if is_budget { budget(frame_period, elapsed) } else { elapsed };
+            let measure = if is_budget {
+                budget(frame_period, elapsed)
+            } else {
+                elapsed
+            };
             let mut displayed = duration(measure);
             if measure.is_some()
                 && (estimated(metric) || (is_budget && self.average && estimated(&timing.between)))
@@ -283,11 +304,13 @@ impl Component {
                 displayed.insert_str(0, "≈ ");
             }
             let hint = match explanation {
-                Some(_) if measure.is_none() && self.average =>
-                    "No completed matching measurements in the last two-second interval.",
+                Some(_) if measure.is_none() && self.average => {
+                    "No completed matching measurements in the last two-second interval."
+                }
                 Some(hint) => hint,
-                None if self.average && latest.screenwindowincomplete =>
-                    "Presentation observations were lost during this interval.",
+                None if self.average && latest.screenwindowincomplete => {
+                    "Presentation observations were lost during this interval."
+                }
                 None if elapsed.is_none() => current_reason,
                 None if estimated(metric) => presentation_reason(LivePresentationStatus::Estimated),
                 None => presentation_reason(LivePresentationStatus::Presented),

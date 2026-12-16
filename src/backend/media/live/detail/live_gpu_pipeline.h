@@ -27,7 +27,7 @@ class LiveGpuPipeline final {
  static constexpr auto maximum = ml::runtime::kMaximumAnalysisRegions;
  struct Control {
   detail::DeviceFrameContinuation frame;
-  std::uint64_t forward_begin{},forward_end[maximum]{},correlation{};
+  std::uint64_t forward_begin{}, forward_end[maximum]{}, correlation{};
   std::uint64_t visible{}, start{}, ends[maximum]{};
   Crop crops[maximum]{};
   std::uint64_t fingerprint{};
@@ -41,20 +41,20 @@ class LiveGpuPipeline final {
  std::vector<std::unique_ptr<Execution>> slots_;
  Execution* selected_{};
  Transform plan_{};
- std::array<Input,maximum> inputs_{};
+ std::array<Input, maximum> inputs_{};
  std::unique_ptr<gpu::PinnedHostBuffer> storage_;
  Control* host_{};
  Control* device_{};
  cudaEvent_t ready_{}, begin_{}, end_{};
- std::array<cudaEvent_t,maximum> observed_{};
+ std::array<cudaEvent_t, maximum> observed_{};
  std::uint64_t generation_{};
  cudaStream_t main_{};
  LiveDispatch facts_{};
  bool observing_{}, measuring_{}, installed_{};
  LiveDispatchComparison comparison_{};
- std::array<std::uint64_t,4> resize_times_{};
+ std::array<std::uint64_t, 4> resize_times_{};
  bool combined_{}, nearest_{};
- std::uint64_t submitted_ns_{}, branch_start_ns_{},descriptor_bytes_{};
+ std::uint64_t submitted_ns_{}, branch_start_ns_{}, descriptor_bytes_{};
  performance::GpuMeasurement::Device observed_device_{};
  unsigned long long ticket_{};
  detail::DeviceFrameAdmission* admission_{};
@@ -75,6 +75,7 @@ class LiveGpuPipeline final {
  [[nodiscard]] std::uint64_t Fingerprint();
  void Publish(const DeviceFrameView&);
  [[nodiscard]] bool Settle(bool device);
+
 public:
  LiveGpuPipeline();
  ~LiveGpuPipeline();
@@ -84,18 +85,17 @@ public:
  [[nodiscard]] bool CanPublish(const DeviceFrameLease&) const noexcept;
  void Arm(const DeviceFrameLease&);
  void Withdraw();
- [[nodiscard]] detail::DeviceFrameDisposition disposition() const noexcept {return host_->frame.disposition;}
+ [[nodiscard]] detail::DeviceFrameDisposition disposition() const noexcept { return host_->frame.disposition; }
  // The capture publisher holds its source lease across the handoff. Generated
  // work runs exclusively on the analysis stream.
  void SourceReady(const DeviceFrameLease&);
- void Submit(const DeviceFrameView&,std::span<const cudaStream_t>);
+ void Submit(const DeviceFrameView&, std::span<const cudaStream_t>);
  [[nodiscard]] bool Captured() const noexcept;
  [[nodiscard]] const void* Destination(std::size_t i) const noexcept { return inputs_[i].tensor.device_data; }
  [[nodiscard]] ml::runtime::DetectorExecution Finish(std::span<Annotation>);
- void EndBranch(std::size_t,cudaStream_t);
+ void EndBranch(std::size_t, cudaStream_t);
  void SettleBranches();
- void Observe(performance::GpuMeasurement::Window*,const DeviceFrameView&,std::uint64_t,std::uint64_t,
-              const performance::GpuMeasurement::Provider&,const performance::GpuMeasurement::Admission&);
+ void Observe(performance::GpuMeasurement::Window*, const DeviceFrameView&, std::uint64_t, std::uint64_t, const performance::GpuMeasurement::Provider&, const performance::GpuMeasurement::Admission&);
  [[nodiscard]] const LiveDispatch& facts() const noexcept { return facts_; }
  [[nodiscard]] cudaError_t Close() noexcept;
 };

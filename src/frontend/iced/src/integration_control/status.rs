@@ -816,8 +816,13 @@ impl Evidence {
         }
         // Preserve the external Status fixture's established positional inputs.
         let info = bounds.pop().unwrap_or_default();
-        if bounds.get(1).is_some_and(|settings|settings.width>0.0 &&
-            (info.width<=0.0 || info.x<0.0 || info.x+info.width>settings.x+0.5 || (info.y-settings.y).abs()>0.5)) {
+        if bounds.get(1).is_some_and(|settings| {
+            settings.width > 0.0
+                && (info.width <= 0.0
+                    || info.x < 0.0
+                    || info.x + info.width > settings.x + 0.5
+                    || (info.y - settings.y).abs() > 0.5)
+        }) {
             driver.fail("System Info is missing or overlaps Settings");
             return;
         }

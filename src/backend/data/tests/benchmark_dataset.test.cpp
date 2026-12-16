@@ -1283,17 +1283,17 @@ void test_benchmark_cached_image_writer_and_loader() {
  REQUIRE(labels[0].bbox_y1 == 96.0F);
  REQUIRE(labels[0].bbox_x2 == 384.0F);
  REQUIRE(labels[0].bbox_y2 == 288.0F);
- const auto shards=root.path()/"shards";
+ const auto shards = root.path() / "shards";
  fs::create_directory(shards);
- const std::array migration{CompiledSplitSource{"val",output}};
- const auto tensor_root=root.path()/"tensor";
- const auto publication=migrate_compiled_dataset(migration,tensor_root,{.format=CompileFormat::Tensor13,.shards=1,.destinations={shards.string()}});
- REQUIRE(publication.images==2);
- const auto converted=CompiledDataset::open(tensor_root/"val.bin");
- for (const auto slot:source.eligible_slots()) {
-  REQUIRE(std::ranges::equal(converted.label_payload(slot),source.label_payload(slot)));
-  REQUIRE(std::uint64_t(converted.image_entry(slot).source_image_id)==std::uint64_t(index[slot].source_image_id));
-  REQUIRE(converted.image_entry(slot).source==index[slot].source);
+ const std::array migration{CompiledSplitSource{"val", output}};
+ const auto tensor_root = root.path() / "tensor";
+ const auto publication = migrate_compiled_dataset(migration, tensor_root, {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {shards.string()}});
+ REQUIRE(publication.images == 2);
+ const auto converted = CompiledDataset::open(tensor_root / "val.bin");
+ for (const auto slot : source.eligible_slots()) {
+  REQUIRE(std::ranges::equal(converted.label_payload(slot), source.label_payload(slot)));
+  REQUIRE(std::uint64_t(converted.image_entry(slot).source_image_id) == std::uint64_t(index[slot].source_image_id));
+  REQUIRE(converted.image_entry(slot).source == index[slot].source);
  }
  DatasetLoader::Config loader_config;
  loader_config.loading.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
@@ -5605,50 +5605,48 @@ TEST_CASE("staged artifact owns cleanup across file-operation and publication fa
  mmltk::testsupport::write_private_text_file(target, "old");
  SECTION("creation") { CHECK_THROWS(detail::StagedArtifact::create(storage, root.path() / "absent" / "file", 4096, "failed creation")); }
  SECTION("the borrowed staging directory confines creation, cleanup and companion rename") {
-  const auto stage=root.path()/"stage";
-  const auto moved=root.path()/"moved";
+  const auto stage = root.path() / "stage";
+  const auto moved = root.path() / "moved";
   fs::create_directory(stage);
-  const FileHandle directory(::open(stage.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC));
-  REQUIRE(directory.get()>=0);
-  const auto create=[&](const fs::path& path) {
-   return detail::StagedArtifact::create(storage,path,3,"staged companion",".tmp.XXXXXX",0644,directory.get());
-  };
+  const FileHandle directory(::open(stage.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  REQUIRE(directory.get() >= 0);
+  const auto create = [&](const fs::path& path) { return detail::StagedArtifact::create(storage, path, 3, "staged companion", ".tmp.XXXXXX", 0644, directory.get()); };
   CHECK_THROWS(create(target));
   CHECK_THROWS(create("../published"));
-  const auto original=mmltk::common::io::FileSnapshot::Read(target);
-  const fs::path image="ab/00000000000000ab.jpg";
-  fs::create_directory(stage/"ab");
-  fs::create_directory_symlink(root.path(),stage/"link");
+  const auto original = mmltk::common::io::FileSnapshot::Read(target);
+  const fs::path image = "ab/00000000000000ab.jpg";
+  fs::create_directory(stage / "ab");
+  fs::create_directory_symlink(root.path(), stage / "link");
   CHECK_THROWS(create("link/published"));
   CHECK_THROWS(create("ab/deeper/published"));
   {
-   auto payload=create(image);
-   payload.file().pwrite_all("new",3,0);
-   payload.publish(image,{},detail::StagedArtifact::Publication::Rename);
-   CHECK(mmltk::testsupport::read_text_file(stage/image)=="new");
-   fs::remove(stage/image);
-   auto companion=create(stage/"manifest");
-   CHECK_THROWS(companion.publish("link/published",{},detail::StagedArtifact::Publication::RenameAndSync));
-   auto nested=create("ab/published");
-   companion=std::move(nested);
-   fs::rename(stage/"ab",stage/"saved");
-   fs::create_directory_symlink(root.path(),stage/"ab");
-   CHECK_THROWS(companion.publish("ab/published",{},detail::StagedArtifact::Publication::RenameAndSync));
+   auto payload = create(image);
+   payload.file().pwrite_all("new", 3, 0);
+   payload.publish(image, {}, detail::StagedArtifact::Publication::Rename);
+   CHECK(mmltk::testsupport::read_text_file(stage / image) == "new");
+   fs::remove(stage / image);
+   auto companion = create(stage / "manifest");
+   CHECK_THROWS(companion.publish("link/published", {}, detail::StagedArtifact::Publication::RenameAndSync));
+   auto nested = create("ab/published");
+   companion = std::move(nested);
+   fs::rename(stage / "ab", stage / "saved");
+   fs::create_directory_symlink(root.path(), stage / "ab");
+   CHECK_THROWS(companion.publish("ab/published", {}, detail::StagedArtifact::Publication::RenameAndSync));
   }
-  CHECK(fs::is_empty(stage/"saved"));
-  CHECK(mmltk::common::io::FileSnapshot::Read(target)==original);
-  CHECK(mmltk::testsupport::read_text_file(target)=="old");
-  fs::remove(stage/"link");
-  fs::remove(stage/"ab");
-  fs::remove(stage/"saved");
+  CHECK(fs::is_empty(stage / "saved"));
+  CHECK(mmltk::common::io::FileSnapshot::Read(target) == original);
+  CHECK(mmltk::testsupport::read_text_file(target) == "old");
+  fs::remove(stage / "link");
+  fs::remove(stage / "ab");
+  fs::remove(stage / "saved");
   {
-   auto companion=create(stage/"manifest");
-   companion.file().pwrite_all("new",3,0);
-   fs::rename(stage,moved);
+   auto companion = create(stage / "manifest");
+   companion.file().pwrite_all("new", 3, 0);
+   fs::rename(stage, moved);
    fs::create_directory(stage);
-   CHECK_THROWS(companion.publish(stage/"manifest",{},detail::StagedArtifact::Publication::RenameAndSync));
-   CHECK_THROWS(companion.publish("../published",{},detail::StagedArtifact::Publication::RenameAndSync));
-   CHECK_THROWS(write_json_atomically(stage/"manifest",nlohmann::json::object(),{},&storage,directory.get()));
+   CHECK_THROWS(companion.publish(stage / "manifest", {}, detail::StagedArtifact::Publication::RenameAndSync));
+   CHECK_THROWS(companion.publish("../published", {}, detail::StagedArtifact::Publication::RenameAndSync));
+   CHECK_THROWS(write_json_atomically(stage / "manifest", nlohmann::json::object(), {}, &storage, directory.get()));
   }
   CHECK(fs::is_empty(stage));
   CHECK(fs::is_empty(moved));
@@ -5785,21 +5783,21 @@ TEST_CASE("mapped artifacts retain fixed backing after descriptor and producer r
  CHECK_FALSE(fs::exists(path));
  CHECK(storage.outstanding() == 0);
 }
-TEST_CASE("mapped artifact retirement preserves a substituted name","[benchmark][storage][resources]") {
+TEST_CASE("mapped artifact retirement preserves a substituted name", "[benchmark][storage][resources]") {
  mmltk::testsupport::ScopedTempDir root("mapped-substitute");
- detail::StorageReservationPool storage(root.path(),{});
- auto owner=std::make_shared<BenchmarkMappedArtifact>(storage,root.path()/"payload",4096,"mapped custody");
- const auto path=owner->path();
- auto* payload=static_cast<char*>(owner->map_writable());
- payload[0]='A';
+ detail::StorageReservationPool storage(root.path(), {});
+ auto owner = std::make_shared<BenchmarkMappedArtifact>(storage, root.path() / "payload", 4096, "mapped custody");
+ const auto path = owner->path();
+ auto* payload = static_cast<char*>(owner->map_writable());
+ payload[0] = 'A';
  check_no_open_descriptor(path);
  REQUIRE(fs::remove(path));
- write_text(path,"replacement");
- CHECK(payload[0]=='A');
+ write_text(path, "replacement");
+ CHECK(payload[0] == 'A');
  REQUIRE_THROWS(owner->seal_prefix({}));
  owner.reset();
- CHECK(fs::file_size(path)==11);
- CHECK(storage.outstanding()==0);
+ CHECK(fs::file_size(path) == 11);
+ CHECK(storage.outstanding() == 0);
 }
 TEST_CASE("mapped payload construction unwinds storage and empty extents need no file", "[benchmark][storage][resources]") {
  mmltk::testsupport::ScopedTempDir root("mapped-artifact-failures");
@@ -16053,15 +16051,17 @@ TEST_CASE("gzip image publication progresses within its complete archive continu
      .selected_image_ids = ids,
      .image_id_parser = benchmark_archive_image_candidate,
      .cancel_requested = mmltk::common::concurrency::CancellationObservation::Atomic(cancelled),
-     .validator = [&](std::uint64_t, std::span<const std::uint8_t> bytes) {
-      const auto header = BenchmarkImageDecoder{}.read_header(bytes);
-      if (cancel) cancelled = true;
-      return header;
-     },
-     .image_ready = [&](const CachedImageReady& ready) {
-      if (ready.payload && ready.payload->storage() == BenchmarkEncodedImage::Storage::HeaderOnly && ready.payload->encoded().empty()) ++header_only;
-      publication(ready);
-     },
+     .validator =
+      [&](std::uint64_t, std::span<const std::uint8_t> bytes) {
+    const auto header = BenchmarkImageDecoder{}.read_header(bytes);
+    if (cancel) cancelled = true;
+    return header;
+   },
+     .image_ready =
+      [&](const CachedImageReady& ready) {
+    if (ready.payload && ready.payload->storage() == BenchmarkEncodedImage::Storage::HeaderOnly && ready.payload->encoded().empty()) ++header_only;
+    publication(ready);
+   },
      .execution = &pipeline,
      .parent_allowance = lease->allowance(),
      .retain_encoded = !repair});
@@ -16079,8 +16079,7 @@ TEST_CASE("gzip image publication progresses within its complete archive continu
    CHECK(result.image_count == ids.size());
    CHECK(bound.writer.completed() == ids.size());
    if (oversized || repair) CHECK(header_only == ids.size());
-   for (std::size_t i = 0; i < ids.size(); ++i)
-    CHECK(mmltk::common::io::sha256_file(cached_image_path(images, ids[i])) == mmltk::common::io::sha256_bytes(inputs[order[i]].encoded));
+   for (std::size_t i = 0; i < ids.size(); ++i) CHECK(mmltk::common::io::sha256_file(cached_image_path(images, ids[i])) == mmltk::common::io::sha256_bytes(inputs[order[i]].encoded));
   }
   pipeline.files().join();
   execution.join();

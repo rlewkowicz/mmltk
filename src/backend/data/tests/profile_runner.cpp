@@ -148,15 +148,15 @@ void run_loader_case(const char* label, const DatasetLoader::Config& cfg, int nu
  std::printf("%s init_sec=%.6f\n", label, seconds_since(init_start, init_end));
  record_duration_metric(label, "init", init_start, init_end);
  record_value_metric(label, "prefetch_factor", static_cast<std::uint64_t>(cfg.prefetch_factor));
- std::unique_ptr<float,decltype(&cudaFree)> result(nullptr,&cudaFree);
+ std::unique_ptr<float, decltype(&cudaFree)> result(nullptr, &cudaFree);
  cudaStream_t consumer_stream = nullptr;
  ensure_cuda_ok(cudaSetDevice(cfg.device_id), "cudaSetDevice");
  if (overlap_consumer) ensure_cuda_ok(cudaStreamCreateWithFlags(&consumer_stream, cudaStreamNonBlocking), "cudaStreamCreateWithFlags");
  {
-  float* output=nullptr;
-  ensure_cuda_ok(cudaMalloc(&output,loader.image_stride()),"allocate profile consumer result");
+  float* output = nullptr;
+  ensure_cuda_ok(cudaMalloc(&output, loader.image_stride()), "allocate profile consumer result");
   result.reset(output);
-  record_value_metric(label,"consumer_output_bytes",loader.image_stride());
+  record_value_metric(label, "consumer_output_bytes", loader.image_stride());
  }
  for (int epoch = 0; epoch < num_epochs; ++epoch) {
   const auto epoch_start = std::chrono::steady_clock::now();
@@ -165,17 +165,20 @@ void run_loader_case(const char* label, const DatasetLoader::Config& cfg, int nu
   size_t total = 0;
   while (loader.next_batch(batch)) {
    total += batch.num_images;
-   if (overlap_consumer) loader.handoff_batch(batch,consumer_stream);
-   else loader.wait_batch(batch);
+   if (overlap_consumer)
+    loader.handoff_batch(batch, consumer_stream);
+   else
+    loader.wait_batch(batch);
    if (batch.ranges) {
-    batch.ranges->images({batch.image_indices,batch.num_images},consumer_stream,[&](std::size_t,const CompiledSlice& slice) {
-     CompiledSourceReader::copy_output(slice,{result.get(),loader.image_stride()/sizeof(float)},consumer_stream);
-    });
+    batch.ranges->images({batch.image_indices, batch.num_images}, consumer_stream,
+     [&](std::size_t, const CompiledSlice& slice) { CompiledSourceReader::copy_output(slice, {result.get(), loader.image_stride() / sizeof(float)}, consumer_stream); });
    } else if (overlap_consumer) {
-    ensure_cuda_ok(cudaMemsetAsync(const_cast<float*>(batch.device_images),0,batch.num_images*loader.image_stride(),consumer_stream),"write exclusive legacy grant");
+    ensure_cuda_ok(cudaMemsetAsync(const_cast<float*>(batch.device_images), 0, batch.num_images * loader.image_stride(), consumer_stream), "write exclusive legacy grant");
    }
-   if (overlap_consumer) loader.release_batch(batch,consumer_stream);
-   else loader.release_batch(batch);
+   if (overlap_consumer)
+    loader.release_batch(batch, consumer_stream);
+   else
+    loader.release_batch(batch);
   }
   if (overlap_consumer) { ensure_cuda_ok(cudaStreamSynchronize(consumer_stream), "cudaStreamSynchronize"); }
   loader.synchronize();

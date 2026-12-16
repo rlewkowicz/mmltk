@@ -25,7 +25,7 @@ struct ExportFixture final {
  };
  ExploreExportOptions options{{false, true, true}, true, false, false};
 };
-void check_clean_exports(ExportFixture& fixture,const data::CompiledDataset& reference) {
+void check_clean_exports(ExportFixture& fixture, const data::CompiledDataset& reference) {
  for (unsigned flags = 1; flags < 8; ++flags) {
   CAPTURE(flags);
   const bool masks = (flags & 2) != 0, joints = (flags & 4) != 0;
@@ -119,38 +119,36 @@ void check_clean_exports(ExportFixture& fixture,const data::CompiledDataset& ref
   }
  }
 }
-void check_tensor_exports(data::CompileBackend backend, std::string target={}) {
+void check_tensor_exports(data::CompileBackend backend, std::string target = {}) {
  ExportFixture fixture;
- const auto reference=fixture.selection.dataset;
- const auto root=fixture.temp.path()/"dataset";
+ const auto reference = fixture.selection.dataset;
+ const auto root = fixture.temp.path() / "dataset";
  if (target.empty()) {
-  const auto volume=fixture.temp.path()/"objects";
+  const auto volume = fixture.temp.path() / "objects";
   REQUIRE(fs::create_directory(volume));
-  target=volume.string();
+  target = volume.string();
  }
- const std::array sources{data::CompiledSplitSource{"val",fixture.path}};
- const auto publication=data::migrate_compiled_dataset(sources,root,{.format=data::CompileFormat::Tensor13,.backend=backend,.shards=1,.destinations={target}});
- REQUIRE(publication.images==3);
- fixture.path=root/"val.bin";
- fixture.selection.dataset=std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(fixture.path));
- CHECK(fixture.selection.dataset->raw()==(backend==data::CompileBackend::RawRegion));
- check_clean_exports(fixture,*reference);
+ const std::array sources{data::CompiledSplitSource{"val", fixture.path}};
+ const auto publication = data::migrate_compiled_dataset(sources, root, {.format = data::CompileFormat::Tensor13, .backend = backend, .shards = 1, .destinations = {target}});
+ REQUIRE(publication.images == 3);
+ fixture.path = root / "val.bin";
+ fixture.selection.dataset = std::make_shared<data::CompiledDataset>(data::CompiledDataset::open(fixture.path));
+ CHECK(fixture.selection.dataset->raw() == (backend == data::CompileBackend::RawRegion));
+ check_clean_exports(fixture, *reference);
 }
-}
+}  // namespace
 TEST_CASE("Explore export selections round trip clean images, dense classes, geometry and annotation meaning", "[explore][dataset_export]") {
  ExportFixture fixture;
  fs::remove(fixture.path);  // An export owns the admitted generation even if replaced on disk.
- check_clean_exports(fixture,*fixture.selection.dataset);
+ check_clean_exports(fixture, *fixture.selection.dataset);
 }
-TEST_CASE("Explore file-backed tensor exports reproduce clean logical rows", "[explore][dataset_export]") {
- check_tensor_exports(data::CompileBackend::File);
-}
+TEST_CASE("Explore file-backed tensor exports reproduce clean logical rows", "[explore][dataset_export]") { check_tensor_exports(data::CompileBackend::File); }
 TEST_CASE("Explore enrolled raw tensor exports reproduce clean logical rows", "[explore][dataset_export][dma_raw]") {
- const auto* admitted=std::getenv("MMLTK_DMA_RAW_TARGETS");
+ const auto* admitted = std::getenv("MMLTK_DMA_RAW_TARGETS");
  if (!admitted || !*admitted) SKIP("raw export remains unverified without an explicitly admitted dedicated partition");
- const auto target=std::string_view(admitted).substr(0,std::string_view(admitted).find(':'));
+ const auto target = std::string_view(admitted).substr(0, std::string_view(admitted).find(':'));
  REQUIRE_FALSE(target.empty());
- check_tensor_exports(data::CompileBackend::RawRegion,std::string(target));
+ check_tensor_exports(data::CompileBackend::RawRegion, std::string(target));
 }
 TEST_CASE("Explore export publishes only complete nonempty selections and preserves occupied destinations", "[explore][dataset_export]") {
  ExportFixture fixture;

@@ -254,8 +254,7 @@ CachedImageDirectory extract_selected_archive_images(ArchiveExtractionRequest re
    resolved_progress.completed(completed.size() + unavailable.size());
   });
  };
- if (request.execution)
-  directory_allowance = request.execution->execution().reserve(CompileResources::handles(1, true, request.parent_allowance ? 0U : 3U), request.parent_allowance);
+ if (request.execution) directory_allowance = request.execution->execution().reserve(CompileResources::handles(1, true, request.parent_allowance ? 0U : 3U), request.parent_allowance);
  const int output_descriptor = ::open(request.output_root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
  if (output_descriptor < 0) { throw errno_error("cannot open cached benchmark image directory", request.output_root.string()); }
  FileHandle output_directory(output_descriptor);
@@ -301,8 +300,8 @@ CachedImageDirectory extract_selected_archive_images(ArchiveExtractionRequest re
  scheduled.reserve(pending_writes);
  std::unordered_map<std::uint64_t, std::uint64_t> required_positions;
  required_positions.reserve(pending_writes);
- archive_reader = std::make_unique<BenchmarkArchive>(request.archive_path, (request.execution ? &request.execution->execution() : nullptr), 0, source_allowance, request.decompression_workers, true,
-  CompileAllowance{}, 1024, 0, 32768, request.trace);
+ archive_reader = std::make_unique<BenchmarkArchive>(
+  request.archive_path, (request.execution ? &request.execution->execution() : nullptr), 0, source_allowance, request.decompression_workers, true, CompileAllowance{}, 1024, 0, 32768, request.trace);
  auto& reader = *archive_reader;
  BenchmarkImagePublication write_pool(
   request.output_root, request.cancel_requested, request.storage, source_allowance, request.execution, output_directory.get(), request.retain_encoded, reader, request.trace);

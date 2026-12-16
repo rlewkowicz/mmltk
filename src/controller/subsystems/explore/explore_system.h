@@ -246,21 +246,22 @@ public:
   std::stop_source previous{std::nostopstate};
   {
    std::lock_guard lock(mutex_);
-   if (generation.load(std::memory_order_relaxed)==next) return;
-   previous=std::exchange(active_,std::stop_source{});
-   generation.store(next,std::memory_order_release);
+   if (generation.load(std::memory_order_relaxed) == next) return;
+   previous = std::exchange(active_, std::stop_source{});
+   generation.store(next, std::memory_order_release);
   }
   // Only source-capacity wakes and the disk event descriptor subscribe.
   previous.request_stop();
  }
  [[nodiscard]] std::stop_token token(std::uint64_t expected) const {
   std::lock_guard lock(mutex_);
-  if (generation.load(std::memory_order_acquire)==expected) return active_.get_token();
+  if (generation.load(std::memory_order_acquire) == expected) return active_.get_token();
   std::stop_source stale;
   stale.request_stop();
   return stale.get_token();
  }
  std::atomic<std::uint64_t> generation;
+
 private:
  mutable std::mutex mutex_;
  std::stop_source active_;
@@ -270,9 +271,9 @@ public:
  ExploreDemandCheck() noexcept = default;
  explicit ExploreDemandCheck(std::shared_ptr<const ExploreDemand> generation) noexcept : generation_(std::move(generation)) {}
  [[nodiscard]] bool operator()(std::uint64_t generation) const noexcept { return !generation_ || generation_->generation.load(std::memory_order_acquire) == generation; }
- [[nodiscard]] const std::atomic<std::uint64_t>* generation() const noexcept { return generation_?&generation_->generation:nullptr; }
+ [[nodiscard]] const std::atomic<std::uint64_t>* generation() const noexcept { return generation_ ? &generation_->generation : nullptr; }
+ [[nodiscard]] std::stop_token token(std::uint64_t expected) const { return generation_ ? generation_->token(expected) : std::stop_token{}; }
 
- [[nodiscard]] std::stop_token token(std::uint64_t expected) const { return generation_?generation_->token(expected):std::stop_token{}; }
 private:
  // Never retain the system owner.
  std::shared_ptr<const ExploreDemand> generation_;

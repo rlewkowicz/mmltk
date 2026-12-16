@@ -35,8 +35,7 @@ std::shared_ptr<const tensor::LiveManifest> probe(const fs::path& path, FileHand
 fs::path root_key(const fs::path& root) { return fs::canonical(root.empty() ? fs::path{"."} : root); }
 }  // namespace
 CompiledFile::CompiledFile(const fs::path& path, CancellationObservation stop) : CompiledFile(path, FileHandle::open_nonblocking(path), stop) {}
-CompiledFile::CompiledFile(const fs::path& path, FileHandle file, CancellationObservation stop)
- : path_(path), legacy_(std::move(file)), snapshot_(FileSnapshot::Read(legacy_.get(), path)) {
+CompiledFile::CompiledFile(const fs::path& path, FileHandle file, CancellationObservation stop) : path_(path), legacy_(std::move(file)), snapshot_(FileSnapshot::Read(legacy_.get(), path)) {
  if (auto live = probe(path, legacy_, snapshot_, stop)) object_ = tensor::Object::index(std::move(live), path, stop);
 }
 CompiledFile::CompiledFile(std::shared_ptr<const tensor::Object> object) : object_(std::move(object)) {
@@ -62,12 +61,12 @@ bool CompiledFile::is_tensor_split(const fs::path& path, FileHandle file) {
 }
 const FileHandle& CompiledFile::file() const noexcept { return object_ ? object_->live()->file() : legacy_; }
 void CompiledFile::require_unchanged() const {
- if (object_) object_->require_unchanged();
- else snapshot_.RequireUnchanged(legacy_.get(), path_);
+ if (object_)
+  object_->require_unchanged();
+ else
+  snapshot_.RequireUnchanged(legacy_.get(), path_);
 }
-FileHeader CompiledFile::header() const {
- return object_ ? object_->header() : read_compiled_header(legacy_);
-}
+FileHeader CompiledFile::header() const { return object_ ? object_->header() : read_compiled_header(legacy_); }
 CompiledDatasetInfo CompiledFile::inspect() const {
  const auto h = header();
  if (object_) return {path_, h, object_->class_catalog()};
@@ -88,8 +87,10 @@ void CompiledSources::Root::verify_aliases() const {
 void CompiledSources::require_unchanged() const {
  for (const auto& [root, entry] : roots_) {
   entry.verify_aliases();
-  if (entry.indexed) entry.indexed->require_unchanged();
-  else entry.live->require_unchanged();
+  if (entry.indexed)
+   entry.indexed->require_unchanged();
+  else
+   entry.live->require_unchanged();
  }
 }
 std::vector<fs::path> CompiledSources::enumerate(const fs::path& root, CancellationObservation stop, std::size_t limit) {
@@ -169,8 +170,7 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::open_source(con
  if (!input) return std::unexpected{input.error()};
  return try_open(*input, image_limit, AccessPattern::Random, options);
 }
-std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
- CompiledFile& input, std::size_t image_limit, AccessPattern access, const CompiledDatasetOpenOptions& options) {
+std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(CompiledFile& input, std::size_t image_limit, AccessPattern access, const CompiledDatasetOpenOptions& options) {
  throw_if_compiled_validation_cancelled(0, options.cancellation);
  CompiledDataset store;
  store.object_ = std::move(input.object_);
@@ -187,8 +187,10 @@ const FileHandle& CompiledDataset::file() const noexcept { return object_ ? obje
 void CompiledDataset::load_index(std::size_t image_limit, AccessPattern access, const CompiledDatasetOpenOptions& options, const FileHandle* migration) {
  throw_if_compiled_validation_cancelled(0, options.cancellation);
  const auto read = [&](void* target, std::size_t bytes, std::size_t offset) {
-  if (migration) migration->pread_all(target, bytes, offset, nullptr, options.cancellation);
-  else std::memcpy(target, mapping_.data() + offset, bytes);
+  if (migration)
+   migration->pread_all(target, bytes, offset, nullptr, options.cancellation);
+  else
+   std::memcpy(target, mapping_.data() + offset, bytes);
  };
  if (object_) {
   catalog_ = object_->class_catalog();
@@ -254,10 +256,11 @@ void CompiledDataset::load_index(std::size_t image_limit, AccessPattern access, 
   std::span<const std::byte> catalog_bytes;
   if (migration) {
    owned.resize(header_.catalog_bytes);
-   if (!owned.empty()) read(owned.data(),owned.size(),sizeof(FileHeader));
-   catalog_bytes=owned;
-  } else catalog_bytes={reinterpret_cast<const std::byte*>(mapping_.data())+sizeof(FileHeader),header_.catalog_bytes};
-  catalog_=std::make_shared<const catalog::ClassCatalog>(compiled_class_catalog(header_,catalog_bytes));
+   if (!owned.empty()) read(owned.data(), owned.size(), sizeof(FileHeader));
+   catalog_bytes = owned;
+  } else
+   catalog_bytes = {reinterpret_cast<const std::byte*>(mapping_.data()) + sizeof(FileHeader), header_.catalog_bytes};
+  catalog_ = std::make_shared<const catalog::ClassCatalog>(compiled_class_catalog(header_, catalog_bytes));
  }
 }
 const std::filesystem::path& CompiledDataset::path() const noexcept { return path_; }
@@ -277,7 +280,7 @@ bool CompiledDataset::masks_available() const {
  // Opening never reads labels just to answer an unused summary.
  // An explicit query still preserves present-empty mask meaning.
  for (const auto slot : eligible_slots())
-  for (const auto row=annotations(slot); const auto& label : row.labels)
+  for (const auto row = annotations(slot); const auto& label : row.labels)
    if (label.has_mask()) return true;
  return false;
 }
@@ -295,25 +298,23 @@ std::span<const std::byte> CompiledDataset::label_payload(std::uint32_t slot) co
  const auto offset = layout_.checked_label_offset(entry);
  return {reinterpret_cast<const std::byte*>(mapping_.data() + offset), entry.label_bytes};
 }
-bool CompiledDataset::raw() const noexcept {
- return object_ && object_->manifest().control.backend==CompileBackend::RawRegion;
-}
-std::span<const float> CompiledDataset::cpu_pixels(std::uint32_t slot,std::vector<float>& scratch,std::stop_token stop) const {
+bool CompiledDataset::raw() const noexcept { return object_ && object_->manifest().control.backend == CompileBackend::RawRegion; }
+std::span<const float> CompiledDataset::cpu_pixels(std::uint32_t slot, std::vector<float>& scratch, std::stop_token stop) const {
  if (stop.stop_requested()) return {};
- const auto count=header_.image_stride/sizeof(float);
- if (!raw()) return {image_pixels(slot),count};
- const auto image=object_->select(slot).image;
- if (image.useful!=count*sizeof(float)) throw std::runtime_error("raw pixel extent differs from shape");
- const auto& file=object_->shard(image.shard).file;
+ const auto count = header_.image_stride / sizeof(float);
+ if (!raw()) return {image_pixels(slot), count};
+ const auto image = object_->select(slot).image;
+ if (image.useful != count * sizeof(float)) throw std::runtime_error("raw pixel extent differs from shape");
+ const auto& file = object_->shard(image.shard).file;
  file.require_unchanged();
  scratch.resize(count);
  struct Demand {
   std::stop_token stop;
   mutable bool observed{};
-  bool cancelled() const noexcept { return observed=stop.stop_requested(); }
+  bool cancelled() const noexcept { return observed = stop.stop_requested(); }
  } demand{stop};
  try {
-  file.read(image.offset,{reinterpret_cast<std::uint8_t*>(scratch.data()),image.useful},common::concurrency::CancellationObservation::Borrow(demand));
+  file.read(image.offset, {reinterpret_cast<std::uint8_t*>(scratch.data()), image.useful}, common::concurrency::CancellationObservation::Borrow(demand));
  } catch (const std::runtime_error&) {
   if (demand.observed) return {};
   throw;
@@ -322,22 +323,22 @@ std::span<const float> CompiledDataset::cpu_pixels(std::uint32_t slot,std::vecto
  return scratch;
 }
 ImageAnnotations CompiledDataset::annotations(std::uint32_t slot) const {
- const auto& entry=image_entry(slot);
- if (!raw() || !entry.label_bytes) return annotation_view(entry,label_payload(slot),catalog_.get());
- const auto selected=object_->select(slot);
- const auto& file=object_->shard(selected.targets.shard).file;
- auto bytes=std::make_shared<std::vector<std::uint8_t>>(entry.label_bytes);
+ const auto& entry = image_entry(slot);
+ if (!raw() || !entry.label_bytes) return annotation_view(entry, label_payload(slot), catalog_.get());
+ const auto selected = object_->select(slot);
+ const auto& file = object_->shard(selected.targets.shard).file;
+ auto bytes = std::make_shared<std::vector<std::uint8_t>>(entry.label_bytes);
  file.require_unchanged();
- file.read(entry.label_offset,*bytes);
+ file.read(entry.label_offset, *bytes);
  file.require_unchanged();
- auto result=annotation_view(entry,std::as_bytes(std::span(*bytes)),catalog_.get());
- result.custody=std::move(bytes);
+ auto result = annotation_view(entry, std::as_bytes(std::span(*bytes)), catalog_.get());
+ result.custody = std::move(bytes);
  return result;
 }
 // Span-only APIs require a durable file mapping. Raw callers keep the row owner.
-std::span<const PackedInstance> CompiledDataset::image_labels(std::uint32_t slot) const { return annotation_view(image_entry(slot),label_payload(slot),catalog_.get()).labels; }
-std::span<const RLEPair> CompiledDataset::instance_rle(std::uint32_t slot,const PackedInstance& instance) const {
- return annotation_view(image_entry(slot),label_payload(slot),catalog_.get()).instance_rle(instance);
+std::span<const PackedInstance> CompiledDataset::image_labels(std::uint32_t slot) const { return annotation_view(image_entry(slot), label_payload(slot), catalog_.get()).labels; }
+std::span<const RLEPair> CompiledDataset::instance_rle(std::uint32_t slot, const PackedInstance& instance) const {
+ return annotation_view(image_entry(slot), label_payload(slot), catalog_.get()).instance_rle(instance);
 }
 std::size_t CompiledDataset::pixel_offset(std::uint32_t slot) const {
  if (object_) return object_->select(slot).image.offset;
@@ -404,8 +405,8 @@ std::optional<CompiledDataset::UsedRange> CompiledDataset::UsedRangeCursor::next
   if (labels && size > label_pitch_) throw std::out_of_range("compiled labels exceed destination pitch");
   const auto& object = source_->object_;
   const auto shard = object ? object->select(read.index).location.shard : 0;
-  const auto source_offset = (object ? (labels ? entry.label_offset : entry.pixel_offset) :
-   (labels ? source_->layout_.checked_label_offset(entry) : source_->layout_.checked_pixel_offset(entry))) + offset_;
+  const auto source_offset =
+   (object ? (labels ? entry.label_offset : entry.pixel_offset) : (labels ? source_->layout_.checked_label_offset(entry) : source_->layout_.checked_pixel_offset(entry))) + offset_;
   const auto destination_offset = common::math::checked_add(
    labels ? mmltk::common::math::checked_multiply(read.destination_offset / source_->layout_.image_stride, label_pitch_, "compiled label destination overflow") : read.destination_offset, offset_,
    "compiled read destination overflow");
@@ -432,8 +433,8 @@ void CompiledDataset::prepare_range(const UsedRange& range, bool prefault) const
  if (object_) {
   const auto bytes = object_->cpu_bytes(range.shard, range.source_offset, range.bytes);
   const auto start = range.source_offset & ~(PAGE_SIZE - 1);
-  if (::madvise(const_cast<std::uint8_t*>(bytes.data()) - (range.source_offset - start), range.source_offset - start + range.bytes,
-    prefault ? MADV_POPULATE_READ : MADV_WILLNEED)) throw common::io::errno_error("tensor range advice");
+  if (::madvise(const_cast<std::uint8_t*>(bytes.data()) - (range.source_offset - start), range.source_offset - start + range.bytes, prefault ? MADV_POPULATE_READ : MADV_WILLNEED))
+   throw common::io::errno_error("tensor range advice");
   return;
  }
  layout_.check_data_extent(range.source_offset, range.bytes, 1);
@@ -444,14 +445,14 @@ void CompiledDataset::gather_range(const UsedRange& range, const ImageDestinatio
  if (!object_) layout_.check_data_extent(range.source_offset, range.bytes, 1);
  if (range.destination_offset > destination.capacity || range.bytes > destination.capacity - range.destination_offset) throw std::out_of_range("compiled read exceeds source or destination");
  if (raw()) {
-  const auto& file=object_->shard(range.shard).file;
+  const auto& file = object_->shard(range.shard).file;
   file.require_unchanged();
-  std::array<std::uint8_t,65536> chunk;
-  for (std::size_t offset=0;offset<range.bytes;) {
-   auto part=std::span(chunk).first(std::min(chunk.size(),range.bytes-offset));
-   file.read(range.source_offset+offset,part);
-   destination.write(destination.context,range.destination_offset+offset,std::as_bytes(part));
-   offset+=part.size();
+  std::array<std::uint8_t, 65536> chunk;
+  for (std::size_t offset = 0; offset < range.bytes;) {
+   auto part = std::span(chunk).first(std::min(chunk.size(), range.bytes - offset));
+   file.read(range.source_offset + offset, part);
+   destination.write(destination.context, range.destination_offset + offset, std::as_bytes(part));
+   offset += part.size();
   }
   file.require_unchanged();
   return;

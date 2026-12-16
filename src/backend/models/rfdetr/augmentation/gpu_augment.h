@@ -12,7 +12,9 @@
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
-namespace mmltk::backend::data { class CompiledSourceReader; }
+namespace mmltk::backend::data {
+class CompiledSourceReader;
+}
 namespace mmltk::backend::models::rfdetr {
 namespace test_support {
 struct GpuAugmentationTestAccess;

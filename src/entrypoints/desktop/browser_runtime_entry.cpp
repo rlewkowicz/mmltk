@@ -227,16 +227,16 @@ int main(int argc, char** argv) {
     config.live.capture_custody = std::move(input);
    }
    if (retained_reader) {
-    namespace live=mmltk::backend::media::live;
-    auto document=std::make_shared<live::ManualOverlayDocumentSnapshot>();
-    document->capture_width=document->capture_height=640;
+    namespace live = mmltk::backend::media::live;
+    auto document = std::make_shared<live::ManualOverlayDocumentSnapshot>();
+    document->capture_width = document->capture_height = 640;
     live::ManualOverlayInstance mask{};
-    mask.instance_id="retained";
-    mask.mask_region={188,188,8,8};
-    mask.mask.assign(64,1);
-    mask.style=live::ManualOverlayStyle{.r=17,.g=103,.b=211,.alpha=255};
+    mask.instance_id = "retained";
+    mask.mask_region = {188, 188, 8, 8};
+    mask.mask.assign(64, 1);
+    mask.style = live::ManualOverlayStyle{.r = 17, .g = 103, .b = 211, .alpha = 255};
     document->instances.push_back(std::move(mask));
-    config.live.retained_reader_document=std::move(document);
+    config.live.retained_reader_document = std::move(document);
    }
    const int explore_control = integration_control_fd();
    if (explore_control < 0) {

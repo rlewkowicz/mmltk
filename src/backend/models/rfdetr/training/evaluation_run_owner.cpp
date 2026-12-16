@@ -311,7 +311,7 @@ void TrainingEvaluationRunOwner::submit(mmltk::common::concurrency::WorkerPool& 
  ++impl_->progress_.in_flight_batches;
  impl_->update_profile_peaks();
 }
-void TrainingEvaluationRunOwner::drain_lane(mmltk::common::concurrency::WorkerPool& cpu_pool,std::vector<PredictionBufferLease>* capacity_slots) {
+void TrainingEvaluationRunOwner::drain_lane(mmltk::common::concurrency::WorkerPool& cpu_pool, std::vector<PredictionBufferLease>* capacity_slots) {
  if (!pending_lane_count() || encoding_full()) throw std::logic_error("no evaluation readback can enter matching");
  if (capacity_slots) {
   // Retain each readback through the last forward. The slots themselves
@@ -350,10 +350,10 @@ std::size_t TrainingEvaluationRunOwner::drain_encoding() {
  if (impl_->progress_.in_flight_batches != 0U) --impl_->progress_.in_flight_batches;
  return completed;
 }
-EvalSummary TrainingEvaluationRunOwner::evaluate(const std::size_t max_dets_per_image, mmltk::common::concurrency::WorkerPool& cpu_pool,std::vector<EvaluationMetricDetail>* details) {
+EvalSummary TrainingEvaluationRunOwner::evaluate(const std::size_t max_dets_per_image, mmltk::common::concurrency::WorkerPool& cpu_pool, std::vector<EvaluationMetricDetail>* details) {
  const auto started = impl_->profile_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
- EvalSummary summary = dataset().evaluate(max_dets_per_image, cpu_pool,details?EvaluationDetailRetention::Detailed:EvaluationDetailRetention::CompactOnly);
- if (details) *details=dataset().take_details();
+ EvalSummary summary = dataset().evaluate(max_dets_per_image, cpu_pool, details ? EvaluationDetailRetention::Detailed : EvaluationDetailRetention::CompactOnly);
+ if (details) *details = dataset().take_details();
  if (impl_->profile_) {
   const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started);
   impl_->profile_->final_sort_ap_nanoseconds.fetch_add(static_cast<std::uint64_t>(elapsed.count()), std::memory_order_relaxed);
@@ -468,12 +468,12 @@ public:
   // Draw exactly one batch per admitted slot, including a short final batch
   // when the dataset itself bounds capacity. No prefetch survives the pass.
   std::size_t slots{};
-  for (std::size_t i=0;i<pool_->capacity();++i) slots+=evaluation_run_->prediction_slot_capacity(i);
-  const auto count=std::min<std::uint64_t>(loader_->num_images(),checked_training_product(batch_size_,slots));
-  auto draws=std::make_shared<data::DatasetIndexSchedule>();
+  for (std::size_t i = 0; i < pool_->capacity(); ++i) slots += evaluation_run_->prediction_slot_capacity(i);
+  const auto count = std::min<std::uint64_t>(loader_->num_images(), checked_training_product(batch_size_, slots));
+  auto draws = std::make_shared<data::DatasetIndexSchedule>();
   draws->image_indices.reserve(count);
-  for (auto slot:loader_->eligible_slots()) {
-   if (draws->image_indices.size()==count) break;
+  for (auto slot : loader_->eligible_slots()) {
+   if (draws->image_indices.size() == count) break;
    draws->image_indices.push_back(slot);
   }
   loader_->begin_epoch(std::move(draws));
@@ -601,14 +601,13 @@ TrainingEvaluationRunOwner& TrainingValidationRuntime::evaluation_run() noexcept
 void TrainingValidationRuntime::sample_pixels(const mmltk::backend::data::Batch& batch, std::int64_t row) {
  auto& p = *impl_;
  if (batch.ranges) {
-  if (row<0 || static_cast<std::size_t>(row)>=batch.num_images) throw std::out_of_range("retained evaluation row");
-  auto& output=p.forward_[p.active_]->sample_pixels;
-  const auto device=p.runtime_.execution().device;
-  output=torch::empty({3,p.loader_->image_height(),p.loader_->image_width()},torch::TensorOptions().dtype(torch::kFloat32).device(mmltk::backend::ml::cuda::cuda_device(device)));
-  const auto stream=mmltk::backend::ml::cuda::current_torch_cuda_stream_object(mmltk::backend::ml::cuda::checked_device_index(device)).stream();
-  batch.ranges->images({batch.image_indices+row,1},stream,[&](std::size_t,const data::CompiledSlice& image){
-   data::CompiledSourceReader::copy_output(image,{output.data_ptr<float>(),p.loader_->image_stride()/sizeof(float)},stream);
-  },batch.stop);
+  if (row < 0 || static_cast<std::size_t>(row) >= batch.num_images) throw std::out_of_range("retained evaluation row");
+  auto& output = p.forward_[p.active_]->sample_pixels;
+  const auto device = p.runtime_.execution().device;
+  output = torch::empty({3, p.loader_->image_height(), p.loader_->image_width()}, torch::TensorOptions().dtype(torch::kFloat32).device(mmltk::backend::ml::cuda::cuda_device(device)));
+  const auto stream = mmltk::backend::ml::cuda::current_torch_cuda_stream_object(mmltk::backend::ml::cuda::checked_device_index(device)).stream();
+  batch.ranges->images({batch.image_indices + row, 1}, stream,
+   [&](std::size_t, const data::CompiledSlice& image) { data::CompiledSourceReader::copy_output(image, {output.data_ptr<float>(), p.loader_->image_stride() / sizeof(float)}, stream); }, batch.stop);
   return;
  }
  p.forward_[p.active_]->sample_pixels = make_device_batch_tensor(batch, p.runtime_.execution().device, p.loader_->image_height(), p.loader_->image_width()).select(0, row).clone();
@@ -653,7 +652,7 @@ std::size_t TrainingValidationRuntime::detection_limit() const noexcept { return
 bool TrainingValidationRuntime::automatic_detection_limit() const noexcept { return impl_->detection_limit().automatic; }
 bool TrainingValidationRuntime::query_count_automatic() const noexcept { return impl_->query_count_automatic(); }
 EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights,
- std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version, const std::function<void(const PhaseTiming&, std::size_t)>& report_progress,bool capacity_only) {
+ std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version, const std::function<void(const PhaseTiming&, std::size_t)>& report_progress, bool capacity_only) {
  const bool capture_eval_sample = purpose == EvaluationPurpose::ScheduledValidation;
  if (capture_eval_sample && !current_epoch) throw std::logic_error("scheduled validation requires its epoch");
  mmltk::common::logging::ScopedProfile profile_rfdetr_train_eval_total{"rfdetr.train.eval.total"};
@@ -728,7 +727,7 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  if (capacity_only) capacity_slots.reserve(total_batches);
  const auto release_forward = [&] {
   if (evaluation_run.encoding_full()) drain_cpu();
-  evaluation_run.drain_lane(cpu_pool,capacity_only?&capacity_slots:nullptr);
+  evaluation_run.drain_lane(cpu_pool, capacity_only ? &capacity_slots : nullptr);
   // The readback stream has its dependency and owns its source tensors.
   // Settle only the producer's scratch; CPU readers retain their own slot.
   validation.release_oldest();
@@ -841,8 +840,7 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  if (capacity_only) {
   // The warmed clones, preprocessors and postprocessors remain resident.
   // Explicitly propagate retirement errors before reusing the owner.
-  for (const auto& slot:capacity_slots)
-   mmltk::frameworks::gpu::ensure_cuda_ok(slot.buffers->wait_for_readback(),"settle validation capacity readback");
+  for (const auto& slot : capacity_slots) mmltk::frameworks::gpu::ensure_cuda_ok(slot.buffers->wait_for_readback(), "settle validation capacity readback");
   capacity_slots.clear();
   validation.drain();
   loader.synchronize();
@@ -861,7 +859,7 @@ EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRun
  }
  {
   mmltk::common::logging::ScopedProfile profile_rfdetr_train_eval_metric{"rfdetr.train.eval.metric"};
-  result.summary = evaluation_run.evaluate(validation.detection_limit(), cpu_pool,validation.held_out);
+  result.summary = evaluation_run.evaluate(validation.detection_limit(), cpu_pool, validation.held_out);
   result.summary.model_detection_budget = checked_cast<std::uint32_t>(model.config().num_select, "training model detection budget exceeds uint32_t");
  }
  validation.finish_pass(result.summary);

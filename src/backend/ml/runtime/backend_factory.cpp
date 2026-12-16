@@ -42,9 +42,9 @@ RuntimeStatus runtime_physical_failure(const std::exception_ptr& failure) noexce
  } catch (...) {}
  return runtime_physical_failure(status);
 }
-void finish_capture(std::exception_ptr issue,std::exception_ptr cleanup,RuntimeFailureClassifier& classify) {
- if (cleanup && !(classify(issue)==cudaErrorStreamCaptureUnsupported && classify(cleanup)==cudaErrorStreamCaptureInvalidated))
-  throw frameworks::gpu::ImageStreamExecutionFailure(std::move(issue),std::move(cleanup));
+void finish_capture(std::exception_ptr issue, std::exception_ptr cleanup, RuntimeFailureClassifier& classify) {
+ if (cleanup && !(classify(issue) == cudaErrorStreamCaptureUnsupported && classify(cleanup) == cudaErrorStreamCaptureInvalidated))
+  throw frameworks::gpu::ImageStreamExecutionFailure(std::move(issue), std::move(cleanup));
  if (issue) std::rethrow_exception(issue);
 }
 struct RuntimeBackend::TerminalCustody final {

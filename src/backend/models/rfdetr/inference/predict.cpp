@@ -1082,7 +1082,7 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
    throw std::invalid_argument("compiled dataset resolution does not match RF-DETR artifact");
   if (delivery.stop.stop_requested()) return cancelled();
   try {
-   loader = inference_detail::make_loader(compiled, options, batch_size, prefetch_factor, execution, source_retirement,delivery.stop);
+   loader = inference_detail::make_loader(compiled, options, batch_size, prefetch_factor, execution, source_retirement, delivery.stop);
   } catch (const mmltk::backend::data::ReadCancelled&) {
    if (!delivery.stop.stop_requested()) throw;
    return cancelled();
@@ -1115,8 +1115,9 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
  if (delivery.begin) delivery.begin(result);
  if (loader && !delivery.stop.stop_requested()) {
   started = std::chrono::steady_clock::now();
-  try { loader->begin_epoch(); }
-  catch (const mmltk::backend::data::ReadCancelled&) {
+  try {
+   loader->begin_epoch();
+  } catch (const mmltk::backend::data::ReadCancelled&) {
    if (!delivery.stop.stop_requested()) throw;
   }
  }
@@ -1138,10 +1139,10 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
    DatasetBatchLease lease(loader, source_retirement);
    mmltk::backend::data::Batch batch{};
    try {
-   if (!loader->next_batch(batch, delivery.stop)) {
-    ended = true;
-    break;
-   }
+    if (!loader->next_batch(batch, delivery.stop)) {
+     ended = true;
+     break;
+    }
    } catch (const mmltk::backend::data::ReadCancelled&) {
     if (!delivery.stop.stop_requested()) throw;
     break;
@@ -1168,16 +1169,18 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
     }
    }
    try {
-   input = lane.preprocessor->run(batch,static_cast<std::int64_t>(batch_size),[&](std::size_t image)->std::span<float> {
-    if (!lane.annotations.demand[image].pixels_admitted) return {};
-    auto& retained=lane.retained_pixels.at(image);
-    if (!retained || retained.use_count()!=1) retained=std::make_shared<torch::Tensor>();
-    if (!retained->defined()) *retained=torch::empty({3,header.image_height,header.image_width},cuda);
-    else retained->resize_({3,header.image_height,header.image_width});
-    auto* pixels=retained->data_ptr<float>();
-    lane.pixels[image].chw=pixels;
-    return {pixels,header.image_stride/sizeof(float)};
-   });
+    input = lane.preprocessor->run(batch, static_cast<std::int64_t>(batch_size), [&](std::size_t image) -> std::span<float> {
+     if (!lane.annotations.demand[image].pixels_admitted) return {};
+     auto& retained = lane.retained_pixels.at(image);
+     if (!retained || retained.use_count() != 1) retained = std::make_shared<torch::Tensor>();
+     if (!retained->defined())
+      *retained = torch::empty({3, header.image_height, header.image_width}, cuda);
+     else
+      retained->resize_({3, header.image_height, header.image_width});
+     auto* pixels = retained->data_ptr<float>();
+     lane.pixels[image].chw = pixels;
+     return {pixels, header.image_stride / sizeof(float)};
+    });
    } catch (const mmltk::backend::data::ReadCancelled&) {
     if (!delivery.stop.stop_requested()) throw;
     lease.Release();

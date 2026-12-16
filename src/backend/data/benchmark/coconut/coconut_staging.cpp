@@ -16,7 +16,7 @@ struct CoconutStaging::Block {
   std::filesystem::create_directories(directory);
   artifact = detail::StagedArtifact::create(storage, directory / ".coconut-block", bytes, "COCONut immutable ranges");
   artifact.preallocate(bytes);
-  (void)artifact.map(bytes,PROT_READ|PROT_WRITE,MAP_SHARED);
+  (void)artifact.map(bytes, PROT_READ | PROT_WRITE, MAP_SHARED);
  }
 };
 CoconutStaging::Request::Request(std::size_t bytes, std::size_t alignment) : bytes_(bytes), alignment_(alignment) {
@@ -62,7 +62,7 @@ void CoconutStaging::prepare(Request& request, const detail::CompileAllowance& d
   retired = std::exchange(active_, block);
   block->used = request.bytes_;
   request.owner_ = block;
-  request.target_ = {static_cast<std::byte*>(block->mapping.address()), request.bytes_};
+  request.target_ = {static_cast<std::byte*>(block->artifact.mapping().address()), request.bytes_};
  }
 }
 void CoconutStaging::prepare(Request& request, detail::CompileExecution* execution, detail::FileWorkQueue* files, const detail::CompileAllowance& parent) {

@@ -6,6 +6,8 @@ use super::surface_for_content_session;
 #[cfg(test)]
 use super::{Program, WorkspaceViewport};
 use super::{Role, Surface, gallery, labels, metadata, pixel_trace};
+pub(super) use crate::generated::SourceSampling;
+use crate::generated::{SAMPLING_ENVELOPE_BYTES, SAMPLING_TAG, SamplingIdentity};
 use iced::widget::shader::{self, Viewport};
 #[cfg(test)]
 use iced::{Event, Point, mouse};
@@ -13,12 +15,47 @@ use iced::{Rectangle, wgpu};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use texture_claim::TextureClaim;
-pub(super) use crate::generated::SourceSampling;
-use crate::generated::{SamplingIdentity,SAMPLING_TAG,SAMPLING_ENVELOPE_BYTES};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::closure::Closure;
+
+// The application interprets the sampling envelope paired by Firefox.
+impl SourceSampling {
+    pub fn decode(
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        claim: TextureClaim,
+        arena: (u64, u64),
+        transfer: u64,
+    ) -> Option<(Option<Self>, &[u8])> {
+        if !bytes.starts_with(&SAMPLING_TAG.to_le_bytes()) {
+            return Some((None, bytes));
+        }
+        let id = SamplingIdentity::from_wire(bytes)?;
+        if id.reserved != 0
+            || id.generation == 0
+            || (id.high, id.low) != arena
+            || id.transfer != transfer
+            || (id.source_high, id.source_low) != claim.allocation
+            || id.layer != claim.layer
+            || id.slot != claim.slot
+            || id.session != claim.session
+            || id.sequence != claim.sequence
+            || id.publication != claim.publication
+        {
+            return None;
+        }
+        let sampling = Self::from_wire(
+            bytes.get(std::mem::size_of::<SamplingIdentity>()..SAMPLING_ENVELOPE_BYTES)?,
+        )?;
+        Some((
+            Some(sampling.checked(width, height)?),
+            bytes.get(SAMPLING_ENVELOPE_BYTES..)?,
+        ))
+    }
+}
 
 thread_local! {
     static SURFACE_TRACE_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1420,7 +1457,7 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
             }
         }
         let observe_submissions = Closure::<dyn FnMut(bool)>::new(|enabled| {
-            WORKSPACE_RESOURCES.with(|counts| counts.set([0;4]));
+            WORKSPACE_RESOURCES.with(|counts| counts.set([0; 4]));
             OBSERVE_SUBMISSIONS.with(|armed| armed.set(enabled));
         });
         let pending = mailbox.clone();
@@ -2156,48 +2193,60 @@ struct PreparedDraw {
 fn record_workspace_resource(index: usize) {
     if OBSERVE_SUBMISSIONS.with(std::cell::Cell::get) {
         WORKSPACE_RESOURCES.with(|value| {
-            let mut totals=value.get();
-            totals[index]=totals[index].saturating_add(1);
+            let mut totals = value.get();
+            totals[index] = totals[index].saturating_add(1);
             value.set(totals);
         });
     }
 }
 #[derive(Clone)]
 pub(super) struct LinearBinding {
-    pub(super) pixels:wgpu::Buffer,
-    pub(super) parameters:wgpu::Buffer,
+    pub(super) pixels: wgpu::Buffer,
+    pub(super) parameters: wgpu::Buffer,
 }
 impl LinearBinding {
     pub(super) const PARAMETER_BYTES: u64 = std::mem::size_of::<SourceSampling>() as u64;
 
-    pub(super) fn new(device:&wgpu::Device,queue:&wgpu::Queue,frame:FrameReady,sampling:SourceSampling,previous:&mut Option<(SourceSampling,wgpu::Buffer)>)->Self {
-        let label=frame.texture_claim().to_string();
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: FrameReady,
+        sampling: SourceSampling,
+        previous: &mut Option<(SourceSampling, wgpu::Buffer)>,
+    ) -> Self {
+        let label = frame.texture_claim().to_string();
         #[cfg(target_arch = "wasm32")]
         record_workspace_resource(0);
-        let pixels=device.create_buffer(&wgpu::BufferDescriptor{
-            label:Some(&label),size:sampling.binding_bytes(),usage:wgpu::BufferUsages::STORAGE,
-            mapped_at_creation:false,
+        let pixels = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&label),
+            size: sampling.binding_bytes(),
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
         });
-        let parameters=if let Some((_,buffer))=previous.as_ref().filter(|(args,_)|*args==sampling) {buffer.clone()} else {
-        #[cfg(target_arch = "wasm32")]
-        record_workspace_resource(1);
-        let parameters=device.create_buffer(&wgpu::BufferDescriptor{
-            label: Some("mmltk sampled source geometry"),
-            size: Self::PARAMETER_BYTES,
-            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false,
-        });
-        queue.write_buffer(&parameters,0,&sampling.wire_bytes());
-        *previous=Some((sampling,parameters.clone()));
-        parameters
-        };
-        Self{pixels,parameters}
+        let parameters =
+            if let Some((_, buffer)) = previous.as_ref().filter(|(args, _)| *args == sampling) {
+                buffer.clone()
+            } else {
+                #[cfg(target_arch = "wasm32")]
+                record_workspace_resource(1);
+                let parameters = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mmltk sampled source geometry"),
+                    size: Self::PARAMETER_BYTES,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&parameters, 0, &sampling.wire_bytes());
+                *previous = Some((sampling, parameters.clone()));
+                parameters
+            };
+        Self { pixels, parameters }
     }
 }
 struct DrawBindings {
     uniform: wgpu::Buffer,
-    empty:wgpu::Buffer,
-    linear:[Option<FrameReady>;2],
-    parameters:[Option<(SourceSampling,wgpu::Buffer)>;2],
+    empty: wgpu::Buffer,
+    linear: [Option<FrameReady>; 2],
+    parameters: [Option<(SourceSampling, wgpu::Buffer)>; 2],
     uniform_read: std::sync::Arc<()>,
     groups: [wgpu::BindGroup; 2],
     views: [wgpu::TextureView; 2],
@@ -2220,19 +2269,28 @@ impl DrawBindings {
             mapped_at_creation: false,
         });
         write_content_geometry(queue, &uniform, key);
-        let empty=device.create_buffer(&wgpu::BufferDescriptor{
+        let empty = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mmltk RGBA sampling parameters"),
             size: LinearBinding::PARAMETER_BYTES,
-            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::STORAGE,mapped_at_creation:false,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
         });
         Self {
             groups: std::array::from_fn(|index| {
-                bind_group(device,layout,sampler,&uniform,&views[index],&empty,None)
+                bind_group(
+                    device,
+                    layout,
+                    sampler,
+                    &uniform,
+                    &views[index],
+                    &empty,
+                    None,
+                )
             }),
             views: views.clone(),
             empty,
-            linear:[None,None],
-            parameters:[None,None],
+            linear: [None, None],
+            parameters: [None, None],
             uniform,
             uniform_read: std::sync::Arc::new(()),
             key,
@@ -2248,20 +2306,47 @@ impl DrawBindings {
     ) {
         for (index, view) in views.iter().enumerate() {
             if self.views[index] != *view {
-                self.groups[index] = bind_group(device,layout,sampler,&self.uniform,view,&self.empty,None);
-                self.linear[index]=None;
+                self.groups[index] = bind_group(
+                    device,
+                    layout,
+                    sampler,
+                    &self.uniform,
+                    view,
+                    &self.empty,
+                    None,
+                );
+                self.linear[index] = None;
                 self.views[index] = view.clone();
             }
         }
     }
 
-    fn sample(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,frame:FrameReady) {
-        let index=frame.slot as usize;
-        let sampled=metadata::sampling(frame).map(|_|frame);
-        if self.linear[index]==sampled {return;}
-        let linear=metadata::linear_binding(frame,|args|LinearBinding::new(device,queue,frame,args,&mut self.parameters[index]));
-        self.groups[index]=bind_group(device,layout,sampler,&self.uniform,&self.views[index],&self.empty,linear.as_ref());
-        self.linear[index]=sampled;
+    fn sample(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        frame: FrameReady,
+    ) {
+        let index = frame.slot as usize;
+        let sampled = metadata::sampling(frame).map(|_| frame);
+        if self.linear[index] == sampled {
+            return;
+        }
+        let linear = metadata::linear_binding(frame, |args| {
+            LinearBinding::new(device, queue, frame, args, &mut self.parameters[index])
+        });
+        self.groups[index] = bind_group(
+            device,
+            layout,
+            sampler,
+            &self.uniform,
+            &self.views[index],
+            &self.empty,
+            linear.as_ref(),
+        );
+        self.linear[index] = sampled;
     }
     fn update_geometry(&mut self, queue: &wgpu::Queue, key: GeometryKey) {
         if self.key != key {
@@ -2362,22 +2447,24 @@ impl SurfaceRenderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding:3,
-                    visibility:wgpu::ShaderStages::FRAGMENT,
-                    ty:wgpu::BindingType::Buffer{
-                        ty:wgpu::BufferBindingType::Storage{read_only:true},
-                        has_dynamic_offset:false,min_binding_size:None,
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    count:None,
+                    count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding:4,
-                    visibility:wgpu::ShaderStages::FRAGMENT,
-                    ty:wgpu::BindingType::Buffer{
-                        ty:wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset:false,min_binding_size:None,
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    count:None,
+                    count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
@@ -2720,7 +2807,13 @@ impl SurfaceRenderer {
                 key,
             )
         };
-        bindings.sample(&self.device,&self.queue,&self.layout,&self.sampler,surface.frame?);
+        bindings.sample(
+            &self.device,
+            &self.queue,
+            &self.layout,
+            &self.sampler,
+            surface.frame?,
+        );
         *slot = Some(PreparedDraw {
             surface,
             requested,
@@ -2963,7 +3056,9 @@ impl SurfaceRenderer {
             0.0,
             1.0,
         );
-        if draw.bindings.linear[frame.slot as usize]!=metadata::sampling(frame).map(|_|frame) {return;}
+        if draw.bindings.linear[frame.slot as usize] != metadata::sampling(frame).map(|_| frame) {
+            return;
+        }
         pass.set_pipeline(&self.render);
         pass.set_bind_group(0, Some(&draw.bindings.groups[frame.slot as usize]), &[]);
         pass.draw(0..3, 0..1);
@@ -2989,7 +3084,8 @@ impl SurfaceRenderer {
                     (image.captureframe.session, image.captureframe.sequence)
                 });
             resources.observe_submission(std::sync::Arc::new(move || {
-                let [imports,uniforms,groups,textures]=WORKSPACE_RESOURCES.with(std::cell::Cell::get);
+                let [imports, uniforms, groups, textures] =
+                    WORKSPACE_RESOURCES.with(std::cell::Cell::get);
                 observed_workspace_product(
                     control_id,
                     frame.high,
@@ -3002,7 +3098,10 @@ impl SurfaceRenderer {
                     frame.presentation_revision,
                     run,
                     sequence,
-                    imports,uniforms,groups,textures,
+                    imports,
+                    uniforms,
+                    groups,
+                    textures,
                 );
             }));
         }
@@ -3644,8 +3743,8 @@ fn bind_group(
     sampler: &wgpu::Sampler,
     geometry: &wgpu::Buffer,
     view: &wgpu::TextureView,
-    empty:&wgpu::Buffer,
-    source:Option<&LinearBinding>,
+    empty: &wgpu::Buffer,
+    source: Option<&LinearBinding>,
 ) -> wgpu::BindGroup {
     #[cfg(target_arch = "wasm32")]
     record_workspace_resource(2);
@@ -3666,10 +3765,16 @@ fn bind_group(
                 resource: geometry.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding:3,resource:source.map_or(empty,|source|&source.pixels).as_entire_binding(),
+                binding: 3,
+                resource: source
+                    .map_or(empty, |source| &source.pixels)
+                    .as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding:4,resource:source.map_or(empty,|source|&source.parameters).as_entire_binding(),
+                binding: 4,
+                resource: source
+                    .map_or(empty, |source| &source.parameters)
+                    .as_entire_binding(),
             },
         ],
     })
@@ -5029,7 +5134,7 @@ mod tests {
         for (index, slot) in [0, 1, 0, 1, 0, 1, 0].into_iter().enumerate() {
             snapshot.frame.revision += 1;
             let physical = FrameReady {
-                high: fresh.high + if index>=3 {2} else {1},
+                high: fresh.high + if index >= 3 { 2 } else { 1 },
                 low: fresh.low + 1,
                 source_high: 91,
                 source_low: 13,
@@ -5041,45 +5146,90 @@ mod tests {
             };
             // The headless device cannot import a compositor FD. Supply
             // initialized GPU bytes directly to the real graphics pipeline.
-            let typed=index>=3;
+            let typed = index >= 3;
             if typed {
-                let planar=index>=5;
-                let swap=(index%2)==0;
-                let (width,height)=(physical.content_width,physical.content_height);
-                let row=width*if planar {1} else {3};
-                let pitch=row+7;
-                let plane=if planar {pitch*height+5} else {0};
-                let bytes=plane*2+(height-1)*pitch+row;
-                let range=(bytes+9).next_multiple_of(4);
-                let args=SourceSampling{offset:9,pitch,plane,swap:u32::from(swap),bytes,width,height,range};
-                let mut envelope=Vec::new();
-                args.encode(&mut envelope,SamplingIdentity{tag:SAMPLING_TAG,layer:physical.layer,slot,
-                    high:physical.high,low:physical.low,source_high:physical.source_high,source_low:physical.source_low,
-                    session:physical.content_session,sequence:physical.content_sequence,publication:physical.presentation_revision,
-                    transfer:physical.presentation_revision,generation:index as u64,..Default::default()},
-                    &metadata::encode(snapshot.frame.clone(),metadata::encode_product(crate::generated::ApplicationSystem::Explore,snapshot.clone()),None));
-                metadata::install(physical,width,height,physical.presentation_revision,&envelope).unwrap();
+                let planar = index >= 5;
+                let swap = (index % 2) == 0;
+                let (width, height) = (physical.content_width, physical.content_height);
+                let row = width * if planar { 1 } else { 3 };
+                let pitch = row + 7;
+                let plane = if planar { pitch * height + 5 } else { 0 };
+                let bytes = plane * 2 + (height - 1) * pitch + row;
+                let range = (bytes + 9).next_multiple_of(4);
+                let args = SourceSampling {
+                    offset: 9,
+                    pitch,
+                    plane,
+                    swap: u32::from(swap),
+                    bytes,
+                    width,
+                    height,
+                    range,
+                };
+                let mut envelope = Vec::new();
+                args.encode(
+                    &mut envelope,
+                    SamplingIdentity {
+                        tag: SAMPLING_TAG,
+                        layer: physical.layer,
+                        slot,
+                        high: physical.high,
+                        low: physical.low,
+                        source_high: physical.source_high,
+                        source_low: physical.source_low,
+                        session: physical.content_session,
+                        sequence: physical.content_sequence,
+                        publication: physical.presentation_revision,
+                        transfer: physical.presentation_revision,
+                        generation: index as u64,
+                        ..Default::default()
+                    },
+                    &metadata::encode(
+                        snapshot.frame.clone(),
+                        metadata::encode_product(
+                            crate::generated::ApplicationSystem::Explore,
+                            snapshot.clone(),
+                        ),
+                        None,
+                    ),
+                );
+                metadata::install(
+                    physical,
+                    width,
+                    height,
+                    physical.presentation_revision,
+                    &envelope,
+                )
+                .unwrap();
                 metadata::select(physical);
-                let mut input=vec![0x47u8;range as usize];
+                let mut input = vec![0x47u8; range as usize];
                 for y in 0..height {
                     for x in 0..width {
                         for c in 0..3 {
-                            let offset=9+y*pitch+if planar {c*plane+x} else {3*x+c};
+                            let offset =
+                                9 + y * pitch + if planar { c * plane + x } else { 3 * x + c };
                             let red = if swap { 2 } else { 0 };
                             input[offset as usize] = if c == red { 255 } else { 0 };
                         }
                     }
                 }
-                metadata::linear_binding(physical,|layout|{
-                    let upload=|data:&[u8],usage| {
-                        let buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("typed shader input"),
-                            size:data.len() as u64,usage:usage|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-                        queue.write_buffer(&buffer,0,data);
+                metadata::linear_binding(physical, |layout| {
+                    let upload = |data: &[u8], usage| {
+                        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("typed shader input"),
+                            size: data.len() as u64,
+                            usage: usage | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                        queue.write_buffer(&buffer, 0, data);
                         buffer
                     };
-                    LinearBinding{pixels:upload(&input,wgpu::BufferUsages::STORAGE),
-                                  parameters:upload(&layout.wire_bytes(),wgpu::BufferUsages::UNIFORM)}
-                }).unwrap();
+                    LinearBinding {
+                        pixels: upload(&input, wgpu::BufferUsages::STORAGE),
+                        parameters: upload(&layout.wire_bytes(), wgpu::BufferUsages::UNIFORM),
+                    }
+                })
+                .unwrap();
             } else {
                 metadata::install_explore(physical, snapshot);
             }
@@ -5090,7 +5240,7 @@ mod tests {
             renderer.reset(bounds);
             paint_widget(&mut renderer, &direct, &tree, &right, &bounds);
             let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
-            expect_rgb(&pixels, 70, 46, if typed {[255,0,0]} else {[0;3]});
+            expect_rgb(&pixels, 70, 46, if typed { [255, 0, 0] } else { [0; 3] });
             let encoder = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
             let (request, physical_receipt) = RENDERER.with_borrow(|owner| {
                 let imported = owner.as_ref().unwrap().imported.as_ref().unwrap();
@@ -5103,7 +5253,7 @@ mod tests {
                 )
             });
             let mut page = texture_claim::PageSlotClaim::Available;
-            if index == 2 || index==6 {
+            if index == 2 || index == 6 {
                 retire_destination((physical.high, physical.low));
                 assert!(has_live_read(physical));
             }
@@ -6311,43 +6461,141 @@ mod tests {
     #[test]
     fn linear_samples_are_checked_and_retire_with_their_occupied_page() {
         reset_test_releases();
-        let (mut frame,metadata)=explore_frame_and_bytes();
+        let (mut frame, metadata) = explore_frame_and_bytes();
         metadata::retire(frame);
-        frame.direct_sampling=true;
-        let identity=SamplingIdentity{tag:SAMPLING_TAG,layer:frame.layer,slot:frame.slot,high:frame.high,low:frame.low,
-            source_high:frame.source_high,source_low:frame.source_low,session:frame.content_session,sequence:frame.content_sequence,
-            publication:frame.presentation_revision,transfer:1,generation:9,..Default::default()};
-        let packed=SourceSampling{offset:7,pitch:16,plane:0,swap:1,bytes:44,width:4,height:3,range:52};
-        let planar=SourceSampling{offset:3,pitch:6,plane:16,swap:0,bytes:48,..packed};
-        for source in [packed,planar] {
-            assert_eq!(source.checked(4,3),Some(source));
-            assert_eq!(source.binding_bytes(),52);
-            let mut bytes=Vec::new();
-            source.encode(&mut bytes,identity,b"metadata");
-            assert_eq!(SourceSampling::decode(&bytes,4,3,frame.texture_claim(),(frame.high,frame.low),1),Some((Some(source),&b"metadata"[..])));
-            assert_eq!(SourceSampling::decode(&bytes[..SAMPLING_ENVELOPE_BYTES-1],4,3,frame.texture_claim(),(frame.high,frame.low),1),None);
-            source.encode(&mut bytes,SamplingIdentity{generation:0,..identity},b"metadata");
-            assert_eq!(SourceSampling::decode(&bytes,4,3,frame.texture_claim(),(frame.high,frame.low),1),None);
+        frame.direct_sampling = true;
+        let identity = SamplingIdentity {
+            tag: SAMPLING_TAG,
+            layer: frame.layer,
+            slot: frame.slot,
+            high: frame.high,
+            low: frame.low,
+            source_high: frame.source_high,
+            source_low: frame.source_low,
+            session: frame.content_session,
+            sequence: frame.content_sequence,
+            publication: frame.presentation_revision,
+            transfer: 1,
+            generation: 9,
+            ..Default::default()
+        };
+        let packed = SourceSampling {
+            offset: 7,
+            pitch: 16,
+            plane: 0,
+            swap: 1,
+            bytes: 44,
+            width: 4,
+            height: 3,
+            range: 52,
+        };
+        let planar = SourceSampling {
+            offset: 3,
+            pitch: 6,
+            plane: 16,
+            swap: 0,
+            bytes: 48,
+            ..packed
+        };
+        for source in [packed, planar] {
+            assert_eq!(source.checked(4, 3), Some(source));
+            assert_eq!(source.binding_bytes(), 52);
+            let mut bytes = Vec::new();
+            source.encode(&mut bytes, identity, b"metadata");
+            assert_eq!(
+                SourceSampling::decode(
+                    &bytes,
+                    4,
+                    3,
+                    frame.texture_claim(),
+                    (frame.high, frame.low),
+                    1
+                ),
+                Some((Some(source), &b"metadata"[..]))
+            );
+            assert_eq!(
+                SourceSampling::decode(
+                    &bytes[..SAMPLING_ENVELOPE_BYTES - 1],
+                    4,
+                    3,
+                    frame.texture_claim(),
+                    (frame.high, frame.low),
+                    1
+                ),
+                None
+            );
+            source.encode(
+                &mut bytes,
+                SamplingIdentity {
+                    generation: 0,
+                    ..identity
+                },
+                b"metadata",
+            );
+            assert_eq!(
+                SourceSampling::decode(
+                    &bytes,
+                    4,
+                    3,
+                    frame.texture_claim(),
+                    (frame.high, frame.low),
+                    1
+                ),
+                None
+            );
         }
-        for invalid in [SourceSampling{pitch:11,..packed},SourceSampling{bytes:43,..packed},SourceSampling{plane:15,..planar},
-                        SourceSampling{swap:2,..planar},SourceSampling{offset:u32::MAX,..packed},SourceSampling{range:56,..packed}] {
-            assert_eq!(invalid.checked(4,3),None);
+        for invalid in [
+            SourceSampling {
+                pitch: 11,
+                ..packed
+            },
+            SourceSampling {
+                bytes: 43,
+                ..packed
+            },
+            SourceSampling {
+                plane: 15,
+                ..planar
+            },
+            SourceSampling { swap: 2, ..planar },
+            SourceSampling {
+                offset: u32::MAX,
+                ..packed
+            },
+            SourceSampling {
+                range: 56,
+                ..packed
+            },
+        ] {
+            assert_eq!(invalid.checked(4, 3), None);
         }
-        let pitch=frame.content_width*3;
-        let span=pitch*frame.content_height;
-        let args=SourceSampling{offset:0,pitch,plane:0,swap:1,bytes:span,width:frame.content_width,height:frame.content_height,range:span.next_multiple_of(4)};
-        let mut bytes=Vec::new();
-        args.encode(&mut bytes,identity,&metadata);
-        assert!(metadata::install(frame,640,480,2,&bytes).is_err());
-        frame.direct_sampling=false;
-        assert!(metadata::install(frame,640,480,1,&bytes).is_err());
-        frame.direct_sampling=true;
-        metadata::install(frame,640,480,1,&bytes).unwrap();
-        assert_eq!(metadata::sampling(frame),Some(args));
-        let other=FrameReady{presentation_revision:frame.presentation_revision+1,..frame};
-        assert_eq!(metadata::sampling(other),None);
+        let pitch = frame.content_width * 3;
+        let span = pitch * frame.content_height;
+        let args = SourceSampling {
+            offset: 0,
+            pitch,
+            plane: 0,
+            swap: 1,
+            bytes: span,
+            width: frame.content_width,
+            height: frame.content_height,
+            range: span.next_multiple_of(4),
+        };
+        let mut bytes = Vec::new();
+        args.encode(&mut bytes, identity, &metadata);
+        assert!(metadata::install(frame, 640, 480, 2, &bytes).is_err());
+        frame.direct_sampling = false;
+        assert!(metadata::install(frame, 640, 480, 1, &bytes).is_err());
+        frame.direct_sampling = true;
+        metadata::install(frame, 640, 480, 1, &bytes).unwrap();
+        assert_eq!(metadata::sampling(frame), Some(args));
+        let other = FrameReady {
+            presentation_revision: frame.presentation_revision + 1,
+            ..frame
+        };
+        assert_eq!(metadata::sampling(other), None);
         metadata::retire(frame);
-        assert_eq!(metadata::sampling(frame),None);
+        assert_eq!(metadata::sampling(frame), None);
     }
 
     #[test]

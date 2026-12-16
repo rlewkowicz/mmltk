@@ -3,7 +3,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-
 namespace mmltk::backend::models::rfdetr::detail {
 class SynchronizedBatchNormImpl;
 struct BatchNormLayer final {

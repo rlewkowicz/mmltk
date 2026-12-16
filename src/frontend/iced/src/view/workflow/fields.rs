@@ -301,10 +301,18 @@ pub(crate) fn admitted_training<'a>(
     use crate::generated::FeatureId;
     let snapshot = model.settings_snapshot.as_ref()?;
     let current = model.current_native_operation(FeatureId::Train)?;
-    let facts = model.workflow.training.as_ref()?.sources.execution.as_ref()?;
-    (current.active && current.generationfrontier == facts.training.operationgeneration
+    let facts = model
+        .workflow
+        .training
+        .as_ref()?
+        .sources
+        .execution
+        .as_ref()?;
+    (current.active
+        && current.generationfrontier == facts.training.operationgeneration
         && snapshot.revision == facts.training.settingsrevision
-        && facts.training.admittedcapacity > 0 && !facts.rankbatches.is_empty()
+        && facts.training.admittedcapacity > 0
+        && !facts.rankbatches.is_empty()
         && !settings.training_membership_pending()
         && settings.draft.as_ref()?.workflows.train == snapshot.settingsstate.workflows.train)
         .then_some(facts)
@@ -317,7 +325,11 @@ pub fn rank_batch<'a, Message: Clone + 'a>(
     if let Some(facts) = admitted_training(model, settings) {
         let lower = facts.rankbatches.iter().min().unwrap();
         let upper = facts.rankbatches.iter().max().unwrap();
-        let value = if lower == upper { lower.to_string() } else { format!("{lower}–{upper}") };
+        let value = if lower == upper {
+            lower.to_string()
+        } else {
+            format!("{lower}–{upper}")
+        };
         return read_only("Admitted batch / worker", "train.rank_batch", value);
     }
     let value = execution_facts(crate::generated::FeatureId::Train, false, model, settings)

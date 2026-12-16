@@ -185,8 +185,9 @@ struct ImageUpscaler::Impl {
    ensure_cuda_ok(event_status, "create Basic completion event");
    return nullptr;
   }
-  [[nodiscard]] ImageUpscalerOutcome run(frameworks::gpu::ImagePlaneDescriptor descriptor, const std::uint8_t* source, const std::size_t source_pitch, const std::uint32_t width, const std::uint32_t height, std::uint8_t* target,
-   const std::size_t target_pitch, const cudaStream_t requested_stream, ImageUpscalerCurrent current, const ImageUpscalerExecutionCheckpoint& checkpoint) {
+  [[nodiscard]] ImageUpscalerOutcome run(frameworks::gpu::ImagePlaneDescriptor descriptor, const std::uint8_t* source, const std::size_t source_pitch, const std::uint32_t width,
+   const std::uint32_t height, std::uint8_t* target, const std::size_t target_pitch, const cudaStream_t requested_stream, ImageUpscalerCurrent current,
+   const ImageUpscalerExecutionCheckpoint& checkpoint) {
    std::lock_guard lock(mutex);
    if (failed || stream == nullptr || requested_stream != stream || owned_device < 0) {
     failed = true;
@@ -618,8 +619,8 @@ void ImageUpscalerProcessOwner::release() noexcept {
  owner_.reset();
 }
 ImageUpscalerProcessOwner::operator bool() const noexcept { return owner_ != nullptr; }
-ImageUpscalerOutcome ImageUpscalerProcessOwner::run_clean(const ImageUpscalerModelHandle handle, const ImageUpscalerMode mode, const frameworks::gpu::ImagePlaneView pixels, std::uint8_t* target, const std::size_t target_pitch, const std::uintptr_t stream_handle, ImageUpscalerCurrent current,
- const ImageUpscalerPurpose purpose) {
+ImageUpscalerOutcome ImageUpscalerProcessOwner::run_clean(const ImageUpscalerModelHandle handle, const ImageUpscalerMode mode, const frameworks::gpu::ImagePlaneView pixels, std::uint8_t* target,
+ const std::size_t target_pitch, const std::uintptr_t stream_handle, ImageUpscalerCurrent current, const ImageUpscalerPurpose purpose) {
  const auto* source = reinterpret_cast<const std::uint8_t*>(pixels.data);
  const auto width = pixels.descriptor.width, height = pixels.descriptor.height;
  const auto source_pitch = pixels.descriptor.pitch_bytes;
@@ -627,8 +628,8 @@ ImageUpscalerOutcome ImageUpscalerProcessOwner::run_clean(const ImageUpscalerMod
  if (source == nullptr || target == nullptr || stream == nullptr || width == 0U || height == 0U || width > std::numeric_limits<std::uint32_t>::max() / 4U ||
      height > std::numeric_limits<std::uint32_t>::max() / 4U)
   throw std::invalid_argument("invalid Upscale execution geometry");
- if (!pixels.valid() || pixels.descriptor.kind != frameworks::gpu::ImagePlaneKind::Clean || target_pitch < static_cast<std::size_t>(width) * 16U || source_pitch > std::numeric_limits<std::size_t>::max() / height ||
-     target_pitch > std::numeric_limits<std::size_t>::max() / (static_cast<std::size_t>(height) * 4U))
+ if (!pixels.valid() || pixels.descriptor.kind != frameworks::gpu::ImagePlaneKind::Clean || target_pitch < static_cast<std::size_t>(width) * 16U ||
+     source_pitch > std::numeric_limits<std::size_t>::max() / height || target_pitch > std::numeric_limits<std::size_t>::max() / (static_cast<std::size_t>(height) * 4U))
   throw std::invalid_argument("invalid Upscale execution pitch");
  if (owner_ == nullptr) throw std::invalid_argument("missing Upscale execution owner");
  if (!current()) return ImageUpscalerOutcome::Cancelled;
@@ -675,15 +676,7 @@ ImageUpscalerOutcome ImageUpscalerProcessOwner::run_clean(const ImageUpscalerMod
     static_cast<std::uint32_t>(mode), width, height, source_pitch, target_pitch, reinterpret_cast<std::uintptr_t>(source), reinterpret_cast<std::uintptr_t>(target), stream_handle);
   });
   const ImageUpscalerRequest request{
-   .source = pixels,
-   .target_pixels = target,
-   .target_pitch = target_pitch,
-   .crop_x = 0U,
-   .crop_y = 0U,
-   .crop_width = width,
-   .crop_height = height,
-   .current = current,
-   .purpose = purpose
+   .source = pixels, .target_pixels = target, .target_pitch = target_pitch, .crop_x = 0U, .crop_y = 0U, .crop_width = width, .crop_height = height, .current = current, .purpose = purpose
   };
   const ImageUpscalerRuntimeOutput output = slot.runtime->enqueue(request, stream);
   if (owner->checkpoint) owner->checkpoint(ImageUpscalerExecutionStage::RuntimeEnqueued);

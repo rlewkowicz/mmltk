@@ -105,28 +105,28 @@ __global__ void scale_rgba_kernel(const draw_launch::ScaleRgbaLaunch launch) {
   const float fx = sx - static_cast<float>(x0);
   const float fy = sy - static_cast<float>(y0);
   auto* target = launch.target.pixels + static_cast<std::size_t>(y) * launch.target.pitch_bytes + static_cast<std::size_t>(x) * 4U;
-  auto input=launch.input;
-  input.pitch_bytes=launch.source.pitch_bytes;
-  for (unsigned channel=0;channel<4;++channel) {
-   const auto sample=[&](int col,int row) {return static_cast<float>(input.channel(launch.source.pixels,col,row,channel));};
-   const float top=sample(x0,y0)*(1.0F-fx)+sample(x1,y0)*fx;
-   const float bottom=sample(x0,y1)*(1.0F-fx)+sample(x1,y1)*fx;
+  auto input = launch.input;
+  input.pitch_bytes = launch.source.pitch_bytes;
+  for (unsigned channel = 0; channel < 4; ++channel) {
+   const auto sample = [&](int col, int row) { return static_cast<float>(input.channel(launch.source.pixels, col, row, channel)); };
+   const float top = sample(x0, y0) * (1.0F - fx) + sample(x1, y0) * fx;
+   const float bottom = sample(x0, y1) * (1.0F - fx) + sample(x1, y1) * fx;
    target[channel] = static_cast<std::uint8_t>(roundf(top * (1.0F - fy) + bottom * fy));
   }
   return;
  }
  const auto sx = static_cast<int>(static_cast<std::uint64_t>(x) * launch.source.width / launch.target.width);
  const auto sy = static_cast<int>(static_cast<std::uint64_t>(y) * launch.source.height / launch.target.height);
- if (launch.input.format!=frameworks::gpu::ImageFormat::Rgba8) {
+ if (launch.input.format != frameworks::gpu::ImageFormat::Rgba8) {
   auto* out = launch.target.pixels + y * launch.target.pitch_bytes + static_cast<std::size_t>(x) * 4U;
-  for (unsigned c=0;c<4;++c) out[c]=launch.input.channel(launch.source.pixels,sx,sy,c);
+  for (unsigned c = 0; c < 4; ++c) out[c] = launch.input.channel(launch.source.pixels, sx, sy, c);
   return;
  }
  const auto pixel = raster_math::load_rgba_pixel(launch.source.pixels, launch.source.pitch_bytes, sx, sy);
  raster_math::store_rgba_pixel(launch.target.pixels, launch.target.pitch_bytes, x, y, pixel);
 }
 cudaError_t launch_scale_rgba(const draw_launch::ScaleRgbaLaunch& launch) noexcept {
- const bool typed=launch.input.format!=frameworks::gpu::ImageFormat::Rgba8;
+ const bool typed = launch.input.format != frameworks::gpu::ImageFormat::Rgba8;
  if ((typed && !launch.input.valid()) || !launch.source.valid(typed ? (launch.input.plane_bytes ? 1U : 3U) : 4U) || !launch.target.valid(4U)) return cudaErrorInvalidValue;
  scale_rgba_kernel<<<draw_kernel_grid(launch.target.width, launch.target.height), draw_kernel_block(), 0, launch.stream>>>(launch);
  return cudaGetLastError();

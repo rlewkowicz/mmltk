@@ -3,13 +3,10 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 namespace mmltk::backend::media::capture::capture_internal {
-[[nodiscard]] constexpr bool matching_usb_completion(const usb_vram_batch& batch,const usb_vram_result& result) noexcept {
- return batch.count && batch.count<=USB_VRAM_DEPTH && !batch.reserved && !(batch.flags&~USB_VRAM_OBSERVE) &&
-  batch.sequence<=UINT64_MAX-batch.count && batch.offset%USB_VRAM_CHUNK==0 &&
-  batch.offset<USB_VRAM_SLOT_BYTES*USB_VRAM_SLOTS &&
-  batch.count*USB_VRAM_CHUNK<=USB_VRAM_SLOT_BYTES-batch.offset%USB_VRAM_SLOT_BYTES &&
-  result.batch.sequence==batch.sequence && result.batch.count==batch.count && result.batch.offset==batch.offset &&
-  result.batch.flags==batch.flags && !result.batch.reserved;
+[[nodiscard]] constexpr bool matching_usb_completion(const usb_vram_batch& batch, const usb_vram_result& result) noexcept {
+ return batch.count && batch.count <= USB_VRAM_DEPTH && !batch.reserved && !(batch.flags & ~USB_VRAM_OBSERVE) && batch.sequence <= UINT64_MAX - batch.count && batch.offset % USB_VRAM_CHUNK == 0 &&
+        batch.offset < USB_VRAM_SLOT_BYTES * USB_VRAM_SLOTS && batch.count * USB_VRAM_CHUNK <= USB_VRAM_SLOT_BYTES - batch.offset % USB_VRAM_SLOT_BYTES && result.batch.sequence == batch.sequence &&
+        result.batch.count == batch.count && result.batch.offset == batch.offset && result.batch.flags == batch.flags && !result.batch.reserved;
 }
 // Only completion metadata crosses the host boundary. Payload remains in the
 // issued slot, including headers and bytes belonging to a rejected frame.
@@ -22,13 +19,11 @@ struct UsbFrameLedger {
  bool boundary_lost{};
  bool eof{}, bad{}, has_pts{}, has_scr{};
  [[nodiscard]] bool complete(int previous_fid) const noexcept {
-  return eof && !bad && !payload && processed==count && copied==expected && expected &&
-      fid>=0 && fid!=previous_fid && !boundary_lost;
+  return eof && !bad && !payload && processed == count && copied == expected && expected && fid >= 0 && fid != previous_fid && !boundary_lost;
  }
 };
 cudaError_t compact_usb_frame(std::uint8_t*, UsbFrameLedger*, UsbFrameLedger*, cudaStream_t);
 }  // namespace mmltk::backend::media::capture::capture_internal
-
 #ifndef __CUDACC__
 #include "usb_capture.h"
 #include "src/backend/media/capture/capture_session.h"
@@ -45,16 +40,17 @@ public:
   frameworks::gpu::DeviceDmaPool::Lease conversion;
   UsbFrameObservation observation;
  };
- UsbVramSession(int device, const usb_video_mode& mode, std::uint32_t pitch,std::uint32_t windows,std::uint32_t independent);
+ UsbVramSession(int device, const usb_video_mode& mode, std::uint32_t pitch, std::uint32_t windows, std::uint32_t independent);
  ~UsbVramSession() noexcept;
- UsbVramSession(const UsbVramSession&)=delete;
- UsbVramSession& operator=(const UsbVramSession&)=delete;
+ UsbVramSession(const UsbVramSession&) = delete;
+ UsbVramSession& operator=(const UsbVramSession&) = delete;
  [[nodiscard]] std::size_t locked_bytes() const noexcept;
  void start(common::io::ScopedFd session, usb_video_mode& mode);
  void change_rate(usb_video_mode& mode);
  [[nodiscard]] Frame receive(std::stop_token, int stop_fd, const frameworks::gpu::CaptureDmaProof*, const CaptureConfig* observation);
  [[nodiscard]] Status stop() noexcept;
  void quarantine(cudaError_t) noexcept;
+
 private:
  struct State;
  std::shared_ptr<State> state_;
@@ -62,7 +58,7 @@ private:
  // can transfer the assembly state to terminal custody without moving it.
  frameworks::gpu::DeviceDmaPool* failure_pool_{};
  frameworks::gpu::TerminalCudaRetirementOwner retirement_{1};
- frameworks::gpu::TerminalCudaRetirementLease custody_=frameworks::gpu::ReserveTerminalCudaLease(retirement_);
+ frameworks::gpu::TerminalCudaRetirementLease custody_ = frameworks::gpu::ReserveTerminalCudaLease(retirement_);
 };
 }  // namespace mmltk::backend::media::capture::capture_internal
 #endif

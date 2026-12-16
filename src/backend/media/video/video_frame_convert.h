@@ -24,7 +24,7 @@ struct VideoColorConversion final {
  bool full_range = false;
  float kr = 0.299F;
  float kb = 0.114F;
- frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
+ frameworks::gpu::SourceChannels order = frameworks::gpu::SourceChannels::Bgr;
 };
 [[nodiscard]] int convert_video_chw(VideoColorConversion, std::uint32_t width, std::uint32_t height, float* target, cudaStream_t stream) noexcept;
 [[nodiscard]] int convert_video_packed(VideoColorConversion, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept;

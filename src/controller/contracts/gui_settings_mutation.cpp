@@ -185,10 +185,12 @@ template <class Request>
 [[nodiscard]] bool valid_train(const TrainViewState& train) noexcept {
  const auto& request = train.request;
  if (!valid_execution_products(request) || mmltk::frameworks::reflection::validate_reflected_fields(train.compile_output) ||
-     !mmltk::frameworks::reflection::enum_contains(train.compile_output.format) || !mmltk::frameworks::reflection::enum_contains(train.compile_output.backend)) return false;
- try { mmltk::backend::models::rfdetr::validate_train_placement(request); }
- catch (...) {return false;}
- const bool valid_distributed = !request.distributed_worker && request.distributed_rank==0 && request.distributed_world_size==1 && request.distributed_store_path.empty();
+     !mmltk::frameworks::reflection::enum_contains(train.compile_output.format) || !mmltk::frameworks::reflection::enum_contains(train.compile_output.backend))
+  return false;
+ try {
+  mmltk::backend::models::rfdetr::validate_train_placement(request);
+ } catch (...) { return false; }
+ const bool valid_distributed = !request.distributed_worker && request.distributed_rank == 0 && request.distributed_world_size == 1 && request.distributed_store_path.empty();
  return !request.device_ids.empty() && request.resolution > 0 && !mmltk::frameworks::reflection::validate_reflected_fields(request) &&
         mmltk::frameworks::reflection::unique_nonnegative_identifiers(request.device_ids) && mmltk::backend::models::rfdetr::train_recipe_valid(request.recipe) &&
         mmltk::backend::models::rfdetr::gpu_augmentation_relationships_valid(request.gpu_augmentation) &&
@@ -315,8 +317,8 @@ bool apply_ordered_edit(Sequence& entries, const Edit& edit, std::size_t capacit
 }
 [[nodiscard]] bool valid_settings(const GuiSettingsState& state) noexcept {
  return !mmltk::frameworks::reflection::validate_reflected_fields(state).has_value() && valid_train(state.workflows.train) && valid_validate(state.workflows.validate) &&
-        valid_predict(state.workflows.predict) && valid_live_settings(state.workflows.live) && valid_source(state.workflows.annotate.source) &&
-        state.workflows.explore.valid_source_transfer() && state.workflows.explore.min_instances <= state.workflows.explore.max_instances && state.workflows.explore.min_compiled_index <= state.workflows.explore.max_compiled_index &&
+        valid_predict(state.workflows.predict) && valid_live_settings(state.workflows.live) && valid_source(state.workflows.annotate.source) && state.workflows.explore.valid_source_transfer() &&
+        state.workflows.explore.min_instances <= state.workflows.explore.max_instances && state.workflows.explore.min_compiled_index <= state.workflows.explore.max_compiled_index &&
         valid_annotation_model_selection(model_artifacts(state.workflows.annotate)) && valid_model_selection_relations(state);
 }
 [[nodiscard]] std::filesystem::path effective_train_validation_path(const TrainViewState& train) {
@@ -387,10 +389,8 @@ std::expected<void, SettingsMutationError> apply_gui_settings_values(GuiSettings
  }
  const auto& installed_train = state.workflows.train.request;
  auto& selected_train = candidate.workflows.train.request;
- const auto placement=[](const auto& value) {
-  return std::tie(value.device_id,value.device_ids,value.worker_devices,value.numa_nodes,value.numa_node,value.cpu_affinity,value.workers);
- };
- if (placement(installed_train)!=placement(selected_train)) selected_train.worker_plan.clear();
+ const auto placement = [](const auto& value) { return std::tie(value.device_id, value.device_ids, value.worker_devices, value.numa_nodes, value.numa_node, value.cpu_affinity, value.workers); };
+ if (placement(installed_train) != placement(selected_train)) selected_train.worker_plan.clear();
  if (selected_train.train_compiled_path != installed_train.train_compiled_path || selected_train.val_compiled_path != installed_train.val_compiled_path)
   candidate.workflows.train.use_compiled_directory_defaults = false;
  apply_output_selections(candidate, std::span{paths.data(), count});

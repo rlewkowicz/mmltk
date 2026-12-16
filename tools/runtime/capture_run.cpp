@@ -46,7 +46,7 @@ public:
  static FileDescriptor create(const std::filesystem::path& path) {
   FileDescriptor file(::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
   check(file.get() >= 0, "create capture run custody");
-  check(::ftruncate(file.get(),2)==0,"initialize capture status and cancellation");
+  check(::ftruncate(file.get(), 2) == 0, "initialize capture status and cancellation");
   return file;
  }
  explicit CaptureRun(const std::filesystem::path& path = mounted_path) : file_(::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC)), event_(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) {
@@ -83,37 +83,35 @@ public:
   FileDescriptor file(::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
   if (file.get() < 0 && errno == ENOENT) return false;
   check(file.get() >= 0, "open capture cancellation custody");
-  return settle(path,file,nullptr);
+  return settle(path, file, nullptr);
  }
- static bool settle(const std::filesystem::path& path,const FileDescriptor& original,bool* clean_refusal) {
-  if (clean_refusal) *clean_refusal=false;
-  const int fd=original.get();
+ static bool settle(const std::filesystem::path& path, const FileDescriptor& original, bool* clean_refusal) {
+  if (clean_refusal) *clean_refusal = false;
+  const int fd = original.get();
   // A terminal refusal is already sealed against a late supervisor.
   // For anything else cancel before waiting, including pre-admission.
-  const bool refusal=clean_refusal && read_byte(fd,0)=='N';
-  if (!refusal) mark(fd,1,'C');
+  const bool refusal = clean_refusal && read_byte(fd, 0) == 'N';
+  if (!refusal) mark(fd, 1, 'C');
   int result;
-  do { result=::flock(fd,LOCK_EX); } while (result<0 && errno==EINTR);
-  check(result==0,"wait for capture host restoration");
+  do { result = ::flock(fd, LOCK_EX); } while (result < 0 && errno == EINTR);
+  check(result == 0, "wait for capture host restoration");
   struct Unlock {
    int descriptor;
-   ~Unlock() { static_cast<void>(::flock(descriptor,LOCK_UN)); }
+   ~Unlock() { static_cast<void>(::flock(descriptor, LOCK_UN)); }
   } unlock{fd};
-  const auto status=read_byte(fd,0);
-  if (status!='R' && status!='N' && status!='\0') {
-   std::array<char,1024> record{};
-   const auto n=::pread(fd,record.data(),record.size(),2);
-   throw ToolError("capture supervisor exited without successful host restoration" + (n>0 ? ": "+std::string(record.data(),n) : std::string{}));
+  const auto status = read_byte(fd, 0);
+  if (status != 'R' && status != 'N' && status != '\0') {
+   std::array<char, 1024> record{};
+   const auto n = ::pread(fd, record.data(), record.size(), 2);
+   throw ToolError("capture supervisor exited without successful host restoration" + (n > 0 ? ": " + std::string(record.data(), n) : std::string{}));
   }
-  struct stat pinned{},named{};
-  check(!::fstat(fd,&pinned),"inspect original capture custody");
-  if (::lstat(path.c_str(),&named) || !S_ISREG(named.st_mode) || pinned.st_dev!=named.st_dev || pinned.st_ino!=named.st_ino)
-   return false;
+  struct stat pinned{}, named{};
+  check(!::fstat(fd, &pinned), "inspect original capture custody");
+  if (::lstat(path.c_str(), &named) || !S_ISREG(named.st_mode) || pinned.st_dev != named.st_dev || pinned.st_ino != named.st_ino) return false;
   if (!std::filesystem::remove(path)) return false;
-  if (refusal && status=='N') {
+  if (refusal && status == 'N') {
    char cancellation{};
-   *clean_refusal=pinned.st_nlink==1 && !::fstat(fd,&pinned) && pinned.st_nlink==0 &&
-                  ::pread(fd,&cancellation,1,1)==1 && cancellation==0;
+   *clean_refusal = pinned.st_nlink == 1 && !::fstat(fd, &pinned) && pinned.st_nlink == 0 && ::pread(fd, &cancellation, 1, 1) == 1 && cancellation == 0;
   }
   return true;
  }

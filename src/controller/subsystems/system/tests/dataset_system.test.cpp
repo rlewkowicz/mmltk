@@ -64,13 +64,14 @@ public:
  std::function<std::optional<common::io::FileSnapshot>(backend::data::CompiledPublicationDirectory&)> produce;
 
 private:
- std::optional<common::io::FileSnapshot> compile_directory(const services::ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&,
-  mmltk::common::concurrency::CancellationObservation, services::ArtifactProgressObserver) const override { return {}; }
+ std::optional<common::io::FileSnapshot> compile_directory(
+  const services::ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&, mmltk::common::concurrency::CancellationObservation, services::ArtifactProgressObserver) const override {
+  return {};
+ }
  std::optional<common::io::FileSnapshot> compile_benchmark(const services::ArtifactCompileRequest& request, backend::data::CompiledPublicationDirectory& staging,
-  mmltk::common::concurrency::CancellationObservation cancellation,
-  services::ArtifactProgressObserver, services::ArtifactBenchmarkTraceObserver trace) const override {
+  mmltk::common::concurrency::CancellationObservation cancellation, services::ArtifactProgressObserver, services::ArtifactBenchmarkTraceObserver trace) const override {
   selection = request.benchmark_selection;
-  layout=request.layout;
+  layout = request.layout;
   physical_output = staging.path();
   publication_output = staging.output();
   observer_enabled = trace.report != nullptr;
@@ -670,62 +671,73 @@ TEST_CASE("dataset compile observes the settled benchmark selection and retains 
  CHECK(compiler.selection == selected);
 }
 TEST_CASE("Artifact Directory compilation publishes tensor split paths outside the shard volume", "[controller][dataset][dma_format]") {
- namespace data=mmltk::backend::data;
+ namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root{"tensor-artifact-compile"};
- const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.num_images=2,.background_images=1};
+ const data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string(), .num_images = 2, .background_images = 1};
  data::testsupport::create_synthetic_dataset(spec);
- const auto volume=root.path()/"volume";
+ const auto volume = root.path() / "volume";
  std::filesystem::create_directory(volume);
- services::ArtifactCompileRequest request{.source=data::testsupport::dataset_dir(spec),.output=root.path()/"compiled",
-  .preset="rf-detr-nano",.resolution=384,.layout={.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}}};
+ services::ArtifactCompileRequest request{
+  .source = data::testsupport::dataset_dir(spec),
+  .output = root.path() / "compiled",
+  .preset = "rf-detr-nano",
+  .resolution = 384,
+  .layout = {.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}}
+ };
  ArtifactDatasetRuntime runtime;
- const auto result=runtime.Compile(request,{},{});
+ const auto result = runtime.Compile(request, {}, {});
  INFO(result.inspection.detail);
  REQUIRE(result.inspection.compatible);
- REQUIRE(result.inspection.splits.size()==1);
- const auto path=request.output/"train.bin";
- REQUIRE(result.inspection.splits.front().path==path.string());
- REQUIRE(data::CompiledDataset::open(path).eligible_count()==2);
- request.overwrite=true;
- request.layout.destinations={request.output.string()};
- REQUIRE_FALSE(runtime.Compile(request,{},{}).inspection.available());
- REQUIRE(data::CompiledDataset::open(path).eligible_count()==2);
+ REQUIRE(result.inspection.splits.size() == 1);
+ const auto path = request.output / "train.bin";
+ REQUIRE(result.inspection.splits.front().path == path.string());
+ REQUIRE(data::CompiledDataset::open(path).eligible_count() == 2);
+ request.overwrite = true;
+ request.layout.destinations = {request.output.string()};
+ REQUIRE_FALSE(runtime.Compile(request, {}, {}).inspection.available());
+ REQUIRE(data::CompiledDataset::open(path).eligible_count() == 2);
 }
-TEST_CASE("Artifact inspection requires the same coordinator produced in private staging","[controller][dataset][dma_format]") {
- namespace data=backend::data;
- namespace fs=std::filesystem;
+TEST_CASE("Artifact inspection requires the same coordinator produced in private staging", "[controller][dataset][dma_format]") {
+ namespace data = backend::data;
+ namespace fs = std::filesystem;
  const mmltk::testsupport::ScopedTempDir root{"artifact-inspected-producer"};
- const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.width=32,.height=32,.num_images=2,.background_images=1};
+ const data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string(), .width = 32, .height = 32, .num_images = 2, .background_images = 1};
  data::testsupport::create_synthetic_dataset(spec);
- const auto volume=root.path()/"volume";
+ const auto volume = root.path() / "volume";
  fs::create_directory(volume);
- const services::ArtifactCompileRequest request{.kind=services::ArtifactCompileKind::Benchmark,.source={},.output=root.path()/"compiled",
-  .preset="rf-detr-nano",.resolution=32,.layout={.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}}};
+ const services::ArtifactCompileRequest request{
+  .kind = services::ArtifactCompileKind::Benchmark,
+  .source = {},
+  .output = root.path() / "compiled",
+  .preset = "rf-detr-nano",
+  .resolution = 32,
+  .layout = {.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}}
+ };
  UnusedWeightOperations weights;
  DiagnosticCompiler compiler;
- const bool substitute=GENERATE(false,true);
- compiler.produce=[&](data::CompiledPublicationDirectory& staging) {
-  auto config=data::testsupport::compiler_config(spec);
-  config.output_dir=staging.path().string();
-  config.layout=request.layout;
-  config.num_workers=1;
-  const auto plan=data::DatasetCompiler::prepare(std::move(config),{spec.split},{},&staging);
-  auto produced=data::DatasetCompiler::compile(plan,0);
+ const bool substitute = GENERATE(false, true);
+ compiler.produce = [&](data::CompiledPublicationDirectory& staging) {
+  auto config = data::testsupport::compiler_config(spec);
+  config.output_dir = staging.path().string();
+  config.layout = request.layout;
+  config.num_workers = 1;
+  const auto plan = data::DatasetCompiler::prepare(std::move(config), {spec.split}, {}, &staging);
+  auto produced = data::DatasetCompiler::compile(plan, 0);
   if (substitute) {
-   const auto coordinator=staging.path()/data::tensor::coordinator_name;
-   const auto replacement=staging.path()/"replacement";
-   fs::copy_file(coordinator,replacement);
-   fs::rename(replacement,coordinator);
+   const auto coordinator = staging.path() / data::tensor::coordinator_name;
+   const auto replacement = staging.path() / "replacement";
+   fs::copy_file(coordinator, replacement);
+   fs::rename(replacement, coordinator);
   }
   return produced;
  };
- ArtifactDatasetRuntime runtime{services::ArtifactStore{root.path()/"cache",weights,compiler}};
- const auto result=runtime.Compile(request,{},{});
+ ArtifactDatasetRuntime runtime{services::ArtifactStore{root.path() / "cache", weights, compiler}};
+ const auto result = runtime.Compile(request, {}, {});
  INFO(result.inspection.detail);
  CHECK_FALSE(result.cancelled);
- CHECK(result.inspection.compatible==!substitute);
- CHECK(fs::exists(request.output)==!substitute);
- if (substitute) CHECK(result.inspection.detail=="missing or changed staged generation");
+ CHECK(result.inspection.compatible == !substitute);
+ CHECK(fs::exists(request.output) == !substitute);
+ if (substitute) CHECK(result.inspection.detail == "missing or changed staged generation");
 }
 TEST_CASE("configured artifact compiler receives every benchmark selection without changing staging paths", "[controller][systems][dataset][benchmark]") {
  namespace data = mmltk::backend::data;
@@ -734,15 +746,15 @@ TEST_CASE("configured artifact compiler receives every benchmark selection witho
  DiagnosticCompiler compiler;
  ArtifactDatasetRuntime runtime{services::ArtifactStore{root.path() / "cache", weights, compiler}};
  services::ArtifactCompileRequest request{.kind = services::ArtifactCompileKind::Benchmark, .source = {}, .output = root.path() / "output", .preset = "rf-detr-nano", .resolution = 384U};
- const auto volume=root.path()/"volume";
+ const auto volume = root.path() / "volume";
  std::filesystem::create_directory(volume);
- if (GENERATE(false,true)) request.layout={.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ if (GENERATE(false, true)) request.layout = {.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
  for (const auto dataset : {data::BenchmarkDatasetVariant::CocoCustom, data::BenchmarkDatasetVariant::Coconut}) {
   for (const auto validation : {data::CoconutValidation::Coconut, data::CoconutValidation::Stock, data::CoconutValidation::CoconutStock}) {
    request.benchmark_selection = {dataset, validation};
    static_cast<void>(runtime.Compile(request, {}, {}));
    CHECK(compiler.selection == request.benchmark_selection);
-   CHECK(compiler.layout==request.layout);
+   CHECK(compiler.layout == request.layout);
    CHECK(compiler.publication_output == request.output);
    CHECK(compiler.physical_output != request.output);
    CHECK_FALSE(std::filesystem::exists(compiler.physical_output));

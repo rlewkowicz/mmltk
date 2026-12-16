@@ -996,37 +996,38 @@ TEST_CASE("CLI compilation persists default and explicit resize geometry", "[cor
   }
  }
 }
-TEST_CASE("Compile and migration distinguish physical tensor shards from logical splits","[core][cli][dma_format]") {
- namespace data=mmltk::backend::data;
+TEST_CASE("Compile and migration distinguish physical tensor shards from logical splits", "[core][cli][dma_format]") {
+ namespace data = mmltk::backend::data;
  const ScopedTempDir root{"mmltk-cli-tensor"};
- const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.num_images=3,.background_images=1};
- data::testsupport::create_compiled_fixture(spec,false);
- const auto volume=root.path()/"volume";
+ const data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string(), .num_images = 3, .background_images = 1};
+ data::testsupport::create_compiled_fixture(spec, false);
+ const auto volume = root.path() / "volume";
  fs::create_directory(volume);
- for (const bool migrate:{false,true}) {
-  const auto target=root.path()/(migrate?"copy":"compiled");
-  std::vector<std::string> command{mmltk_cli_path(),migrate?"migrate":"compile","--source-dir",
-   migrate?data::testsupport::compiled_dir(spec):data::testsupport::dataset_dir(spec),"--output-dir",target.string(),
-   "--format","Tensor13","--backend","File","--shards","1","--shard-destination",volume.string()};
-  if (!migrate) command.insert(command.end(),{"--split","train","--width","65","--workers","1"});
-  const auto result=run_subprocess_capture_output(command);
+ for (const bool migrate : {false, true}) {
+  const auto target = root.path() / (migrate ? "copy" : "compiled");
+  std::vector<std::string> command{
+   mmltk_cli_path(), migrate ? "migrate" : "compile", "--source-dir", migrate ? data::testsupport::compiled_dir(spec) : data::testsupport::dataset_dir(spec), "--output-dir", target.string(),
+   "--format", "Tensor13", "--backend", "File", "--shards", "1", "--shard-destination", volume.string()
+  };
+  if (!migrate) command.insert(command.end(), {"--split", "train", "--width", "65", "--workers", "1"});
+  const auto result = run_subprocess_capture_output(command);
   INFO(result.output_text);
-  REQUIRE(result.exit_code==0);
+  REQUIRE(result.exit_code == 0);
   if (migrate) CHECK(result.stdout_text.contains("Published 3 images in 3 slots"));
-  const auto path=target/"train.bin";
-  REQUIRE(data::CompiledDataset::open(path).header().version==data::kTensorVersion);
-  const auto info=run_subprocess_capture_output({mmltk_cli_path(),"info","--compiled",path.string()});
-  REQUIRE(info.exit_code==0);
-  CHECK(info.stdout_text.find("Tensor v13")!=std::string::npos);
-  auto duplicate=command;
-  duplicate.insert(duplicate.begin()+1,{"--log-level=info"});
-  duplicate.insert(duplicate.end(),{"--shard-destination="+volume.string()});
-  REQUIRE(run_subprocess_capture_output(duplicate).exit_code!=0);
-  command.insert(command.end(),{"--byte-budget","1"});
-  REQUIRE(run_subprocess_capture_output(command).exit_code!=0);
-  REQUIRE(data::CompiledDataset::open(path).eligible_count()==3);
+  const auto path = target / "train.bin";
+  REQUIRE(data::CompiledDataset::open(path).header().version == data::kTensorVersion);
+  const auto info = run_subprocess_capture_output({mmltk_cli_path(), "info", "--compiled", path.string()});
+  REQUIRE(info.exit_code == 0);
+  CHECK(info.stdout_text.find("Tensor v13") != std::string::npos);
+  auto duplicate = command;
+  duplicate.insert(duplicate.begin() + 1, {"--log-level=info"});
+  duplicate.insert(duplicate.end(), {"--shard-destination=" + volume.string()});
+  REQUIRE(run_subprocess_capture_output(duplicate).exit_code != 0);
+  command.insert(command.end(), {"--byte-budget", "1"});
+  REQUIRE(run_subprocess_capture_output(command).exit_code != 0);
+  REQUIRE(data::CompiledDataset::open(path).eligible_count() == 3);
  }
- REQUIRE(data::CompiledDataset::open(data::testsupport::compiled_bin_path(spec)).header().version==data::FORMAT_VERSION);
+ REQUIRE(data::CompiledDataset::open(data::testsupport::compiled_bin_path(spec)).header().version == data::FORMAT_VERSION);
 }
 TEST_CASE("generic compile uses square width fallback and preserves explicit height", "[core][cli][data]") {
  namespace data = mmltk::backend::data;
@@ -1068,45 +1069,44 @@ TEST_CASE("CLI benchmark uses the selected GPU and rejects unavailable devices",
    CHECK(result.exit_code == 0);
    CHECK(result.stdout_text.find("gpu=" + std::to_string(device)) != std::string::npos);
    CHECK(result.stdout_text.find("Epoch 0: 1 images") != std::string::npos);
-   CHECK(result.stdout_text.find("requested=Auto actual=H2d")!=std::string::npos);
-   CHECK(result.stdout_text.find("final_output_bytes=3072")!=std::string::npos);
+   CHECK(result.stdout_text.find("requested=Auto actual=H2d") != std::string::npos);
+   CHECK(result.stdout_text.find("final_output_bytes=3072") != std::string::npos);
   }
  }
 }
-TEST_CASE("CLI compiled benchmark rejects strict DMA on legacy data before consumer work","[core][cli][data][gpu]") {
- namespace fixtures=mmltk::backend::data::testsupport;
+TEST_CASE("CLI compiled benchmark rejects strict DMA on legacy data before consumer work", "[core][cli][data][gpu]") {
+ namespace fixtures = mmltk::backend::data::testsupport;
  const ScopedTempDir root{"cli-bench-selection"};
- const fixtures::FixtureSpec fixture{.root_dir=root.path().string(),.width=16,.height=16,.num_images=1,.background_images=0};
- fixtures::create_compiled_fixture(fixture,false);
- const auto bench=[&](std::string option) {
-  return run_subprocess_capture_output({mmltk_cli_path(),"bench","--compiled",fixtures::compiled_bin_path(fixture),"--epochs=1",std::move(option)});
- };
- const auto strict=bench("--source-transfer=DmaRequired");
- CHECK(strict.exit_code!=0);
- CHECK(strict.stderr_text.find("required disk DMA unavailable")!=std::string::npos);
- CHECK(strict.stdout_text.find("Epoch 0")==std::string::npos);
- for (const char* spelling:{"--gdrcopy=false","--source-transfer=H2d"}) {
-  const auto comparison=bench(spelling);
-  CHECK(comparison.exit_code==0);
-  CHECK(comparison.stdout_text.find("requested=H2d actual=H2d")!=std::string::npos);
+ const fixtures::FixtureSpec fixture{.root_dir = root.path().string(), .width = 16, .height = 16, .num_images = 1, .background_images = 0};
+ fixtures::create_compiled_fixture(fixture, false);
+ const auto bench = [&](std::string option) { return run_subprocess_capture_output({mmltk_cli_path(), "bench", "--compiled", fixtures::compiled_bin_path(fixture), "--epochs=1", std::move(option)}); };
+ const auto strict = bench("--source-transfer=DmaRequired");
+ CHECK(strict.exit_code != 0);
+ CHECK(strict.stderr_text.find("required disk DMA unavailable") != std::string::npos);
+ CHECK(strict.stdout_text.find("Epoch 0") == std::string::npos);
+ for (const char* spelling : {"--gdrcopy=false", "--source-transfer=H2d"}) {
+  const auto comparison = bench(spelling);
+  CHECK(comparison.exit_code == 0);
+  CHECK(comparison.stdout_text.find("requested=H2d actual=H2d") != std::string::npos);
  }
 }
-TEST_CASE("CLI compiled benchmark reports observed physical ingress","[core][cli][dma_consumers]") {
- namespace fixtures=mmltk::backend::data::testsupport;
+TEST_CASE("CLI compiled benchmark reports observed physical ingress", "[core][cli][dma_consumers]") {
+ namespace fixtures = mmltk::backend::data::testsupport;
  const ScopedTempDir root{"cli-bench-physical"};
- const fixtures::FixtureSpec fixture{.root_dir=root.path().string(),.width=64,.height=64,.num_images=12,.background_images=2};
- fixtures::create_compiled_fixture(fixture,false);
- const auto check=[&](bool raw) {
-  fixtures::PhysicalTargets targets(raw,root.path());
-  const auto path=targets.publish(fixtures::compiled_bin_path(fixture),root.path()/"published");
-  for (const char* choice:{"H2d","DmaRequired","Auto"}) {
-   const auto run=run_subprocess_capture_output({mmltk_cli_path(),"bench","--compiled",path.string(),"--epochs=1","--batch-size=3",std::string("--source-transfer=")+choice});
+ const fixtures::FixtureSpec fixture{.root_dir = root.path().string(), .width = 64, .height = 64, .num_images = 12, .background_images = 2};
+ fixtures::create_compiled_fixture(fixture, false);
+ const auto check = [&](bool raw) {
+  fixtures::PhysicalTargets targets(raw, root.path());
+  const auto path = targets.publish(fixtures::compiled_bin_path(fixture), root.path() / "published");
+  for (const char* choice : {"H2d", "DmaRequired", "Auto"}) {
+   const auto run = run_subprocess_capture_output({mmltk_cli_path(), "bench", "--compiled", path.string(), "--epochs=1", "--batch-size=3", std::string("--source-transfer=") + choice});
    INFO(run.output_text);
-   REQUIRE(run.exit_code==0);
+   REQUIRE(run.exit_code == 0);
    REQUIRE(run.stdout_text.contains("Epoch 0: 12 images"));
-   if (std::string_view(choice)=="H2d") CHECK(run.stdout_text.contains("source_route=H2d cumulative_host_bytes=589824"));
+   if (std::string_view(choice) == "H2d")
+    CHECK(run.stdout_text.contains("source_route=H2d cumulative_host_bytes=589824"));
    else {
-    CHECK(run.stdout_text.contains(raw?"source_route=raw cumulative_host_bytes=0":"source_route=file cumulative_host_bytes=0"));
+    CHECK(run.stdout_text.contains(raw ? "source_route=raw cumulative_host_bytes=0" : "source_route=file cumulative_host_bytes=0"));
     CHECK_FALSE(run.stdout_text.contains("physical_requests=0 "));
    }
   }
@@ -1122,10 +1122,10 @@ TEST_CASE("CLI GPU selection preserves training request exclusivity", "[core][cl
   CHECK(result.stderr_text.find(std::string_view(option) == "--device-ids" ? "accepts only one of" : "mutually exclusive") != std::string::npos);
  }
 }
-TEST_CASE("CLI training distinguishes physical selection and paired worker order","[core][cli][dma_distributed]") {
- const auto result=run_subprocess_capture_output({mmltk_cli_path(),"rfdetr","train","--device-ids=0,1","--worker-devices=0,1,0,1","--transport=CudaStore"});
+TEST_CASE("CLI training distinguishes physical selection and paired worker order", "[core][cli][dma_distributed]") {
+ const auto result = run_subprocess_capture_output({mmltk_cli_path(), "rfdetr", "train", "--device-ids=0,1", "--worker-devices=0,1,0,1", "--transport=CudaStore"});
  INFO(result.output_text);
- CHECK(result.exit_code!=0);
+ CHECK(result.exit_code != 0);
  CHECK(result.stderr_text.contains("worker devices"));
 }
 TEST_CASE("CLI rejects invalid resize modes through ordinary option parsing", "[core][cli][rfdetr][data]") {

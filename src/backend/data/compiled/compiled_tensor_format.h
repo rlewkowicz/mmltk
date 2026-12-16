@@ -26,7 +26,7 @@ namespace mmltk::backend::data::tensor {
 using Bytes = std::vector<std::uint8_t>;
 using Uuid = std::array<std::uint8_t, 16>;
 using Digest = common::io::Sha256Digest;
-inline constexpr std::array<std::uint8_t, 8> magic{'M','M','L','T','K','0','1','3'};
+inline constexpr std::array<std::uint8_t, 8> magic{'M', 'M', 'L', 'T', 'K', '0', '1', '3'};
 enum class Kind : std::uint32_t { Catalog = 1, Sources, Samples, TargetIndex, Integrity, Images, Targets, Semantics };
 enum class Type : std::uint16_t { Record = 1, Float32, TargetColumns, KeypointTable };
 enum class Split : std::uint16_t { Train = 1, Val, Test };
@@ -34,7 +34,7 @@ MMLTK_REFLECT_ENUM(Kind)
 MMLTK_REFLECT_ENUM(Type)
 MMLTK_REFLECT_ENUM(Split)
 struct Header final {
- std::array<std::uint8_t,8> tag = magic;
+ std::array<std::uint8_t, 8> tag = magic;
  std::uint32_t version = kTensorVersion, header_bytes = 256, endian_tag = 0x01020304, flags{};
  Uuid object{}, shard{};
  std::uint64_t generation{}, object_bytes{}, directory_offset = PAGE_SIZE;
@@ -42,7 +42,7 @@ struct Header final {
  std::uint64_t sample_index_offset{}, sample_count{};
  std::uint32_t sample_stride = 128, alignment = PAGE_SIZE;
  Digest catalog_sha256{}, metadata_sha256{}, header_sha256{};
- std::array<std::uint8_t,48> reserved{};
+ std::array<std::uint8_t, 48> reserved{};
 };
 struct Section final {
  Kind kind{};
@@ -63,7 +63,7 @@ struct Sample final {
  std::uint64_t row_stride{}, plane_stride{}, image_offset{}, image_useful_bytes{}, image_padded_bytes{}, target_index_offset{};
  std::uint32_t target_index_count{}, integrity_index{};
  std::uint32_t original_width{}, original_height{};
- std::array<std::uint8_t,24> reserved{};
+ std::array<std::uint8_t, 24> reserved{};
 };
 struct Target final {
  std::uint32_t kind = 1, flags{};
@@ -102,29 +102,32 @@ MMLTK_REFLECT_FIELDS(Locator)
 MMLTK_REFLECT_FIELDS(Source)
 MMLTK_REFLECT_FIELDS(NumericIdentity)
 MMLTK_REFLECT_FIELDS(ClassJoints)
-
 // Project members, including packed legacy annotations, by value. No native
 // alignment, enum promotion or object representation enters a wire record.
-template<class T> consteval std::size_t width() {
- if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) return sizeof(T);
- else if constexpr (requires { std::tuple_size<T>::value; }) return std::tuple_size_v<T> * width<typename T::value_type>();
+template <class T>
+consteval std::size_t width() {
+ if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+  return sizeof(T);
+ else if constexpr (requires { std::tuple_size<T>::value; })
+  return std::tuple_size_v<T> * width<typename T::value_type>();
  else {
   std::size_t result = 0;
   template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()))) {
-   result += width<typename [:std::meta::type_of(field):]>();
+   result += width<typename[:std::meta::type_of(field):]>();
   }
   return result;
  }
 }
 static_assert(width<Header>() == 256 && width<Section>() == 80 && width<Sample>() == 128 && width<Target>() == 32 && width<Locator>() == 24);
-static_assert(width<ClassJoints>() == 24 && width<Source>() == 24 && width<NumericIdentity>() == 40 && width<PackedInstance>() == 60 && width<RLEPair>() == 8 &&
- width<PackedKeypoint>() == 12 && width<PackedJointSpan>() == 8 && width<PackedJointHeader>() == 8);
+static_assert(width<ClassJoints>() == 24 && width<Source>() == 24 && width<NumericIdentity>() == 40 && width<PackedInstance>() == 60 && width<RLEPair>() == 8 && width<PackedKeypoint>() == 12 &&
+              width<PackedJointSpan>() == 8 && width<PackedJointHeader>() == 8);
 static_assert(std::is_same_v<catalog::JointIndex, std::uint16_t> && width<catalog::SkeletonEdge>() == 4);
 static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559 && std::numeric_limits<double>::is_iec559);
-template<class Record, class Scalar> consteval std::size_t encoded_offset(std::meta::info member) {
+template <class Record, class Scalar>
+consteval std::size_t encoded_offset(std::meta::info member) {
  std::size_t offset = 0;
  template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^Record, std::meta::access_context::current()))) {
-  using Value = typename [:std::meta::type_of(field):];
+  using Value = typename[:std::meta::type_of(field):];
   if (member == field) {
    if constexpr (!std::is_same_v<Value, Scalar>) throw "unexpected encoded field type";
    return offset;
@@ -150,7 +153,8 @@ inline constexpr SemanticLayout semantic_layout{
  .joint_limit = catalog::kKeypointsPerClassCapacity,
  .edge_limit = catalog::kSkeletonEdgeCapacity
 };
-template<class T> void project(std::span<std::uint8_t> out, const T& value) {
+template <class T>
+void project(std::span<std::uint8_t> out, const T& value) {
  if (out.size() < width<T>()) throw std::out_of_range("short tensor encoding");
  if constexpr (std::is_integral_v<T>) {
   using U = std::make_unsigned_t<T>;
@@ -173,12 +177,13 @@ template<class T> void project(std::span<std::uint8_t> out, const T& value) {
   }
  }
 }
-template<class T> [[nodiscard]] T decode(std::span<const std::uint8_t> input) {
+template <class T>
+[[nodiscard]] T decode(std::span<const std::uint8_t> input) {
  if (input.size() < width<T>()) throw std::out_of_range("short tensor record");
  T result{};
  if constexpr (std::is_integral_v<T>) {
   std::make_unsigned_t<T> bits{};
-  for (std::size_t i = 0; i != sizeof(T); ++i) bits |= static_cast<decltype(bits)>(input[i]) << (i * 8);
+  for (std::size_t i = 0; i != sizeof(T); ++i) bits = static_cast<decltype(bits)>(bits | (static_cast<decltype(bits)>(input[i]) << (i * 8)));
   return std::bit_cast<T>(bits);
  } else if constexpr (std::is_enum_v<T>) {
   return static_cast<T>(decode<std::underlying_type_t<T>>(input));
@@ -191,14 +196,15 @@ template<class T> [[nodiscard]] T decode(std::span<const std::uint8_t> input) {
   }
  } else {
   template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()))) {
-   using Member = typename [:std::meta::type_of(field):];
+   using Member = typename[:std::meta::type_of(field):];
    result.[:field:] = decode<Member>(input);
    input = input.subspan(width<Member>());
   }
  }
  return result;
 }
-template<class T> void append(Bytes& bytes, const T& record) {
+template <class T>
+void append(Bytes& bytes, const T& record) {
  const auto offset = bytes.size();
  bytes.resize(common::math::checked_add(offset, width<T>(), "tensor record overflow"));
  project(std::span(bytes).subspan(offset), record);

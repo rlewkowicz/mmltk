@@ -1088,143 +1088,143 @@ private:
   const auto admitted = latest_generation_->token(generation);
   if (admitted.stop_requested()) return std::nullopt;
   try {
-  // This worker is the sole issuer. Demand and presentation changes do
-  // not invalidate native semantics, and failed candidates cannot recycle
-  // an identity previously attached to retained cache pixels.
-  if (semantic_identity_ == 0U || semantic_overlay_.show_boxes != plan.overlay.show_boxes || semantic_overlay_.show_masks != plan.overlay.show_masks ||
-      semantic_overlay_.show_keypoints != plan.overlay.show_keypoints || semantic_overlay_.class_selection != plan.overlay.class_selection) {
-   const auto identity = mmltk::common::types::take_monotonic_identity(next_semantic_identity_);
-   semantic_overlay_ = plan.overlay;
-   semantic_identity_ = identity;
-  }
-  plan.semantic_identity = semantic_identity_;
-  if (configured_algorithm_ != &algorithm) {
-   algorithm.SetGalleryReadySink(ExploreAlgorithm::GalleryReadySink{[wake = std::weak_ptr{gallery_wake_}] {
-    if (const auto gate = wake.lock()) gate->Invoke();
-   }});
-   configured_algorithm_ = &algorithm;
-  }
-  const auto change = algorithm.OutputChange(plan, candidate);
-  ExploreGalleryPublication publication;
-  auto product_extent = ProductExtent(algorithm, plan);
-  std::size_t nproc = 0U;
-  std::uint64_t previous_clean_revision = 0U;
-  std::shared_ptr<const VisualDocument> previous_document;
-  bool preserve_gallery_clean = false;
-  const bool has_committed_physical_product = runtime.OutputFacts().revision != 0U;
-  {
-   std::scoped_lock lock(mutex_);
-   nproc = state_.nproc;
-   previous_clean_revision = state_.frame.clean_revision;
-   previous_document = document_;
-   const bool same_gallery_clean = state_.ready && state_.mode == ExploreMode::Gallery && plan.mode == ExploreMode::Gallery && plan.dataset_identity == state_.dataset.identity &&
-                                   plan.viewport == state_.viewport && plan.augmentation_config == augmentation_config_ && plan.augmentation == state_.augmentation;
-   preserve_gallery_clean = !new_artifact && has_committed_physical_product && same_gallery_clean && (candidate == nullptr || candidate->order.visible_indices == state_.order.visible_indices);
-  }
-  mmltk::frameworks::gpu::SystemImageRuntime::OutputCandidate output;
-  mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained;
-  if (change == ExploreOutputChange::Unchanged) {
-   worker_.SetOutputRetry(false);
-   algorithm.PrepareOutputPublication(change, plan.mode);
-   const auto& prior = plan.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
-   retained = prior.output.valid() ? prior.output : runtime.Completed();
-   if (prior.output.valid()) product_extent = prior.frame.extent;
-   if (plan.mode == ExploreMode::Gallery)
-    publication = algorithm.BeginGallery(plan, candidate, nproc, {}, {}, 0U);
-   else
-    algorithm.RenderDetail(plan, nproc, {}, {}, 0U);
-   if (plan.mode == ExploreMode::Gallery && prior.output.valid()) publication.ready_slots = prior.gallery.slots;
-  } else {
-   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput empty_baseline;
-   auto& baseline = pending_baseline ? *pending_baseline : empty_baseline;
-   if (plan.mode == ExploreMode::Detail && change == ExploreOutputChange::Semantic && !baseline.valid()) {
-    if (!pending_baseline) throw std::logic_error("Explore semantic detail requires pending baseline custody");
-    baseline = retained_detail_.output;
+   // This worker is the sole issuer. Demand and presentation changes do
+   // not invalidate native semantics, and failed candidates cannot recycle
+   // an identity previously attached to retained cache pixels.
+   if (semantic_identity_ == 0U || semantic_overlay_.show_boxes != plan.overlay.show_boxes || semantic_overlay_.show_masks != plan.overlay.show_masks ||
+       semantic_overlay_.show_keypoints != plan.overlay.show_keypoints || semantic_overlay_.class_selection != plan.overlay.class_selection) {
+    const auto identity = mmltk::common::types::take_monotonic_identity(next_semantic_identity_);
+    semantic_overlay_ = plan.overlay;
+    semantic_identity_ = identity;
    }
-   output = reserved_output_.valid() ? std::move(reserved_output_) : worker_.TryAcquireOutput(runtime, baseline);
-   if (!output.valid()) { return std::nullopt; }
-   algorithm.PrepareOutputPublication(change, plan.mode);
-   const auto submit = [&](const auto clean, const auto semantic, const auto stream) {
-    if (plan.mode == ExploreMode::Gallery)
-     publication = algorithm.BeginGallery(plan, candidate, nproc, clean, semantic, stream);
-    else
-     algorithm.RenderDetail(plan, nproc, clean, semantic, stream);
-   };
-   if (plan.mode == ExploreMode::Gallery)
-    runtime.PublishRetained(output, product_extent.width, product_extent.height, submit);
-   else {
-    algorithm.PrepareDetailOutput(output.allocations()[0U]);
-    runtime.Publish(output, product_extent.width, product_extent.height, submit);
+   plan.semantic_identity = semantic_identity_;
+   if (configured_algorithm_ != &algorithm) {
+    algorithm.SetGalleryReadySink(ExploreAlgorithm::GalleryReadySink{[wake = std::weak_ptr{gallery_wake_}] {
+     if (const auto gate = wake.lock()) gate->Invoke();
+    }});
+    configured_algorithm_ = &algorithm;
    }
-  }
-  DiagnoseStorage(runtime, algorithm, generation);
-  auto document = plan.mode == ExploreMode::Detail ? algorithm.Document() : nullptr;
-  const bool clean_changed = plan.mode == ExploreMode::Gallery ? !preserve_gallery_clean : !document || document != previous_document;
-  // A changed clean product takes its identity from the producer's
-  // lifetime sequence; semantic-only output retains the selected identity.
-  const auto revision = retained.valid() ? retained.revision() : output.revision();
-  const auto& prior = plan.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
-  const auto clean_revision = retained.valid() && prior.output.valid() ? prior.frame.clean_revision : clean_changed ? revision : previous_clean_revision;
-  auto frame = visual_frame({PresentationSourceKind::Explore, 1U}, product_extent, revision);
-  frame.content = plan.mode == ExploreMode::Detail ? algorithm.DetailContent(plan) : VisualRegion{};
-  frame.source_extent = plan.mode == ExploreMode::Detail ? algorithm.DetailSourceExtent(plan) : VisualExtent{};
-  frame.resize_mode = plan.mode == ExploreMode::Detail ? algorithm.DetailResizeMode(plan) : std::nullopt;
-  frame.clean_revision = clean_revision;
-  PreparedProduct rendered{
-   .output = std::move(output),
-   .retained = std::move(retained),
-   .frame = frame,
-   .gallery =
-    plan.mode == ExploreMode::Gallery ? ExploreGalleryReadiness{.generation = publication.generation, .layout = publication.layout, .slots = publication.ready_slots} : ExploreGalleryReadiness{},
-   .document = std::move(document),
-   .labels = algorithm.Labels(),
-  };
-  if (plan.mode == ExploreMode::Gallery) {
-   bool stale = false;
+   const auto change = algorithm.OutputChange(plan, candidate);
+   ExploreGalleryPublication publication;
+   auto product_extent = ProductExtent(algorithm, plan);
+   std::size_t nproc = 0U;
+   std::uint64_t previous_clean_revision = 0U;
+   std::shared_ptr<const VisualDocument> previous_document;
+   bool preserve_gallery_clean = false;
+   const bool has_committed_physical_product = runtime.OutputFacts().revision != 0U;
    {
     std::scoped_lock lock(mutex_);
-    stale = generation != latest_generation_->generation.load(std::memory_order_acquire);
+    nproc = state_.nproc;
+    previous_clean_revision = state_.frame.clean_revision;
+    previous_document = document_;
+    const bool same_gallery_clean = state_.ready && state_.mode == ExploreMode::Gallery && plan.mode == ExploreMode::Gallery && plan.dataset_identity == state_.dataset.identity &&
+                                    plan.viewport == state_.viewport && plan.augmentation_config == augmentation_config_ && plan.augmentation == state_.augmentation;
+    preserve_gallery_clean = !new_artifact && has_committed_physical_product && same_gallery_clean && (candidate == nullptr || candidate->order.visible_indices == state_.order.visible_indices);
    }
-   if (stale) { return std::nullopt; }
-   if (change != ExploreOutputChange::Unchanged)
-    diagnostics_.Emit([&] {
-     return VisualDiagnosticFact{
-      .system = contracts::DiagnosticOwner::Explore,
-      .operation = VisualDiagnosticOperation::PlaceholderPublished,
-      .device = settings_.device,
-      .generation = generation,
-      .value = plan.viewport.first_row,
-      .context = {.capacity_width = plan.viewport.extent.width, .capacity_height = plan.viewport.extent.height, .staging_bytes = publication.active_pinned_bytes}
-     };
-    });
-   if (change != ExploreOutputChange::Unchanged && publication.cumulative_tiles != 0U)
-    diagnostics_.Emit([&] {
-     return VisualDiagnosticFact{
-      .system = contracts::DiagnosticOwner::Explore,
-      .operation = VisualDiagnosticOperation::TileBatchPublished,
-      .device = settings_.device,
-      .generation = generation,
-      .value = publication.cumulative_tiles,
-      .detail = publication.reused_tiles,
-      .context = {.staging_bytes = publication.active_pinned_bytes}
-     };
-    });
-  } else {
-   rendered.gallery = {};
-  }
-  if (change != ExploreOutputChange::Unchanged) DiagnoseFrame(rendered.frame, generation);
-  diagnostics_.Emit([&] {
-   return VisualDiagnosticFact{
-    .system = contracts::DiagnosticOwner::Explore,
-    .operation = VisualDiagnosticOperation::RenderCompleted,
-    .device = settings_.device,
-    .generation = generation,
-    .value = nproc,
-    .detail = (plan.augmentation.enabled ? 1U : 0U) | (plan.augmentation_config.enabled ? 2U : 0U)
+   mmltk::frameworks::gpu::SystemImageRuntime::OutputCandidate output;
+   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput retained;
+   if (change == ExploreOutputChange::Unchanged) {
+    worker_.SetOutputRetry(false);
+    algorithm.PrepareOutputPublication(change, plan.mode);
+    const auto& prior = plan.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
+    retained = prior.output.valid() ? prior.output : runtime.Completed();
+    if (prior.output.valid()) product_extent = prior.frame.extent;
+    if (plan.mode == ExploreMode::Gallery)
+     publication = algorithm.BeginGallery(plan, candidate, nproc, {}, {}, 0U);
+    else
+     algorithm.RenderDetail(plan, nproc, {}, {}, 0U);
+    if (plan.mode == ExploreMode::Gallery && prior.output.valid()) publication.ready_slots = prior.gallery.slots;
+   } else {
+    mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput empty_baseline;
+    auto& baseline = pending_baseline ? *pending_baseline : empty_baseline;
+    if (plan.mode == ExploreMode::Detail && change == ExploreOutputChange::Semantic && !baseline.valid()) {
+     if (!pending_baseline) throw std::logic_error("Explore semantic detail requires pending baseline custody");
+     baseline = retained_detail_.output;
+    }
+    output = reserved_output_.valid() ? std::move(reserved_output_) : worker_.TryAcquireOutput(runtime, baseline);
+    if (!output.valid()) { return std::nullopt; }
+    algorithm.PrepareOutputPublication(change, plan.mode);
+    const auto submit = [&](const auto clean, const auto semantic, const auto stream) {
+     if (plan.mode == ExploreMode::Gallery)
+      publication = algorithm.BeginGallery(plan, candidate, nproc, clean, semantic, stream);
+     else
+      algorithm.RenderDetail(plan, nproc, clean, semantic, stream);
+    };
+    if (plan.mode == ExploreMode::Gallery)
+     runtime.PublishRetained(output, product_extent.width, product_extent.height, submit);
+    else {
+     algorithm.PrepareDetailOutput(output.allocations()[0U]);
+     runtime.Publish(output, product_extent.width, product_extent.height, submit);
+    }
+   }
+   DiagnoseStorage(runtime, algorithm, generation);
+   auto document = plan.mode == ExploreMode::Detail ? algorithm.Document() : nullptr;
+   const bool clean_changed = plan.mode == ExploreMode::Gallery ? !preserve_gallery_clean : !document || document != previous_document;
+   // A changed clean product takes its identity from the producer's
+   // lifetime sequence; semantic-only output retains the selected identity.
+   const auto revision = retained.valid() ? retained.revision() : output.revision();
+   const auto& prior = plan.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
+   const auto clean_revision = retained.valid() && prior.output.valid() ? prior.frame.clean_revision : clean_changed ? revision : previous_clean_revision;
+   auto frame = visual_frame({PresentationSourceKind::Explore, 1U}, product_extent, revision);
+   frame.content = plan.mode == ExploreMode::Detail ? algorithm.DetailContent(plan) : VisualRegion{};
+   frame.source_extent = plan.mode == ExploreMode::Detail ? algorithm.DetailSourceExtent(plan) : VisualExtent{};
+   frame.resize_mode = plan.mode == ExploreMode::Detail ? algorithm.DetailResizeMode(plan) : std::nullopt;
+   frame.clean_revision = clean_revision;
+   PreparedProduct rendered{
+    .output = std::move(output),
+    .retained = std::move(retained),
+    .frame = frame,
+    .gallery =
+     plan.mode == ExploreMode::Gallery ? ExploreGalleryReadiness{.generation = publication.generation, .layout = publication.layout, .slots = publication.ready_slots} : ExploreGalleryReadiness{},
+    .document = std::move(document),
+    .labels = algorithm.Labels(),
    };
-  });
-  if (admitted.stop_requested()) return std::nullopt;
-  return rendered;
+   if (plan.mode == ExploreMode::Gallery) {
+    bool stale = false;
+    {
+     std::scoped_lock lock(mutex_);
+     stale = generation != latest_generation_->generation.load(std::memory_order_acquire);
+    }
+    if (stale) { return std::nullopt; }
+    if (change != ExploreOutputChange::Unchanged)
+     diagnostics_.Emit([&] {
+      return VisualDiagnosticFact{
+       .system = contracts::DiagnosticOwner::Explore,
+       .operation = VisualDiagnosticOperation::PlaceholderPublished,
+       .device = settings_.device,
+       .generation = generation,
+       .value = plan.viewport.first_row,
+       .context = {.capacity_width = plan.viewport.extent.width, .capacity_height = plan.viewport.extent.height, .staging_bytes = publication.active_pinned_bytes}
+      };
+     });
+    if (change != ExploreOutputChange::Unchanged && publication.cumulative_tiles != 0U)
+     diagnostics_.Emit([&] {
+      return VisualDiagnosticFact{
+       .system = contracts::DiagnosticOwner::Explore,
+       .operation = VisualDiagnosticOperation::TileBatchPublished,
+       .device = settings_.device,
+       .generation = generation,
+       .value = publication.cumulative_tiles,
+       .detail = publication.reused_tiles,
+       .context = {.staging_bytes = publication.active_pinned_bytes}
+      };
+     });
+   } else {
+    rendered.gallery = {};
+   }
+   if (change != ExploreOutputChange::Unchanged) DiagnoseFrame(rendered.frame, generation);
+   diagnostics_.Emit([&] {
+    return VisualDiagnosticFact{
+     .system = contracts::DiagnosticOwner::Explore,
+     .operation = VisualDiagnosticOperation::RenderCompleted,
+     .device = settings_.device,
+     .generation = generation,
+     .value = nproc,
+     .detail = (plan.augmentation.enabled ? 1U : 0U) | (plan.augmentation_config.enabled ? 2U : 0U)
+    };
+   });
+   if (admitted.stop_requested()) return std::nullopt;
+   return rendered;
   } catch (const mmltk::backend::data::ReadCancelled&) {
    if (!admitted.stop_requested() && !stop.stop_requested()) throw;
    return std::nullopt;
@@ -1302,7 +1302,8 @@ private:
     });
    {
     std::scoped_lock lock(mutex_);
-    if (generation != latest_generation_->generation.load(std::memory_order_acquire) || generation != active_gallery_generation_ || advanced.generation != generation || state_.mode != ExploreMode::Gallery)
+    if (generation != latest_generation_->generation.load(std::memory_order_acquire) || generation != active_gallery_generation_ || advanced.generation != generation ||
+        state_.mode != ExploreMode::Gallery)
      return {};
    }
    if (stop.stop_requested()) return {};
@@ -1397,7 +1398,8 @@ private:
     bool stale = false;
     {
      std::scoped_lock lock(mutex_);
-     stale = admitted.stop_requested() || stop.stop_requested() || generation != latest_generation_->generation.load(std::memory_order_acquire) || generation != active_gallery_generation_ || state_.mode != ExploreMode::Gallery;
+     stale = admitted.stop_requested() || stop.stop_requested() || generation != latest_generation_->generation.load(std::memory_order_acquire) || generation != active_gallery_generation_ ||
+             state_.mode != ExploreMode::Gallery;
      if (!stale) {
       frame.clean_revision = frame.revision;
       product.frame = frame;

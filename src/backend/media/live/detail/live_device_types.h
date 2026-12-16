@@ -168,9 +168,7 @@ struct DeviceFrameMetadata {
  capture::SourceArrival arrival{};
  bool short_frame = false;
  bool physical_capture{};
- void desktop_transfer(bool direct, bool neutral) noexcept {
-  physical_capture=direct && !neutral && !capture.preview;
- }
+ void desktop_transfer(bool direct, bool neutral) noexcept { physical_capture = direct && !neutral && !capture.preview; }
  [[nodiscard]] static DeviceFrameMetadata Captured(const capture::FilledCaptureSlotLease& lease) noexcept;
  [[nodiscard]] static DeviceFrameMetadata From(const DeviceFrameView& view) noexcept;
  [[nodiscard]] DeviceFrameView View(std::uint32_t slot, CUdeviceptr pixels, std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes, cudaEvent_t ready, cudaStream_t stream) const noexcept;
@@ -198,18 +196,16 @@ struct DeviceFrameView final : DeviceFrameMetadata {
  CUdeviceptr allocation_base{};
  VisualExtent allocation_extent{}, initialized_extent{};
  std::size_t allocation_bytes{};
- [[nodiscard]] std::size_t pixel_stride() const noexcept {
-  return source && source->lease.grant().request.view.shape.layout == gpu::SourceLayout::Planar ? 1U : channels;
- }
+ [[nodiscard]] std::size_t pixel_stride() const noexcept { return source && source->lease.grant().request.view.shape.layout == gpu::SourceLayout::Planar ? 1U : channels; }
  [[nodiscard]] std::size_t remaining_bytes() const noexcept {
   if (pixels < allocation_base || pixels - allocation_base >= allocation_bytes) return 0;
   return allocation_bytes - static_cast<std::size_t>(pixels - allocation_base);
  }
  [[nodiscard]] bool valid() const noexcept {
   const auto stride = pixel_stride();
-  if ((requested_order!=gpu::SourceChannels::Rgb && requested_order!=gpu::SourceChannels::Bgr) ||
-      (clean_order!=gpu::SourceChannels::Rgb && clean_order!=gpu::SourceChannels::Bgr) ||
-      (source && (!*source || source->lease.grant().request.view.shape.channels!=clean_order))) return false;
+  if ((requested_order != gpu::SourceChannels::Rgb && requested_order != gpu::SourceChannels::Bgr) || (clean_order != gpu::SourceChannels::Rgb && clean_order != gpu::SourceChannels::Bgr) ||
+      (source && (!*source || source->lease.grant().request.view.shape.channels != clean_order)))
+   return false;
   if (!frame.valid() || !capture_identity.valid() || !allocation_base || !ready || !pitch_bytes || !width || !height || !capture.sampled.fits_within(capture.source_extent) ||
       initialized_extent.width > allocation_extent.width || initialized_extent.height > allocation_extent.height || std::size_t{allocation_extent.width} * stride > pitch_bytes)
    return false;
@@ -240,7 +236,7 @@ using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
  auto& view = cropped->view;
  view.pixels += local.y * view.pitch_bytes + std::size_t{local.x} * view.pixel_stride();
  // A stationary alias has no matching producer generation of its own.
- view.publication=nullptr;
+ view.publication = nullptr;
  view.capture = geometry;
  view.region = {0, 0, local.width, local.height};
  view.width = local.width;
@@ -259,7 +255,7 @@ inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCa
   .produced_ns = lease.produced_ns(),
   .arrival = lease.arrival(),
   .short_frame = lease.short_frame(),
-  .physical_capture = lease.transport()==capture::CaptureTransport::UsbVramDma && !lease.short_frame()
+  .physical_capture = lease.transport() == capture::CaptureTransport::UsbVramDma && !lease.short_frame()
  };
 }
 inline DeviceFrameMetadata DeviceFrameMetadata::From(const DeviceFrameView& view) noexcept { return static_cast<const DeviceFrameMetadata&>(view); }

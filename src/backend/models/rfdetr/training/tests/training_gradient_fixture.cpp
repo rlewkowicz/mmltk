@@ -99,12 +99,14 @@ void equal(const torch::Tensor& actual, const torch::Tensor& expected, const cha
  require(actual.defined() == expected.defined(), message);
  if (actual.defined()) require(torch::allclose(actual, expected, 2e-5, 2e-6), message);
 }
-void compare_trajectory_archive(torch::serialize::InputArchive& expected_archive,torch::serialize::InputArchive& actual_archive) {
- compare_checkpoint_archive(expected_archive,actual_archive,[](const auto& name,const auto& expected,const auto& actual) {
-  const auto message="trajectory state differs at "+name;
-  require(expected.scalar_type()==actual.scalar_type() && expected.sizes()==actual.sizes(),message.c_str());
-  if (expected.is_floating_point()) equal(actual,expected,message.c_str());
-  else require(torch::equal(actual,expected),message.c_str());
+void compare_trajectory_archive(torch::serialize::InputArchive& expected_archive, torch::serialize::InputArchive& actual_archive) {
+ compare_checkpoint_archive(expected_archive, actual_archive, [](const auto& name, const auto& expected, const auto& actual) {
+  const auto message = "trajectory state differs at " + name;
+  require(expected.scalar_type() == actual.scalar_type() && expected.sizes() == actual.sizes(), message.c_str());
+  if (expected.is_floating_point())
+   equal(actual, expected, message.c_str());
+  else
+   require(torch::equal(actual, expected), message.c_str());
  });
 }
 torch::OrderedDict<std::string, torch::Tensor> inventory(int device, double initial) {
@@ -454,7 +456,7 @@ void exercise_direct_gradients(int device) {
  reducer.finalize_attempt();
  for (const auto& parameter : parameters) require(!parameter.grad().defined(), "empty direct attempt retained a preceding gradient");
 }
-void exercise_gradient_trajectory(const DistributedContext& distributed, int device,const TrainRequest* placement) {
+void exercise_gradient_trajectory(const DistributedContext& distributed, int device, const TrainRequest* placement) {
  tc::TorchCudaDeviceGuard guard(tc::checked_device_index(device));
  const auto launch = tc::getCurrentCUDAStream(tc::checked_device_index(device));
  {
@@ -477,15 +479,15 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
   equal(strided.grad(), strided.detach() * distributed.world_size, "strided c10d bucket SUM differs");
   equal(wide.grad(), wide.detach() * distributed.world_size, "mixed-dtype c10d bucket SUM differs");
  }
- const std::size_t k = placement?derive_execution_facts(*placement,0).microbatches_per_attempt:3*2;
+ const std::size_t k = placement ? derive_execution_facts(*placement, 0).microbatches_per_attempt : 3 * 2;
  for (const auto kind : {TrainOptimizerKind::AdamW, TrainOptimizerKind::Muon, TrainOptimizerKind::SGD})
   for (const std::size_t control_batch : {1U, 3U})
    for (const std::size_t capacity : {1U, 2U}) {
-    if (placement && (control_batch!=1 || capacity!=1)) continue;
-    const auto batch=placement?placement->batch_size:control_batch;
-    TrainRequest request=placement?*placement:TrainRequest{};
-    request.lanes = placement?placement->lanes:3;
-    request.grad_accum_steps = placement?placement->grad_accum_steps:2;
+    if (placement && (control_batch != 1 || capacity != 1)) continue;
+    const auto batch = placement ? placement->batch_size : control_batch;
+    TrainRequest request = placement ? *placement : TrainRequest{};
+    request.lanes = placement ? placement->lanes : 3;
+    request.grad_accum_steps = placement ? placement->grad_accum_steps : 2;
     request.batch_size = batch;
     if (!placement) {
      request.device_id = device;
@@ -512,7 +514,7 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
     auto built = build_optimizer(working, request), reference_built = build_optimizer(reference, request);
     auto& optimizer = built.optimizer;
     auto& expected_optimizer = reference_built.optimizer;
-    const auto physical = placement?static_cast<std::size_t>(training_execution_lanes(request)):(distributed.rank == 0 ? capacity : 1U);
+    const auto physical = placement ? static_cast<std::size_t>(training_execution_lanes(request)) : (distributed.rank == 0 ? capacity : 1U);
     auto facts = derive_execution_facts(request, 0);
     facts.admitted_capacity = physical;
     require(facts.microbatches_per_attempt == k && facts.effective_batch_per_model == batch * k, "physical capacity changed logical K or batch");
@@ -702,11 +704,11 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
       equal(optimizer.eligible_parameters()[p], expected_optimizer.eligible_parameters()[p], "optimizer trajectory differs from global reference");
       equal(ema.shadow_params()[p], expected_ema.shadow_params()[p], "EMA trajectory differs from global reference");
      }
-     auto moments=optimizer_checkpoint(optimizer);
-     auto expected_moments=optimizer_checkpoint(expected_optimizer);
-     compare_trajectory_archive(expected_moments,moments);
+     auto moments = optimizer_checkpoint(optimizer);
+     auto expected_moments = optimizer_checkpoint(expected_optimizer);
+     compare_trajectory_archive(expected_moments, moments);
     }
-    require(std::abs(metrics.epoch_average() - epoch_loss / (4 * k)) < 2e-5, "final temporal mean differs");
+    require(std::abs(metrics.epoch_average() - epoch_loss / static_cast<double>(4 * k)) < 2e-5, "final temporal mean differs");
     const auto options = working.begin()->value().options().requires_grad(false);
     // MatchFree has no Hungarian statistics. Empty rank slices still take part
     // in every collective without manufacturing class/cardinality availability.
@@ -1040,10 +1042,10 @@ void exercise_collective_custody(int device) {
   CollectiveRelease release(*backend);
   for (int attempt = 0; attempt < 4; ++attempt) {
    std::optional<detail::TrainingPublicationTiming> timing;
-   const bool measured=attempt%2;
-   const int before=facts->stream_joins;
-   work.join(work.all_reduce(group,tensor,measured?&timing.emplace():nullptr));
-   require(facts->stream_joins==before+1+measured,"measurement replaced the ordinary backend join");
+   const bool measured = attempt % 2;
+   const int before = facts->stream_joins;
+   work.join(work.all_reduce(group, tensor, measured ? &timing.emplace() : nullptr));
+   require(facts->stream_joins == before + 1 + measured, "measurement replaced the ordinary backend join");
    work.record_completion();
    require(gate->await(), "joined collective fixture never entered its device hold");
    require(tensor.use_count() > 1 && facts->live_work == 1, "stream join prematurely released collective storage");
@@ -1052,7 +1054,10 @@ void exercise_collective_custody(int device) {
    tc::getCurrentCUDAStream(tc::checked_device_index(device)).synchronize();
    require(work.release_completed(), "later stream completion did not reclaim the collective without another wait");
    require(tensor.use_count() == 1 && facts->live_work == 0, "settled collective failed to reclaim its bounded slot");
-   if (timing) {require(timing->recorded,"lost observation");timing->end.synchronize();}
+   if (timing) {
+    require(timing->recorded, "lost observation");
+    timing->end.synchronize();
+   }
   }
   require(tensor.eq(5).all().item<bool>(), "delayed device writes did not settle before collective reuse");
  }
@@ -1069,7 +1074,7 @@ void exercise_collective_custody(int device) {
   const auto found_inf = torch::zeros({}, options);
   for (int attempt = 0; attempt < 2; ++attempt) {
    TrainingRunObservation observation;
-   reducer.begin_attempt(1,attempt?&observation:nullptr);
+   reducer.begin_attempt(1, attempt ? &observation : nullptr);
    reducer.enable_gradient_launch_after_counts();
    metrics.begin_attempt(1);
    metrics.accumulate_empty();
@@ -1103,8 +1108,8 @@ void exercise_collective_custody(int device) {
    reducer.finalize_attempt();
    require(parameter.grad().defined() && facts->live_work == 0, "numerical handoff failed to publish usage and reclaim reducer Work");
    const bool missing = attempt && observer != CollectiveOutcome::Success;
-   require(facts->observer_joins == attempt && facts->stream_joins - facts->observer_joins == facts->reductions && !facts->aborts,
-           "optional wait changed the required stream joins or aborted transport");
+   require(
+    facts->observer_joins == attempt && facts->stream_joins - facts->observer_joins == facts->reductions && !facts->aborts, "optional wait changed the required stream joins or aborted transport");
    require(observation.publication_samples == (attempt && !missing) && observation.missing_publications == missing, "incorrect optional publication accounting");
   }
   constexpr auto metric_elements = 5 + 2 * TrainingScalarPacket::size + DetectionStatisticsPacket::size;
@@ -1481,7 +1486,7 @@ void equal_training_state(const std::vector<NormalizedModelStateEntry>& actual, 
  }
 }
 }  // namespace
-void exercise_prepared_training(const DistributedContext& distributed, int device, std::string_view preset, bool grouped,const TrainRequest* worker) {
+void exercise_prepared_training(const DistributedContext& distributed, int device, std::string_view preset, bool grouped, const TrainRequest* worker) {
  const int lanes_per_attempt = grouped ? 2 : 1;
  namespace data = mmltk::backend::data;
  const auto* diagnostic = std::getenv("MMLTK_TEST_TRAINING_PREPARATION_TRACE");
@@ -1524,11 +1529,11 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   RuntimeContext runtime(runtime_config, ObjectiveWorkspaces::Required);
   ScopedRuntimeContext runtime_scope(&runtime);
   auto workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(lanes_per_attempt, runtime.lane_cpus(), "preparefixture", 0, &runtime.execution().placement, false);
-  TrainRequest request=worker?*worker:TrainRequest{};
+  TrainRequest request = worker ? *worker : TrainRequest{};
   request.batch_size = batches[batch_case];
   request.device_id = device;
-  require(request.distributed_worker==distributed.enabled && request.distributed_rank==distributed.rank &&
-          request.distributed_world_size==distributed.world_size,"training projection differs from prepared fixture group");
+  require(request.distributed_worker == distributed.enabled && request.distributed_rank == distributed.rank && request.distributed_world_size == distributed.world_size,
+   "training projection differs from prepared fixture group");
   const TrainingBatchPartition partition(request);
   const auto slice = partition.slice(distributed.rank);
   data::DatasetLoader::Config loader_config;
@@ -1600,8 +1605,8 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
    if (precision.autocast_dtype == at::kHalf)
     static_cast<void>(native->named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook(
      [&](const torch::Tensor& gradient) { return inject_overflow.load() ? torch::full_like(gradient, std::numeric_limits<double>::infinity()) : gradient; }));
-   auto owner = std::make_unique<TrainingModel>(request, partition, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed, precision,
-    detection, [&](std::uint64_t, std::exception_ptr error) {
+   auto owner = std::make_unique<TrainingModel>(request, partition, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed,
+    precision, detection, [&](std::uint64_t, std::exception_ptr error) {
     ++failures;
     if (observe_failure) observe_failure(error);
     if (signal) signal->fail(error);
@@ -1912,22 +1917,22 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
    for (bool carry_preparation : {false, true}) {
     auto owner = construct();
     const auto initial = host_training_state(*owner);
-    inject_overflow.store(distributed.rank==0);
+    inject_overflow.store(distributed.rank == 0);
     require(owner->attempt() == 0 && owner->schedule().consumed_attempts == 1 && owner->schedule().successful_updates == 0, "AMP overflow advanced the optimizer");
     equal_training_state(host_training_state(*owner), initial, "overflow skip", 0);
     inject_overflow.store(false);
     if (!carry_preparation) {
      TrainingPreparationTestAccess::lanes(*owner).discard_prepared();
-     const auto path=root.path()/"overflow-before-success.pt";
-     const auto skipped=save(*owner,path);
-     require(skipped.ema_completed_updates==1 && skipped.schedule.consumed_attempts==1 && skipped.schedule.successful_updates==0 &&
-             skipped.grad_scaler_scale<GradScaler::kInitialScale,"save changed the skipped AMP attempt");
+     const auto path = root.path() / "overflow-before-success.pt";
+     const auto skipped = save(*owner, path);
+     require(skipped.ema_completed_updates == 1 && skipped.schedule.consumed_attempts == 1 && skipped.schedule.successful_updates == 0 && skipped.grad_scaler_scale < GradScaler::kInitialScale,
+      "save changed the skipped AMP attempt");
      owner.reset();
-     owner=construct(path);
-     require(owner->schedule()==skipped.schedule,"Resume changed the overflow clocks");
-     equal_training_state(host_training_state(*owner),initial,"overflow resume",0);
+     owner = construct(path);
+     require(owner->schedule() == skipped.schedule, "Resume changed the overflow clocks");
+     equal_training_state(host_training_state(*owner), initial, "overflow resume", 0);
     }
-    require(owner->attempt()==attempt_images && owner->schedule().successful_updates==1,"finite FP16 successor missed its update");
+    require(owner->attempt() == attempt_images && owner->schedule().successful_updates == 1, "finite FP16 successor missed its update");
     const auto saved = save(*owner, root.path() / (carry_preparation ? "prepared-overflow.pt" : "immediate-overflow.pt"));
     require(saved.ema_completed_updates == 2 && saved.grad_scaler_scale < GradScaler::kInitialScale, "overflow lost the EMA or scaler decision");
     if (control) {
@@ -1935,13 +1940,13 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
               saved.grad_scaler_growth_tracker == control->grad_scaler_growth_tracker,
       "lookahead changed overflow continuation");
      equal_training_state(host_training_state(*owner), control_weights, "overflow successor", absolute_roundoff);
-     auto immediate=decode_model_state(root.path()/"immediate-overflow.pt");
-     auto prepared=decode_model_state(root.path()/"prepared-overflow.pt");
-     for (const auto* key:{"optimizer","ema_state"}) {
-      torch::serialize::InputArchive a,b;
-      immediate.admitted_archive()->read(key,a);
-      prepared.admitted_archive()->read(key,b);
-      compare_trajectory_archive(a,b);
+     auto immediate = decode_model_state(root.path() / "immediate-overflow.pt");
+     auto prepared = decode_model_state(root.path() / "prepared-overflow.pt");
+     for (const auto* key : {"optimizer", "ema_state"}) {
+      torch::serialize::InputArchive a, b;
+      immediate.admitted_archive()->read(key, a);
+      prepared.admitted_archive()->read(key, b);
+      compare_trajectory_archive(a, b);
      }
     } else {
      control = saved;

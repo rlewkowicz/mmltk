@@ -112,28 +112,28 @@ void CaptureSession::Impl::cancel_prepared_start() noexcept {
  finalized_.store(true, std::memory_order_release);
  terminal_storage_.reset();
 }
-CaptureConfig::Admission CaptureConfig::inspect(frameworks::gpu::DmaRoute route,bool strict) const {
- namespace gpu=frameworks::gpu;
- auto* pool=gpu::DeviceDmaSession::Application().Find(cuda_device_index);
+CaptureConfig::Admission CaptureConfig::inspect(frameworks::gpu::DmaRoute route, bool strict) const {
+ namespace gpu = frameworks::gpu;
+ auto* pool = gpu::DeviceDmaSession::Application().Find(cuda_device_index);
  Admission result;
  gpu::DmaCapability live;
  try {
   if (!pool || !graphics_session) throw std::runtime_error("capture exporter or graphics owner unavailable");
-  result.proof.emplace(qualification?gpu::DmaRoute::Memory:route,graphics_session(),pool->revocation_fd());
-  live=pool->Recheck();
-  std::string consumers="ingress/crop/normalize/model/assist/hold/sample/annotation/upscale/export/composite/restore/firefox";
-  consumers+=selection.clean_order==gpu::SourceChannels::Rgb ? "/rgb" : "/bgr";
+  result.proof.emplace(qualification ? gpu::DmaRoute::Memory : route, graphics_session(), pool->revocation_fd());
+  live = pool->Recheck();
+  std::string consumers = "ingress/crop/normalize/model/assist/hold/sample/annotation/upscale/export/composite/restore/firefox";
+  consumers += selection.clean_order == gpu::SourceChannels::Rgb ? "/rgb" : "/bgr";
   if (qualification) {
    if (!result.proof->current()) throw std::runtime_error("capture exporter changed during admission");
-   qualification->begin(*pool,std::move(live),route,std::move(consumers));
+   qualification->begin(*pool, std::move(live), route, std::move(consumers));
    return result;
   }
-  result.decision=gpu::inspect_capture_dma(live,route,result.proof->graphics(),std::move(consumers),{},strict,false);
+  result.decision = gpu::inspect_capture_dma(live, route, result.proof->graphics(), std::move(consumers), {}, strict, false);
   if (!result.proof->current()) throw std::runtime_error("capture proof changed during admission");
  } catch (const std::exception& error) {
   if (qualification) throw;
-  live.reason=error.what();
-  result.decision=gpu::evaluate_dma(std::move(live),{},strict,false);
+  live.reason = error.what();
+  result.decision = gpu::evaluate_dma(std::move(live), {}, strict, false);
  }
  if (!result.decision.admitted) result.proof.reset();
  return result;
@@ -150,31 +150,31 @@ void CaptureSession::Impl::capture_owner_main() {
   const auto advance_startup = [this, &status](const auto operation) {
    if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { status = (this->*operation)(); }
   };
-  const auto* selection=std::getenv("MMLTK_CAPTURE_TRANSPORT");
-  try { transport_=selected_transport(config.selection.camera,selection); }
-  catch (const std::exception&) { throw std::system_error(ENOTSUP,std::generic_category(),"unsupported capture transport "+std::string(selection)); }
-  const auto* attempt=std::getenv("MMLTK_QUALIFY_CAPTURE");
+  const auto* selection = std::getenv("MMLTK_CAPTURE_TRANSPORT");
+  try {
+   transport_ = selected_transport(config.selection.camera, selection);
+  } catch (const std::exception&) { throw std::system_error(ENOTSUP, std::generic_category(), "unsupported capture transport " + std::string(selection)); }
+  const auto* attempt = std::getenv("MMLTK_QUALIFY_CAPTURE");
   if (config.qualification) {
-   if (transport_!=CaptureTransport::Auto && transport_!=CaptureTransport::UsbVramDma)
-    throw std::runtime_error("camera qualification conflicts with selected comparison route");
-   transport_=CaptureTransport::UsbVramDma;
+   if (transport_ != CaptureTransport::Auto && transport_ != CaptureTransport::UsbVramDma) throw std::runtime_error("camera qualification conflicts with selected comparison route");
+   transport_ = CaptureTransport::UsbVramDma;
   }
-  config.automatic_camera=transport_==CaptureTransport::Auto;
+  config.automatic_camera = transport_ == CaptureTransport::Auto;
   {
    std::lock_guard lock(filled_mutex_);
-   config.qualification_requested=config.qualification || qualification_attempt(transport_,attempt);
+   config.qualification_requested = config.qualification || qualification_attempt(transport_, attempt);
    config.transport_refusal.clear();
-   config.active_hdmi=false;
+   config.active_hdmi = false;
   }
   config.hdmi_mode.clear();
-  config.camera={};
-  if (active_readiness_ && (config.automatic_camera || transport_==CaptureTransport::UsbVramDma) && (!config.qualification_requested || config.qualification))
-   config.camera=config.inspect(frameworks::gpu::DmaRoute::Usb,!config.automatic_camera);
+  config.camera = {};
+  if (active_readiness_ && (config.automatic_camera || transport_ == CaptureTransport::UsbVramDma) && (!config.qualification_requested || config.qualification))
+   config.camera = config.inspect(frameworks::gpu::DmaRoute::Usb, !config.automatic_camera);
   if (config.automatic_camera) {
-   transport_=config.camera.decision.admitted ? CaptureTransport::UsbVramDma : CaptureTransport::V4l2;
-   if (transport_==CaptureTransport::V4l2) {
+   transport_ = config.camera.decision.admitted ? CaptureTransport::UsbVramDma : CaptureTransport::V4l2;
+   if (transport_ == CaptureTransport::V4l2) {
     std::lock_guard lock(filled_mutex_);
-    config.transport_refusal=active_readiness_ ? config.camera.decision.capability.reason.substr(0,512) : "USB DMA requires supervised readiness placement";
+    config.transport_refusal = active_readiness_ ? config.camera.decision.capability.reason.substr(0, 512) : "USB DMA requires supervised readiness placement";
    }
   }
   bool direct = transport_ != CaptureTransport::V4l2;
@@ -199,7 +199,7 @@ void CaptureSession::Impl::capture_owner_main() {
   }
   if (!active_readiness_) advance_startup(&Impl::OpenDevice);
   advance_startup(&Impl::ConfigureDevice);
-  direct=transport_!=CaptureTransport::V4l2;
+  direct = transport_ != CaptureTransport::V4l2;
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { packed_region_.store(PackRegion(NormalizeRegion(config.initial_region)), std::memory_order_release); }
   advance_startup(&Impl::PrepareSlots);
   if (isolated_device && status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
@@ -368,8 +368,8 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .usb_request_depth = admitted_transport_.load() != CaptureTransport::V4l2 ? static_cast<unsigned>(USB_CAPTURE_DEPTH) : 0u,
   .usb_dma_mapping = usb_persistent_.load(),
   .usb_cuda_registered = usb_registered_.load(),
-  .qualification_run = admitted_transport_.load()==CaptureTransport::UsbVramDma && config.qualification_requested,
-  .active_hdmi = admitted_transport_.load()==CaptureTransport::UsbVramDma && config.active_hdmi,
+  .qualification_run = admitted_transport_.load() == CaptureTransport::UsbVramDma && config.qualification_requested,
+  .active_hdmi = admitted_transport_.load() == CaptureTransport::UsbVramDma && config.active_hdmi,
   .transport_refusal = config.transport_refusal,
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
@@ -381,7 +381,7 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .transfer_function = published_transfer_function_.load(),
   .cadence = cadence(),
   .link = link_,
-  .host_slots = admitted_transport_.load()==CaptureTransport::UsbVramDma ? 0U : published_host_slots_.load(),
+  .host_slots = admitted_transport_.load() == CaptureTransport::UsbVramDma ? 0U : published_host_slots_.load(),
   .lease_slots = published_host_slots_.load(),
   .size_image = published_size_image_.load(),
   .registered_bytes_per_slot = published_registered_bytes_.load(),

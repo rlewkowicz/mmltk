@@ -50,7 +50,8 @@ private:
 };
 class TrainingSnapshot final {
 public:
- [[nodiscard]] TrainingSnapshotPublication begin(std::span<const NormalizedModelStateEntry> ordinary, const std::vector<std::string>& names, const ModelEma*, std::span<const NormalizedModelStateEntry> calibrated_ema={});
+ [[nodiscard]] TrainingSnapshotPublication begin(
+  std::span<const NormalizedModelStateEntry> ordinary, const std::vector<std::string>& names, const ModelEma*, std::span<const NormalizedModelStateEntry> calibrated_ema = {});
  void require_inactive() const;
  void save_weights(const std::filesystem::path&, const NativeCheckpointMetadata&, bool selected, const std::filesystem::path&);
  void save_resume(const std::filesystem::path&, const NativeCheckpointMetadata&, const NativeOptimizer&, const GradScaler&, const TrainRequest&, int epoch, int64_t ema_completed_updates,

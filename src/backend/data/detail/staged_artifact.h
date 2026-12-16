@@ -40,7 +40,7 @@ public:
  [[nodiscard]] bool reclaim_ranges(std::span<const common::io::FileHandle::Range>, common::concurrency::CancellationObservation = {}, std::uint64_t* syscalls = nullptr);
  void reconcile();
  void close();
- [[nodiscard]] void* map(std::size_t bytes,int protection,int flags);
+ [[nodiscard]] void* map(std::size_t bytes, int protection, int flags);
  [[nodiscard]] const common::io::MappedByteRegion& mapping() const noexcept { return mapping_; }
  [[nodiscard]] common::io::FileSnapshot sealed_snapshot() const;
  void publish(const std::filesystem::path& destination, mmltk::common::concurrency::CancellationObservation, Publication = Publication::DurableReplace, bool overwrite = true);

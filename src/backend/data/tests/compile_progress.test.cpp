@@ -491,12 +491,12 @@ void test_compile_event_cancellation(bool publishing) {
   REQUIRE_THROWS_AS(DatasetCompiler::compile(plan, 0U, nullptr, mmltk::common::concurrency::CancellationObservation::Borrow(token)), std::runtime_error);
  }
 }
-TEST_CASE("Directory plans count one finalization per published output","[backend][data][compile_progress]") {
+TEST_CASE("Directory plans count one finalization per published output", "[backend][data][compile_progress]") {
  DatasetCompilePlan plan;
- plan.splits={{"train",7},{"val",3}};
- REQUIRE(plan.total_steps()==22);
- plan.config.layout.format=CompileFormat::Tensor13;
- REQUIRE(plan.total_steps()==31);
+ plan.splits = {{"train", 7}, {"val", 3}};
+ REQUIRE(plan.total_steps() == 22);
+ plan.config.layout.format = CompileFormat::Tensor13;
+ REQUIRE(plan.total_steps() == 31);
 }
 TEST_CASE("compiler progress remains monotonic", "[backend][data][compile_progress]") {
  test_checked_progress_estimates();

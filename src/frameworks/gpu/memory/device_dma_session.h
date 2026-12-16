@@ -24,12 +24,12 @@ public:
  // Called only after waitpid. A successful process exit is insufficient
  // without physical settlement of all shared mappings.
  [[nodiscard]] bool Retired() noexcept;
+
 private:
  friend class DeviceDmaSession;
  struct State;
  std::unique_ptr<State> state_;
 };
-
 // Immutable membership. A nested launcher forwards the same allocation and
 // shared range control. No process-local pointers cross the exec boundary.
 class DeviceDmaSession final {
@@ -41,16 +41,17 @@ public:
  ~DeviceDmaSession() noexcept;
  DeviceDmaSession(const DeviceDmaSession&) = delete;
  DeviceDmaSession& operator=(const DeviceDmaSession&) = delete;
- [[nodiscard]] bool borrowed() const noexcept { return parent_.get()>=0; }
+ [[nodiscard]] bool borrowed() const noexcept { return parent_.get() >= 0; }
  [[nodiscard]] std::vector<DmaCapability> devices() const;
  [[nodiscard]] DeviceDmaPool* Find(int device) const noexcept;
- [[nodiscard]] DeviceDmaChild PrepareChild(std::vector<std::string>& argv, common::io::ScopedFd adjacent = {},common::io::ScopedFd result = {}) const;
+ [[nodiscard]] DeviceDmaChild PrepareChild(std::vector<std::string>& argv, common::io::ScopedFd adjacent = {}, common::io::ScopedFd result = {}) const;
  [[nodiscard]] common::io::ScopedFd TakeLocalChannel() noexcept;
- [[nodiscard]] int result_descriptor() const noexcept {return result_.get();}
- [[nodiscard]] std::stop_token parent_loss() const noexcept {return lost_.get_token();}
+ [[nodiscard]] int result_descriptor() const noexcept { return result_.get(); }
+ [[nodiscard]] std::stop_token parent_loss() const noexcept { return lost_.get_token(); }
  static constexpr std::string_view kInheritance = "--dma-parent=";
+
 private:
- common::io::ScopedFd parent_, adjacent_,result_;
+ common::io::ScopedFd parent_, adjacent_, result_;
  std::stop_source lost_;
  std::uint64_t incarnation_{};
  bool has_adjacent_{};

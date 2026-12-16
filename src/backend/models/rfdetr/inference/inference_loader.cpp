@@ -16,7 +16,7 @@ std::shared_ptr<const mmltk::backend::data::CompiledDataset> open_source(const s
 }
 std::shared_ptr<mmltk::backend::data::DatasetLoader> make_loader(std::shared_ptr<const mmltk::backend::data::CompiledDataset> source, const PredictRequest& request,
  const std::size_t effective_batch_size, const std::size_t prefetch_factor, const mmltk::frameworks::gpu::DeviceExecution& execution,
- std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement,std::stop_token stop) {
+ std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, std::stop_token stop) {
  if (!source || prefetch_factor == 0 || prefetch_factor > static_cast<std::size_t>(std::numeric_limits<int>::max())) throw std::invalid_argument("invalid RF-DETR inference loader setup");
  const std::size_t population = source->header().num_images;
  mmltk::backend::data::DatasetLoader::Config config;
@@ -25,7 +25,7 @@ std::shared_ptr<mmltk::backend::data::DatasetLoader> make_loader(std::shared_ptr
  config.shuffle = false;
  config.device_id = request.device_id;
  config.loading = request;
- config.stop=stop;
+ config.stop = stop;
  config.cpu_affinity = request.cpu_affinity;
  config.execution = execution;
  config.prefetch_factor = static_cast<int>(prefetch_factor);

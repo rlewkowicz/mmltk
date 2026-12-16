@@ -20,7 +20,7 @@ public:
  [[nodiscard]] bool empty() const noexcept { return !address_ && !backing_; }
 
 private:
- [[nodiscard]] CUresult Open(int,std::size_t,int,int*) noexcept;
+ [[nodiscard]] CUresult Open(int, std::size_t, int, int*) noexcept;
  CUdeviceptr address_{};
  CUmemGenericAllocationHandle backing_{};
  std::size_t bytes_{};

@@ -193,7 +193,7 @@ struct LiveViewState {
  bool enable_model = false;
  backend::media::live::LiveDisplaySettings display{};
  backend::imaging::VisualExtent capture_crop = backend::media::live::kDefaultLiveCrop;
- MMLTK_MAX_ITEMS(backend::ml::runtime::kMaximumAnalysisRegions) std::vector<backend::media::live::LiveCropPlacement> capture_regions{};
+ MMLTK_MAX_ITEMS(backend::ml::runtime::kMaximumAnalysisRegions) std::vector<backend::media::live::LiveCropPlacement> capture_regions {};
  backend::media::live::LiveSampleSettings samples{};
  backend::media::live::LiveDetectionPolicy policy{};
 };

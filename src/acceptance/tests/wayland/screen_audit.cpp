@@ -633,7 +633,7 @@ auto ScreenAudit::join_failure(const SurfaceAudit& surfaces, bool analysis) cons
 void ScreenAudit::check(std::string_view profile, const std::filesystem::path& acceptance_log, const SurfaceAudit& surfaces, const backend::media::capture::test_support::MonitorPattern& monitor,
  const backend::media::capture::test_support::ScreenFixtureObservations& fixture) const {
  const bool host = profile == "live-screen-host", permission = profile == "live-screen-permission", full = profile == "live-screen", masks = profile == "live-screen-masks",
-            dma = profile == "live-screen-dma", analysis = full || host || masks || dma;
+            dma = profile == "live-screen-dma", refused = profile == "live-screen-refused", analysis = full || host || masks || dma;
  constexpr std::array latency_stages{"Initial", "Center", "Native", "Onnx", "TensorRt"};
  std::vector<Json> latency;
  const auto& last_mode = fixture.negotiation.last_granted;
@@ -656,8 +656,8 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   }
  }
  const auto portal = portal_evidence(!permission);
- REQUIRE(previous_portals_.size() == (full ? 1U : 0U));
- if (full) REQUIRE(scalar(previous_portals_.front().at("portal"), "session") != scalar(authorized_, "session"));
+ REQUIRE(previous_portals_.size() == (full || refused ? 1U : 0U));
+ if (full || refused) REQUIRE(scalar(previous_portals_.front().at("portal"), "session") != scalar(authorized_, "session"));
  const auto failure = join_failure(surfaces, analysis);
  INFO(failure);
  REQUIRE(failure.empty());
@@ -680,7 +680,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   const auto& source = inputs_.at(physical);
   const bool restarted =
    stage == "Restarted" || stage == "RestartedRefreshed" || stage == "RestartedApplied" || stage == "Retained" || stage == "RawAnnotation" || stage == "Upscale" || stage == "DerivedAnnotation";
-  const auto& authorization = full && !restarted ? previous_portals_.front().at("portal") : portal.at("portal");
+  const auto& authorization = (full || refused) && !restarted ? previous_portals_.front().at("portal") : portal.at("portal");
   REQUIRE(authorization.at("session") == physical.first);
   const auto& delivered = delivered_.at({physical.first, scalar(source, "sequence")});
   const auto& negotiated = negotiated_.at({physical.first, scalar(delivered, "format_epoch")});
@@ -744,7 +744,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
       REQUIRE(std::min(std::abs(actual - expected * .44), std::abs(actual - encoded)) <= 4);
      } else if (kind.starts_with("crop-tint-")) {
       REQUIRE(preview);
-      REQUIRE(full);
+      REQUIRE((full || refused));
       const auto layers = std::stoul(kind.substr(10));
       REQUIRE(layers > 0);
       REQUIRE(layers <= 2);
@@ -771,7 +771,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
    if (full && (stage == "Initial" || stage == "Refreshed" || stage == "Restarted" || stage == "RestartedRefreshed")) REQUIRE(counts["marker"] == 1);
    if (preview) {
     REQUIRE(counts["handle"] == 2);
-    if (full)
+    if (full || refused)
      REQUIRE(counts["crop-tint-1"] > 0);
     else
      REQUIRE(counts["shaded"] > 0);
@@ -796,6 +796,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
     {"model", completed != models_.end() ? completed->second : Json(nullptr)}, {"analyzed", draw.at("analyzed")}, {"canvas_samples", draw.at("samples").size()}});
  }
  std::set<std::string> expected{"Initial", "Center", "Reopened", "Applied"};
+ if (refused) expected = {"Center", "Reopened", "Applied", "Undone", "Cancelled", "Restarted", "RestartedApplied"};
  if (full || host || dma) expected.insert({"Native", "Onnx", "TensorRt"});
  if (masks) {
   expected.insert("MaskOff");

@@ -67,27 +67,27 @@
 namespace {
 thread_local bool fail_snapshot{};
 struct EditTimer {
- cudaEvent_t begin{},end{};
+ cudaEvent_t begin{}, end{};
  [[nodiscard]] float milliseconds() const {
   float result{};
-  REQUIRE(cudaEventElapsedTime(&result,begin,end)==cudaSuccess);
+  REQUIRE(cudaEventElapsedTime(&result, begin, end) == cudaSuccess);
   return result;
  }
 };
 thread_local EditTimer* copy_timer{};
-thread_local std::array<std::size_t,4> edit_bytes{};
-}
-extern "C" cudaError_t __real_cudaMemcpy2DAsync_ptsz(void*,std::size_t,const void*,std::size_t,std::size_t,std::size_t,cudaMemcpyKind,cudaStream_t);
-extern "C" cudaError_t __wrap_cudaMemcpy2DAsync_ptsz(void* to,std::size_t pitch,const void* from,std::size_t source_pitch,
- std::size_t width,std::size_t height,cudaMemcpyKind direction,cudaStream_t stream) {
- if (direction==cudaMemcpyDeviceToDevice && std::exchange(fail_snapshot,false)) return cudaErrorInvalidValue;
- auto* timer=direction==cudaMemcpyDeviceToDevice ? std::exchange(copy_timer,nullptr) : nullptr;
+thread_local std::array<std::size_t, 4> edit_bytes{};
+}  // namespace
+extern "C" cudaError_t __real_cudaMemcpy2DAsync_ptsz(void*, std::size_t, const void*, std::size_t, std::size_t, std::size_t, cudaMemcpyKind, cudaStream_t);
+extern "C" cudaError_t __wrap_cudaMemcpy2DAsync_ptsz(
+ void* to, std::size_t pitch, const void* from, std::size_t source_pitch, std::size_t width, std::size_t height, cudaMemcpyKind direction, cudaStream_t stream) {
+ if (direction == cudaMemcpyDeviceToDevice && std::exchange(fail_snapshot, false)) return cudaErrorInvalidValue;
+ auto* timer = direction == cudaMemcpyDeviceToDevice ? std::exchange(copy_timer, nullptr) : nullptr;
  if (timer) {
-  const auto start=cudaEventRecord(timer->begin,stream);
-  if (start!=cudaSuccess) return start;
+  const auto start = cudaEventRecord(timer->begin, stream);
+  if (start != cudaSuccess) return start;
  }
- const auto status=__real_cudaMemcpy2DAsync_ptsz(to,pitch,from,source_pitch,width,height,direction,stream);
- return timer && status==cudaSuccess ? cudaEventRecord(timer->end,stream) : status;
+ const auto status = __real_cudaMemcpy2DAsync_ptsz(to, pitch, from, source_pitch, width, height, direction, stream);
+ return timer && status == cudaSuccess ? cudaEventRecord(timer->end, stream) : status;
 }
 // CLEANUP-IGNORE: Namespace and using declarations provide test-local names; the fixture algorithms already have shared owners.
 namespace mmltk::controller {
@@ -101,331 +101,343 @@ void present_and_wait(PresentationSystem& presentation, TestPresentationWriterSt
  writer.SignalReadiness();
  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.revision == revision; }));
 }
-TEST_CASE("Pixel history snapshots and restores exact overlapping capture generations","[dma_edits][dma_fault][cuda]") {
- namespace gpu=frameworks::gpu;
+TEST_CASE("Pixel history snapshots and restores exact overlapping capture generations", "[dma_edits][dma_fault][cuda]") {
+ namespace gpu = frameworks::gpu;
  if (!has_cuda_device()) SKIP("CUDA unavailable");
  gpu::DeviceDmaSession session;
- auto* pool=session.Find(0);
+ auto* pool = session.Find(0);
  REQUIRE(pool);
- const auto& context=pool->context();
+ const auto& context = pool->context();
  context.Bind();
- const auto epoch=pool->BeginProducer();
- testsupport::ScopedTestCleanup stop([&]{static_cast<void>(pool->WithdrawProducer(epoch));});
+ const auto epoch = pool->BeginProducer();
+ testsupport::ScopedTestCleanup stop([&] { static_cast<void>(pool->WithdrawProducer(epoch)); });
  const gpu::DmaRequest request{
-  .key={.generation=1,.useful_bytes=512},
-  .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,16,8,64},0,512},
-  .padded_bytes=4096,.producer=gpu::DmaProducer::Cuda,.producer_epoch=epoch};
- auto writer=pool->Reserve(request);
+  .key = {.generation = 1, .useful_bytes = 512},
+  .view = {{gpu::SourceLayout::Packed, gpu::SourceChannels::Bgr, gpu::SourceElement::U8, 16, 8, 64}, 0, 512},
+  .padded_bytes = 4096,
+  .producer = gpu::DmaProducer::Cuda,
+  .producer_epoch = epoch
+ };
+ auto writer = pool->Reserve(request);
  REQUIRE(writer);
- const auto access=writer.Submit();
- REQUIRE(cuMemsetD8(access.address,19,4096)==CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
- gpu::DmaImageRead image{pool,writer.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),access.address};
- auto original=image.lease.grant().ticket;
- const gpu::ImageRegion left{1,1,5,4},right{3,2,6,3};
- using History=gpu::ImagePixelHistory;
- History insufficient(context,192);
+ const auto access = writer.Submit();
+ REQUIRE(cuMemsetD8(access.address, 19, 4096) == CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ gpu::DmaImageRead image{pool, writer.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), access.address};
+ auto original = image.lease.grant().ticket;
+ const gpu::ImageRegion left{1, 1, 5, 4}, right{3, 2, 6, 3};
+ using History = gpu::ImagePixelHistory;
+ History insufficient(context, 192);
  // Logical patch capacity is independent of physical VMM granularity.
  CUmemAllocationProp properties{};
- properties.type=CU_MEM_ALLOCATION_TYPE_PINNED;
- properties.location={CU_MEM_LOCATION_TYPE_DEVICE,context.device()};
+ properties.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+ properties.location = {CU_MEM_LOCATION_TYPE_DEVICE, context.device()};
  std::size_t granularity{};
- REQUIRE(cuMemGetAllocationGranularity(&granularity,&properties,CU_MEM_ALLOC_GRANULARITY_MINIMUM)==CUDA_SUCCESS);
- REQUIRE(granularity>96);
- const auto budget=4096+((512U*1024U+granularity-1)/granularity)*granularity;
- REQUIRE(budget<=gpu::kDmaSlotBytes);
- History history(context,budget,96);
- auto held=pool->Acquire(original);
+ REQUIRE(cuMemGetAllocationGranularity(&granularity, &properties, CU_MEM_ALLOC_GRANULARITY_MINIMUM) == CUDA_SUCCESS);
+ REQUIRE(granularity > 96);
+ const auto budget = 4096 + ((512U * 1024U + granularity - 1) / granularity) * granularity;
+ REQUIRE(budget <= gpu::kDmaSlotBytes);
+ History history(context, budget, 96);
+ auto held = pool->Acquire(original);
  REQUIRE(held);
- CHECK_FALSE(history.Begin(image,left));
- held={};
- CHECK_FALSE(insufficient.Begin(image,left));
- CHECK_FALSE(insufficient.Begin(image,{0,0,16,8}));
- CHECK(history.status()==History::Snapshot::Unavailable);
- auto value=[&](unsigned x,unsigned y) {
+ CHECK_FALSE(history.Begin(image, left));
+ held = {};
+ CHECK_FALSE(insufficient.Begin(image, left));
+ CHECK_FALSE(insufficient.Begin(image, {0, 0, 16, 8}));
+ CHECK(history.status() == History::Snapshot::Unavailable);
+ auto value = [&](unsigned x, unsigned y) {
   std::uint8_t pixel{};
-  REQUIRE(cuMemcpyDtoH(&pixel,image.address+y*64+x*3,1)==CUDA_SUCCESS);
+  REQUIRE(cuMemcpyDtoH(&pixel, image.address + y * 64 + x * 3, 1) == CUDA_SUCCESS);
   return pixel;
  };
- const auto paint=[](int color) {
-  return [color](gpu::ImagePlaneView target,std::uintptr_t stream) {
-   gpu::ensure_cuda_ok(cudaMemset2DAsync(reinterpret_cast<void*>(target.data),target.descriptor.pitch_bytes,color,
-       target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<cudaStream_t>(stream)),"paint source");
+ const auto paint = [](int color) {
+  return [color](gpu::ImagePlaneView target, std::uintptr_t stream) {
+   gpu::ensure_cuda_ok(
+    cudaMemset2DAsync(reinterpret_cast<void*>(target.data), target.descriptor.pitch_bytes, color, target.descriptor.row_bytes(), target.descriptor.height, reinterpret_cast<cudaStream_t>(stream)),
+    "paint source");
   };
  };
  {
-  History tight(context,4096+96);
-  REQUIRE(tight.Begin(image,left));
-  REQUIRE(tight.Finish(image,paint(45)));
-  CHECK_FALSE(tight.Begin(image,right));
-  CHECK(tight.resident_bytes()==4096);
-  CHECK(value(1,1)==45);
+  History tight(context, 4096 + 96);
+  REQUIRE(tight.Begin(image, left));
+  REQUIRE(tight.Finish(image, paint(45)));
+  CHECK_FALSE(tight.Begin(image, right));
+  CHECK(tight.resident_bytes() == 4096);
+  CHECK(value(1, 1) == 45);
   REQUIRE(tight.Undo(image));
   REQUIRE(tight.Reset());
  }
- original=image.lease.grant().ticket;
- fail_snapshot=true;
- REQUIRE_THROWS(history.Begin(image,left));
+ original = image.lease.grant().ticket;
+ fail_snapshot = true;
+ REQUIRE_THROWS(history.Begin(image, left));
  CHECK_FALSE(fail_snapshot);
- CHECK(history.status()==History::Snapshot::Failed);
+ CHECK(history.status() == History::Snapshot::Failed);
  CHECK(history.rolled_back());
- CHECK(image.lease.grant().ticket==original);
- CHECK(value(1,1)==19);
+ CHECK(image.lease.grant().ticket == original);
+ CHECK(value(1, 1) == 19);
  gpu::ImageStream producer(context);
- auto event=context.CreateEvent();
- testsupport::ScopedTestCleanup destroy([&]{context.DestroyEvent(event);});
+ auto event = context.CreateEvent();
+ testsupport::ScopedTestCleanup destroy([&] { context.DestroyEvent(event); });
  testsupport::CudaTestGate delay;
- testsupport::ScopedTestCleanup release([&]{delay.release();});
+ testsupport::ScopedTestCleanup release([&] { delay.release(); });
  delay.hold(reinterpret_cast<cudaStream_t>(producer.native_handle()));
  producer.Record(event);
- REQUIRE(history.Begin(image,left,event));
- CHECK(history.status()==History::Snapshot::Pending);
+ REQUIRE(history.Begin(image, left, event));
+ CHECK(history.status() == History::Snapshot::Pending);
  CHECK_FALSE(pool->Acquire(original));
  REQUIRE(history.Undo(image));
  delay.release();
- CHECK_FALSE(history.Finish(image,paint(250)));
- CHECK(value(1,1)==19);
- REQUIRE(history.Begin(image,left));
- REQUIRE_THROWS(history.Finish(image,[&](auto target,auto stream) {
-  paint(250)(target,stream);
+ CHECK_FALSE(history.Finish(image, paint(250)));
+ CHECK(value(1, 1) == 19);
+ REQUIRE(history.Begin(image, left));
+ REQUIRE_THROWS(history.Finish(image, [&](auto target, auto stream) {
+  paint(250)(target, stream);
   throw std::runtime_error("partial raster submission");
  }));
- CHECK(value(1,1)==19);
- CHECK(image.lease.grant().ticket==original);
- REQUIRE(history.Begin(image,left));
- REQUIRE(history.Finish(image,paint(51)));
- REQUIRE(history.status()==History::Snapshot::Ready);
+ CHECK(value(1, 1) == 19);
+ CHECK(image.lease.grant().ticket == original);
+ REQUIRE(history.Begin(image, left));
+ REQUIRE(history.Finish(image, paint(51)));
+ REQUIRE(history.status() == History::Snapshot::Ready);
  {
-  auto clean=pool->Latest();
+  auto clean = pool->Latest();
   REQUIRE(clean);
-  CHECK(clean.grant().provenance==original);
-  CHECK(clean.grant().ticket!=original);
+  CHECK(clean.grant().provenance == original);
+  CHECK(clean.grant().ticket != original);
   CHECK_FALSE(pool->Acquire(image.lease.grant().ticket));
-  auto read=clean.Submit();
-  std::array<std::uint8_t,384> pixels{};
-  REQUIRE(cuMemcpyDtoH(pixels.data(),read.address,pixels.size())==CUDA_SUCCESS);
-  CHECK(std::ranges::all_of(pixels,[](auto byte){return byte==19;}));
-  clean.Complete({.original=true,.visible=true,.valid_payload=true});
+  auto read = clean.Submit();
+  std::array<std::uint8_t, 384> pixels{};
+  REQUIRE(cuMemcpyDtoH(pixels.data(), read.address, pixels.size()) == CUDA_SUCCESS);
+  CHECK(std::ranges::all_of(pixels, [](auto byte) { return byte == 19; }));
+  clean.Complete({.original = true, .visible = true, .valid_payload = true});
  }
  CHECK_FALSE(pool->Acquire(original));
- CHECK(value(1,1)==51);
- CHECK(value(7,2)==19);
- auto patch=history.Original();
+ CHECK(value(1, 1) == 51);
+ CHECK(value(7, 2) == 19);
+ auto patch = history.Original();
  REQUIRE(patch);
- CHECK(patch->original.ticket==original);
- CHECK(patch->saved.data!=image.address);
- REQUIRE(history.Begin(image,right));
- REQUIRE(history.Finish(image,[&](auto target,auto stream) {
+ CHECK(patch->original.ticket == original);
+ CHECK(patch->saved.data != image.address);
+ REQUIRE(history.Begin(image, right));
+ REQUIRE(history.Finish(image, [&](auto target, auto stream) {
   // The previous overlay has been removed even in the overlap.
-  auto area=target;
-  area.data+=target.descriptor.pitch_bytes+6;
-  area.descriptor.width=right.width;
-  area.descriptor.height=right.height;
-  paint(79)(area,stream);
+  auto area = target;
+  area.data += target.descriptor.pitch_bytes + 6;
+  area.descriptor.width = right.width;
+  area.descriptor.height = right.height;
+  paint(79)(area, stream);
  }));
- CHECK(history.reserved_bytes()==4096);
- CHECK(history.patch_bytes()>=96);
- CHECK(history.resident_bytes()<=budget);
- CHECK(value(1,1)==19);
- CHECK(value(4,2)==79);
- CHECK(value(7,2)==79);
- CHECK_FALSE(history.Begin(image,left));
- held=pool->AcquireDisplay(image.lease.grant().ticket);
+ CHECK(history.reserved_bytes() == 4096);
+ CHECK(history.patch_bytes() >= 96);
+ CHECK(history.resident_bytes() <= budget);
+ CHECK(value(1, 1) == 19);
+ CHECK(value(4, 2) == 79);
+ CHECK(value(7, 2) == 79);
+ CHECK_FALSE(history.Begin(image, left));
+ held = pool->AcquireDisplay(image.lease.grant().ticket);
  REQUIRE(held);
  CHECK_FALSE(history.Undo(image));
- held={};
+ held = {};
  REQUIRE(history.Undo(image));
- CHECK(value(4,2)==51);
- CHECK(value(7,2)==19);
+ CHECK(value(4, 2) == 51);
+ CHECK(value(7, 2) == 19);
  REQUIRE(history.Undo(image));
- auto restored=pool->Latest();
+ auto restored = pool->Latest();
  REQUIRE(restored);
- CHECK(restored.grant().ticket==image.lease.grant().ticket);
- CHECK(restored.grant().ticket!=original);
- std::array<unsigned char,4096> clean{};
- REQUIRE(cuMemcpyDtoH(clean.data(),image.address,clean.size())==CUDA_SUCCESS);
- CHECK(std::ranges::all_of(clean,[](auto byte){return byte==19;}));
+ CHECK(restored.grant().ticket == image.lease.grant().ticket);
+ CHECK(restored.grant().ticket != original);
+ std::array<unsigned char, 4096> clean{};
+ REQUIRE(cuMemcpyDtoH(clean.data(), image.address, clean.size()) == CUDA_SUCCESS);
+ CHECK(std::ranges::all_of(clean, [](auto byte) { return byte == 19; }));
  CHECK_FALSE(history.Reset());
- CHECK(history.reserved_bytes()==4096);
+ CHECK(history.reserved_bytes() == 4096);
  patch.reset();
  REQUIRE(history.Reset());
- CHECK(history.reserved_bytes()==0);
- CHECK(history.resident_bytes()==history.patch_bytes());
- auto larger=request;
- larger.key.useful_bytes=512U*1024U;
- larger.padded_bytes=larger.key.useful_bytes;
- larger.view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,512,340,1536},0,512U*1024U};
- auto next=pool->Reserve(larger);
+ CHECK(history.reserved_bytes() == 0);
+ CHECK(history.resident_bytes() == history.patch_bytes());
+ auto larger = request;
+ larger.key.useful_bytes = 512U * 1024U;
+ larger.padded_bytes = larger.key.useful_bytes;
+ larger.view = {{gpu::SourceLayout::Packed, gpu::SourceChannels::Bgr, gpu::SourceElement::U8, 512, 340, 1536}, 0, 512U * 1024U};
+ auto next = pool->Reserve(larger);
  REQUIRE(next);
- const auto target=next.Submit();
- REQUIRE(cuMemsetD8(target.address,31,larger.padded_bytes)==CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
- gpu::DmaImageRead large{pool,next.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),target.address};
- REQUIRE(history.Begin(large,left));
- REQUIRE(history.Finish(large,paint(73)));
- CHECK(history.reserved_bytes()==512U*1024U);
- CHECK(history.patch_bytes()==0);
- CHECK(history.resident_bytes()<=budget);
+ const auto target = next.Submit();
+ REQUIRE(cuMemsetD8(target.address, 31, larger.padded_bytes) == CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ gpu::DmaImageRead large{pool, next.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), target.address};
+ REQUIRE(history.Begin(large, left));
+ REQUIRE(history.Finish(large, paint(73)));
+ CHECK(history.reserved_bytes() == 512U * 1024U);
+ CHECK(history.patch_bytes() == 0);
+ CHECK(history.resident_bytes() <= budget);
  REQUIRE(history.Undo(large));
  REQUIRE(history.Reset());
- restored={};
- for (unsigned pass=0;pass<3;++pass) {
-  REQUIRE(history.Begin(image,left));
-  REQUIRE(history.Finish(image,paint(61)));
-  REQUIRE(history.Begin(image,right));
-  REQUIRE(history.Finish(image,paint(74)));
-  CHECK(history.resident_bytes()<=budget);
-  const auto storage=history.patch_bytes();
+ restored = {};
+ for (unsigned pass = 0; pass < 3; ++pass) {
+  REQUIRE(history.Begin(image, left));
+  REQUIRE(history.Finish(image, paint(61)));
+  REQUIRE(history.Begin(image, right));
+  REQUIRE(history.Finish(image, paint(74)));
+  CHECK(history.resident_bytes() <= budget);
+  const auto storage = history.patch_bytes();
   REQUIRE(history.Undo(image));
   REQUIRE(history.Undo(image));
   REQUIRE(history.Reset());
-  CHECK(history.resident_bytes()==storage);
-  CHECK(value(4,2)==19);
+  CHECK(history.resident_bytes() == storage);
+  CHECK(value(4, 2) == 19);
  }
 }
-TEST_CASE("Independent raster and history parity across repeated source edits","[dma_edits][dma_memory][cuda]") {
- namespace gpu=frameworks::gpu;
- namespace raster=backend::imaging::raster;
- using Transfer=gpu::ImagePixelTransfer;
- using Clock=std::chrono::steady_clock;
- using Event=gpu::SliceObservation::Event;
+TEST_CASE("Independent raster and history parity across repeated source edits", "[dma_edits][dma_memory][cuda]") {
+ namespace gpu = frameworks::gpu;
+ namespace raster = backend::imaging::raster;
+ using Transfer = gpu::ImagePixelTransfer;
+ using Clock = std::chrono::steady_clock;
+ using Event = gpu::SliceObservation::Event;
  if (!has_cuda_device()) SKIP("CUDA unavailable");
  struct Charges {
-  std::uint64_t imports{},pins{},wait_ns{},hold_ns{},observer_ns{},pressure{};
+  std::uint64_t imports{}, pins{}, wait_ns{}, hold_ns{}, observer_ns{}, pressure{};
  };
- const auto metrics=std::make_shared<Charges>();
+ const auto metrics = std::make_shared<Charges>();
  gpu::DeviceDmaSession session;
- auto* owner=session.Find(0);
+ auto* owner = session.Find(0);
  REQUIRE(owner);
  owner->context().Bind();
- auto pool=owner->ImportContext(owner->context(),{metrics,[](void* data,Event event,const gpu::DmaGrant*,std::chrono::nanoseconds delay) noexcept {
-  auto& charges=*static_cast<Charges*>(data);
-  if (event==Event::ContextImported) ++charges.imports;
-  if (event==Event::GdrPinned) ++charges.pins;
-  if (event==Event::AdmissionWait) charges.wait_ns+=delay.count();
-  if (event==Event::AdmissionHold) charges.hold_ns+=delay.count();
-  if (event==Event::ObserverDelay) charges.observer_ns+=delay.count();
-  if (event==Event::CallbackPressure) ++charges.pressure;
+ auto pool = owner->ImportContext(owner->context(), {metrics, [](void* data, Event event, const gpu::DmaGrant*, std::chrono::nanoseconds delay) noexcept {
+  auto& charges = *static_cast<Charges*>(data);
+  if (event == Event::ContextImported) ++charges.imports;
+  if (event == Event::GdrPinned) ++charges.pins;
+  if (event == Event::AdmissionWait) charges.wait_ns += delay.count();
+  if (event == Event::AdmissionHold) charges.hold_ns += delay.count();
+  if (event == Event::ObserverDelay) charges.observer_ns += delay.count();
+  if (event == Event::CallbackPressure) ++charges.pressure;
  }});
- const auto epoch=pool->BeginProducer();
- testsupport::ScopedTestCleanup withdraw([&]{static_cast<void>(pool->WithdrawProducer(epoch));});
- constexpr unsigned width=432,height=432,pixels=width*height,bytes=3*pixels,output_bytes=4*pixels;
- constexpr gpu::ImageRegion full{0,0,width,height};
- const gpu::DmaRequest request{.key={.generation=1,.useful_bytes=bytes},
-  .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,width,height,3*width},0,bytes},
-  .padded_bytes=gpu::kDmaSlotBytes,.producer=gpu::DmaProducer::Cuda,.producer_epoch=epoch};
- auto writer=pool->Reserve(request);
+ const auto epoch = pool->BeginProducer();
+ testsupport::ScopedTestCleanup withdraw([&] { static_cast<void>(pool->WithdrawProducer(epoch)); });
+ constexpr unsigned width = 432, height = 432, pixels = width * height, bytes = 3 * pixels, output_bytes = 4 * pixels;
+ constexpr gpu::ImageRegion full{0, 0, width, height};
+ const gpu::DmaRequest request{
+  .key = {.generation = 1, .useful_bytes = bytes},
+  .view = {{gpu::SourceLayout::Packed, gpu::SourceChannels::Bgr, gpu::SourceElement::U8, width, height, 3 * width}, 0, bytes},
+  .padded_bytes = gpu::kDmaSlotBytes,
+  .producer = gpu::DmaProducer::Cuda,
+  .producer_epoch = epoch
+ };
+ auto writer = pool->Reserve(request);
  REQUIRE(writer);
- const auto access=writer.Submit();
- REQUIRE(cuMemsetD8(access.address,19,bytes)==CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
- gpu::DmaImageRead image{pool.get(),writer.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),access.address};
- using Surface=std::array<std::uint8_t,output_bytes>;
- auto overlay=testsupport::allocate_cuda_test_object<Surface>();
- auto output=testsupport::allocate_cuda_test_object<Surface>();
- std::vector<std::uint8_t> rgba(output_bytes),bgr(bytes);
- for (unsigned i=0;i<output_bytes;++i) rgba[i]=static_cast<std::uint8_t>(i*37+i/4);
- REQUIRE(cudaMemcpy(overlay.get(),rgba.data(),output_bytes,cudaMemcpyHostToDevice)==cudaSuccess);
- auto* source=reinterpret_cast<std::uint8_t*>(image.address);
- raster::BgrComposition work{source,width*3,reinterpret_cast<const std::uint8_t*>(overlay.get()),width*4,
-  reinterpret_cast<std::uint8_t*>(output.get()),width*4,width,height};
+ const auto access = writer.Submit();
+ REQUIRE(cuMemsetD8(access.address, 19, bytes) == CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ gpu::DmaImageRead image{pool.get(), writer.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), access.address};
+ using Surface = std::array<std::uint8_t, output_bytes>;
+ auto overlay = testsupport::allocate_cuda_test_object<Surface>();
+ auto output = testsupport::allocate_cuda_test_object<Surface>();
+ std::vector<std::uint8_t> rgba(output_bytes), bgr(bytes);
+ for (unsigned i = 0; i < output_bytes; ++i) rgba[i] = static_cast<std::uint8_t>(i * 37 + i / 4);
+ REQUIRE(cudaMemcpy(overlay.get(), rgba.data(), output_bytes, cudaMemcpyHostToDevice) == cudaSuccess);
+ auto* source = reinterpret_cast<std::uint8_t*>(image.address);
+ raster::BgrComposition work{source, width * 3, reinterpret_cast<const std::uint8_t*>(overlay.get()), width * 4, reinterpret_cast<std::uint8_t*>(output.get()), width * 4, width, height};
  testsupport::ScopedTestStream stream;
- std::array<EditTimer,4> timers{};
- testsupport::ScopedTestCleanup cleanup([&]{
-  copy_timer=nullptr;
-  for (auto timer:timers) {
+ std::array<EditTimer, 4> timers{};
+ testsupport::ScopedTestCleanup cleanup([&] {
+  copy_timer = nullptr;
+  for (auto timer : timers) {
    if (timer.begin) static_cast<void>(cudaEventDestroy(timer.begin));
    if (timer.end) static_cast<void>(cudaEventDestroy(timer.end));
   }
  });
- for (auto& timer:timers) {
-  REQUIRE(cudaEventCreate(&timer.begin)==cudaSuccess);
-  REQUIRE(cudaEventCreate(&timer.end)==cudaSuccess);
+ for (auto& timer : timers) {
+  REQUIRE(cudaEventCreate(&timer.begin) == cudaSuccess);
+  REQUIRE(cudaEventCreate(&timer.end) == cudaSuccess);
  }
- const auto timer=[&](Transfer kind)->EditTimer& {return timers[static_cast<unsigned>(kind)];};
- const auto count=[](Transfer kind,std::size_t row,std::uint32_t rows,std::uintptr_t,bool begin) noexcept {if (!begin) edit_bytes[static_cast<unsigned>(kind)]+=row*rows;};
- const auto compose=[&](Transfer kind,auto target,auto pitch,cudaStream_t queue) {
-  auto invocation=work;
-  invocation.destination=target;
-  invocation.pitch=pitch;
-  REQUIRE(cudaEventRecord(timer(kind).begin,queue)==cudaSuccess);
-  REQUIRE(raster::compose_bgr(invocation,reinterpret_cast<std::uintptr_t>(queue))==cudaSuccess);
-  REQUIRE(cudaEventRecord(timer(kind).end,queue)==cudaSuccess);
+ const auto timer = [&](Transfer kind) -> EditTimer& { return timers[static_cast<unsigned>(kind)]; };
+ const auto count = [](Transfer kind, std::size_t row, std::uint32_t rows, std::uintptr_t, bool begin) noexcept {
+  if (!begin) edit_bytes[static_cast<unsigned>(kind)] += row * rows;
  };
- gpu::ImagePixelHistory history(pool->context(),(bytes+4095U)&~4095U);
+ const auto compose = [&](Transfer kind, auto target, auto pitch, cudaStream_t queue) {
+  auto invocation = work;
+  invocation.destination = target;
+  invocation.pitch = pitch;
+  REQUIRE(cudaEventRecord(timer(kind).begin, queue) == cudaSuccess);
+  REQUIRE(raster::compose_bgr(invocation, reinterpret_cast<std::uintptr_t>(queue)) == cudaSuccess);
+  REQUIRE(cudaEventRecord(timer(kind).end, queue) == cudaSuccess);
+ };
+ gpu::ImagePixelHistory history(pool->context(), (bytes + 4095U) & ~4095U);
  std::uintptr_t preimage{};
- nlohmann::json trials=nlohmann::json::array();
- constexpr unsigned rounds=21;
- for (unsigned iteration=0;iteration<rounds;++iteration) {
-  const auto original=image.lease.grant().ticket;
-  edit_bytes={};
-  const auto start=Clock::now();
-  auto reader=pool->Acquire(original);
+ nlohmann::json trials = nlohmann::json::array();
+ constexpr unsigned rounds = 21;
+ for (unsigned iteration = 0; iteration < rounds; ++iteration) {
+  const auto original = image.lease.grant().ticket;
+  edit_bytes = {};
+  const auto start = Clock::now();
+  auto reader = pool->Acquire(original);
   REQUIRE(reader);
-  REQUIRE_FALSE(history.Begin(image,full));
-  compose(Transfer::Output,work.destination,work.pitch,stream.get());
-  REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+  REQUIRE_FALSE(history.Begin(image, full));
+  compose(Transfer::Output, work.destination, work.pitch, stream.get());
+  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
   // The Live owner case observes the actual fused destination submission.
-  reader={};
-  const auto composed=Clock::now();
-  copy_timer=&timer(Transfer::Snapshot);
-  REQUIRE(history.Begin(image,full,0,count));
+  reader = {};
+  const auto composed = Clock::now();
+  copy_timer = &timer(Transfer::Snapshot);
+  REQUIRE(history.Begin(image, full, 0, count));
   REQUIRE_FALSE(copy_timer);
-  REQUIRE(history.Finish(image,[&](gpu::ImagePlaneView target,std::uintptr_t queue){
-   REQUIRE(target.data==image.address);
-   compose(Transfer::InPlace,source,target.descriptor.pitch_bytes,reinterpret_cast<cudaStream_t>(queue));
-  }));
-  const auto edited=Clock::now();
+  const auto finish_edit = [&](gpu::ImagePlaneView target, std::uintptr_t queue) {
+   REQUIRE(target.data == image.address);
+   compose(Transfer::InPlace, source, target.descriptor.pitch_bytes, reinterpret_cast<cudaStream_t>(queue));
+  };
+  REQUIRE(history.Finish(image, finish_edit));
+  const auto edited = Clock::now();
   REQUIRE(history.Original());
-  REQUIRE(history.Original()->original.ticket==original);
-  const auto charged=history.resident_bytes();
-  const auto address=history.Original()->saved.data;
-  if (!iteration) preimage=address;
-  REQUIRE(address==preimage);
-  reader=pool->AcquireDisplay(image.lease.grant().ticket);
+  REQUIRE(history.Original()->original.ticket == original);
+  const auto charged = history.resident_bytes();
+  const auto address = history.Original()->saved.data;
+  if (!iteration) preimage = address;
+  REQUIRE(address == preimage);
+  reader = pool->AcquireDisplay(image.lease.grant().ticket);
   REQUIRE(reader);
   REQUIRE_FALSE(history.Undo(image));
-  if (iteration==0 || iteration+1==rounds) {
-   REQUIRE(cuMemcpyDtoH(bgr.data(),image.address,bytes)==CUDA_SUCCESS);
-   REQUIRE(cudaMemcpy(rgba.data(),output.get(),output_bytes,cudaMemcpyDeviceToHost)==cudaSuccess);
-   bool equal=true;
-   for (unsigned i=0;i<pixels;++i) {
-    if (bgr[3*i]!=rgba[4*i+2] || bgr[3*i+1]!=rgba[4*i+1] || bgr[3*i+2]!=rgba[4*i] || rgba[4*i+3]!=255) {
-     equal=false;
+  if (iteration == 0 || iteration + 1 == rounds) {
+   REQUIRE(cuMemcpyDtoH(bgr.data(), image.address, bytes) == CUDA_SUCCESS);
+   REQUIRE(cudaMemcpy(rgba.data(), output.get(), output_bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
+   bool equal = true;
+   for (unsigned i = 0; i < pixels; ++i) {
+    if (bgr[3 * i] != rgba[4 * i + 2] || bgr[3 * i + 1] != rgba[4 * i + 1] || bgr[3 * i + 2] != rgba[4 * i] || rgba[4 * i + 3] != 255) {
+     equal = false;
      break;
     }
    }
    REQUIRE(equal);
   }
-  reader={};
-  const auto before_restore=Clock::now();
-  copy_timer=&timer(Transfer::Restore);
+  reader = {};
+  const auto before_restore = Clock::now();
+  copy_timer = &timer(Transfer::Restore);
   REQUIRE(history.Undo(image));
-  const auto restored=Clock::now();
+  const auto restored = Clock::now();
   REQUIRE_FALSE(copy_timer);
-  REQUIRE(image.lease.grant().ticket.slot==original.slot);
-  REQUIRE(image.lease.grant().ticket.generation!=original.generation);
+  REQUIRE(image.lease.grant().ticket.slot == original.slot);
+  REQUIRE(image.lease.grant().ticket.generation != original.generation);
   REQUIRE(history.Reset());
-  const auto elapsed=[](auto end,auto begin){return std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count();};
-  nlohmann::json row{{"iteration",iteration},{"warm",iteration!=0},{"source_epoch",epoch},{"slot",original.slot},
-   {"generation",original.generation},{"output_host_ns",elapsed(composed,start)},{"snapshot_and_edit_host_ns",elapsed(edited,composed)},
-   {"restore_host_ns",elapsed(restored,before_restore)},{"preimage_resident_bytes",charged}};
-  const auto record=[&](const char* name,Transfer kind,std::size_t expected) {
-   const auto transferred=edit_bytes[static_cast<unsigned>(kind)];
-   REQUIRE(transferred==expected);
-   row[name]={{"gpu_event_ms",timer(kind).milliseconds()},{"write_bytes",transferred}};
+  const auto elapsed = [](auto end, auto begin) { return std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count(); };
+  nlohmann::json row{
+   {"iteration", iteration}, {"warm", iteration != 0}, {"source_epoch", epoch}, {"slot", original.slot}, {"generation", original.generation}, {"output_host_ns", elapsed(composed, start)},
+   {"snapshot_and_edit_host_ns", elapsed(edited, composed)}, {"restore_host_ns", elapsed(restored, before_restore)}, {"preimage_resident_bytes", charged}
   };
-  record("snapshot",Transfer::Snapshot,bytes);
-  record("in_place",Transfer::InPlace,bytes);
-  record("restore",Transfer::Restore,bytes);
-  row["reference_composition_gpu_event_ms"]=timer(Transfer::Output).milliseconds();
+  const auto record = [&](const char* name, Transfer kind, std::size_t expected) {
+   const auto transferred = edit_bytes[static_cast<unsigned>(kind)];
+   REQUIRE(transferred == expected);
+   row[name] = {{"gpu_event_ms", timer(kind).milliseconds()}, {"write_bytes", transferred}};
+  };
+  record("snapshot", Transfer::Snapshot, bytes);
+  record("in_place", Transfer::InPlace, bytes);
+  record("restore", Transfer::Restore, bytes);
+  row["reference_composition_gpu_event_ms"] = timer(Transfer::Output).milliseconds();
   trials.push_back(std::move(row));
  }
- REQUIRE(cuMemcpyDtoH(bgr.data(),image.address,bytes)==CUDA_SUCCESS);
- REQUIRE(std::ranges::all_of(bgr,[](auto byte){return byte==19;}));
- REQUIRE(metrics->imports==1);
- REQUIRE(metrics->pins==0);
- if (std::getenv("MMLTK_CAPTURE_ROUTE_COST")) std::cout<<nlohmann::json{{"benchmark","raster_history_parity"},{"width",width},{"height",height},
+ REQUIRE(cuMemcpyDtoH(bgr.data(), image.address, bytes) == CUDA_SUCCESS);
+ REQUIRE(std::ranges::all_of(bgr, [](auto byte) { return byte == 19; }));
+ REQUIRE(metrics->imports == 1);
+ REQUIRE(metrics->pins == 0);
+ if (std::getenv("MMLTK_CAPTURE_ROUTE_COST"))
+  std::cout<<nlohmann::json{{"benchmark","raster_history_parity"},{"width",width},{"height",height},
   {"source_useful_bytes",bytes},{"source_reserved_bytes",request.padded_bytes},{"semantic_bytes",output_bytes},
   {"reference_capacity_bytes",output_bytes},{"context_imports",metrics->imports},{"pins",metrics->pins},
   {"admission_hold_ns",metrics->hold_ns},{"admission_observer_ns",metrics->observer_ns},{"admission_wait_ns",metrics->wait_ns},{"callback_pressure",metrics->pressure},

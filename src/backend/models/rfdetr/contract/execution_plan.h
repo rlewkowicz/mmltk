@@ -64,12 +64,12 @@ MMLTK_REFLECT_ENUM(TrainingNormalization)
 }
 enum class TrainingTransport : std::uint8_t { CudaStore, VulkanTransfer, NativeMultiRank, Ordinary };
 MMLTK_REFLECT_ENUM(TrainingTransport)
-inline constexpr int kPublicationCards=2;
-inline constexpr int kWorkersPerCard=2;
-[[nodiscard]] constexpr TrainingTransport training_transport(TrainingTransport selected,std::size_t cards,bool paired) noexcept {
- if (cards!=kPublicationCards) return TrainingTransport::Ordinary;
- if (paired && selected==TrainingTransport::Ordinary) return TrainingTransport::CudaStore;
- if (!paired && selected==TrainingTransport::NativeMultiRank) return TrainingTransport::Ordinary;
+inline constexpr int kPublicationCards = 2;
+inline constexpr int kWorkersPerCard = 2;
+[[nodiscard]] constexpr TrainingTransport training_transport(TrainingTransport selected, std::size_t cards, bool paired) noexcept {
+ if (cards != kPublicationCards) return TrainingTransport::Ordinary;
+ if (paired && selected == TrainingTransport::Ordinary) return TrainingTransport::CudaStore;
+ if (!paired && selected == TrainingTransport::NativeMultiRank) return TrainingTransport::Ordinary;
  return selected;
 }
 // A complete launch is persisted with the session. A rank-local request
@@ -93,12 +93,10 @@ struct TrainingBatchGrant {
  // matching slots. A final test adds an owner beside warmed validation.
  MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> rank_workers;
  MMLTK_MAX_BYTES(64) std::string test_identity;
- bool operator==(const TrainingBatchGrant&) const=default;
+ bool operator==(const TrainingBatchGrant&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingBatchGrant)
-[[nodiscard]] constexpr bool training_local_exchange(TrainingTransport transport,bool paired) noexcept {
- return paired && transport!=TrainingTransport::NativeMultiRank;
-}
+[[nodiscard]] constexpr bool training_local_exchange(TrainingTransport transport, bool paired) noexcept { return paired && transport != TrainingTransport::NativeMultiRank; }
 struct TrainRequest;
 [[nodiscard]] std::span<const int> training_devices(const TrainRequest&) noexcept;
 // Card indices follow the selected order, independently of CUDA ordinals.
@@ -119,7 +117,7 @@ public:
  [[nodiscard]] bool paired() const noexcept { return per_card_ > 1; }
  [[nodiscard]] int worker_budget(int total) const noexcept { return total / world_ + (rank_ < total % world_); }
  [[nodiscard]] TrainingTransport transport() const noexcept { return transport_; }
- [[nodiscard]] bool local_exchange() const noexcept { return training_local_exchange(transport_,paired()); }
+ [[nodiscard]] bool local_exchange() const noexcept { return training_local_exchange(transport_, paired()); }
  [[nodiscard]] std::optional<Communicator> communicator() const noexcept;
 
 private:
@@ -148,10 +146,10 @@ class TrainingBatchPartition final {
 public:
  explicit TrainingBatchPartition(const TrainRequest&);
  [[nodiscard]] TrainingWorkerRole role() const noexcept { return role_; }
- [[nodiscard]] std::span<const int> counts() const & noexcept { return std::span(counts_).first(role_.world_size()); }
- [[nodiscard]] std::span<const int> card_totals() const & noexcept { return std::span(card_totals_).first(role_.card_count()); }
- std::span<const int> counts() const && = delete;
- std::span<const int> card_totals() const && = delete;
+ [[nodiscard]] std::span<const int> counts() const& noexcept { return std::span(counts_).first(role_.world_size()); }
+ [[nodiscard]] std::span<const int> card_totals() const& noexcept { return std::span(card_totals_).first(role_.card_count()); }
+ std::span<const int> counts() const&& = delete;
+ std::span<const int> card_totals() const&& = delete;
  [[nodiscard]] TrainingRankSlice slice(int rank) const;
  [[nodiscard]] TrainingBatchDistribution distribution() const noexcept { return distribution_; }
 

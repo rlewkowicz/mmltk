@@ -6,7 +6,6 @@ inline constexpr std::uint32_t kDmaSlots = 10;
 inline constexpr std::uint32_t kDmaSlotBytes = 2560U * 1440U * 3U;
 inline constexpr std::uint32_t kDmaSourceBytes = kDmaSlots * kDmaSlotBytes;
 static_assert(kDmaSlotBytes % 4096 == 0);
-
 // Non-owning fixed-slot addresses. The issuer validates the payload extent
 // and retains the access tickets until the last stream use.
 struct SourceFragments final {
@@ -14,12 +13,12 @@ struct SourceFragments final {
 #ifdef __CUDACC__
  __host__ __device__
 #endif
- constexpr const std::uint8_t* operator[](unsigned i) const noexcept { return pointers[i]; }
+  constexpr const std::uint8_t* operator[](unsigned i) const noexcept {
+  return pointers[i];
+ }
  constexpr const std::uint8_t*& operator[](unsigned i) noexcept { return pointers[i]; }
 #ifdef __CUDACC__
- __device__ __forceinline__ const std::uint8_t* at(unsigned offset) const noexcept {
-  return pointers[offset/kDmaSlotBytes]+offset%kDmaSlotBytes;
- }
+ __device__ __forceinline__ const std::uint8_t* at(unsigned offset) const noexcept { return pointers[offset / kDmaSlotBytes] + offset % kDmaSlotBytes; }
 #endif
 };
 // Physical identity shared by the parent, the control mapping and every borrower.

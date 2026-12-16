@@ -36,7 +36,10 @@ impl App {
         let mut focus = None;
         match message {
             StatusMessage::Activate(Control::SystemInfo, _) => {
-                if self.status.contains_control(foreground, Control::SystemInfo) {
+                if self
+                    .status
+                    .contains_control(foreground, Control::SystemInfo)
+                {
                     self.status.close();
                     self.settings.open_info(true);
                     self.request_setup(crate::generated::SetupAction::Inspect);
@@ -100,7 +103,12 @@ impl App {
             }
             StatusMessage::Hover(inside) => {
                 self.status.hover(inside, !notices.is_empty());
-                if self.status.open && matches!(self.status.focus,Some(Control::Settings | Control::SystemInfo)) {
+                if self.status.open
+                    && matches!(
+                        self.status.focus,
+                        Some(Control::Settings | Control::SystemInfo)
+                    )
+                {
                     self.status.focus = None;
                 }
             }
@@ -145,8 +153,12 @@ impl App {
                             traverse.chain(reveal_focused_in(&[crate::view::file_dialog::LIST_ID]))
                         }
                         (modal::Surface::Settings, _) => {
-                            let scroll = if self.settings.info_open() {crate::view::system_info::SCROLL_ID} else {settings::PREFERENCES_SCROLL_ID};
-                            traverse.chain(reveal_focused_in(&[scroll]))
+                            let panes: &'static [&'static str] = if self.settings.info_open() {
+                                &[crate::view::system_info::SCROLL_ID]
+                            } else {
+                                &[settings::PREFERENCES_SCROLL_ID]
+                            };
+                            traverse.chain(reveal_focused_in(panes))
                         }
                         (modal::Surface::Page, _) => {
                             traverse.chain(reveal_focused_in(&[crate::view::HORIZONTAL_SCROLL_ID]))

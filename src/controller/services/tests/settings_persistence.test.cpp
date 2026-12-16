@@ -45,84 +45,79 @@ void queue_failed_dark_mode_update(SettingsSystem& settings, const std::filesyst
  CHECK_THROWS_AS(settings.Update(std::move(request)), contracts::FailedError);
  CHECK_FALSE(settings.snapshot().settings_state.ui.dark_mode);
 }
-TEST_CASE("System Info selections persist independently of setup progress and reject unsupported clean channel order","[controller][settings][dma_settings]") {
- using Value=frameworks::serialization::wire::FlatValue;
+TEST_CASE("System Info selections persist independently of setup progress and reject unsupported clean channel order", "[controller][settings][dma_settings]") {
+ using Value = frameworks::serialization::wire::FlatValue;
  using namespace backend::media::capture;
- using frameworks::gpu::SourceChannels;
  using backend::data::SourceTransfer;
+ using frameworks::gpu::SourceChannels;
  const mmltk::testsupport::ScopedTempDir root("dma-settings");
- const auto location=install_settings(root.path());
+ const auto location = install_settings(root.path());
  SettingsSystem settings;
  REQUIRE(settings.Load(location).applied());
- const auto value=[](auto choice){return Value{static_cast<std::uint64_t>(choice)};};
+ const auto value = [](auto choice) { return Value{static_cast<std::uint64_t>(choice)}; };
  contracts::SettingsUpdateRequest edit;
- edit.updates={
-  {"workflows.explore.source_transfer",value(SourceTransfer::DmaRequired)},
-  {"workflows.live.capture_transport.camera",value(CaptureTransport::UsbVramDma)},
-  {"workflows.live.capture_transport.desktop",value(DesktopTransport::PipeWire)},
-  {"workflows.live.capture_transport.clean_order",value(SourceChannels::Rgb)}
+ edit.updates = {
+  {"workflows.explore.source_transfer", value(SourceTransfer::DmaRequired)}, {"workflows.live.capture_transport.camera", value(CaptureTransport::UsbVramDma)},
+  {"workflows.live.capture_transport.desktop", value(DesktopTransport::PipeWire)}, {"workflows.live.capture_transport.clean_order", value(SourceChannels::Rgb)}
  };
- const auto saved=settings.Update(edit);
- CHECK(saved.settings_state.workflows.live.capture_transport==CaptureSelection{CaptureTransport::UsbVramDma,DesktopTransport::PipeWire,SourceChannels::Rgb});
- for (const auto order:{SourceChannels::Yuv,SourceChannels::Scalar}) {
-  edit.updates.back().value=value(order);
-  CHECK_THROWS_AS(settings.Update(edit),contracts::InvalidIntentError);
+ const auto saved = settings.Update(edit);
+ CHECK(saved.settings_state.workflows.live.capture_transport == CaptureSelection{CaptureTransport::UsbVramDma, DesktopTransport::PipeWire, SourceChannels::Rgb});
+ for (const auto order : {SourceChannels::Yuv, SourceChannels::Scalar}) {
+  edit.updates.back().value = value(order);
+  CHECK_THROWS_AS(settings.Update(edit), contracts::InvalidIntentError);
  }
  SettingsSystem reopened;
  REQUIRE(reopened.Load(location).applied());
- CHECK(reopened.snapshot().settings_state==saved.settings_state);
- const auto status=reopened.Setup({});
- CHECK(status.saved_explore.source_transfer==SourceTransfer::DmaRequired);
+ CHECK(reopened.snapshot().settings_state == saved.settings_state);
+ const auto status = reopened.Setup({});
+ CHECK(status.saved_explore.source_transfer == SourceTransfer::DmaRequired);
  CHECK_FALSE(status.source_override);
- CHECK(status.operation==0);
- CHECK(status.phase==contracts::SetupPhase::Idle);
+ CHECK(status.operation == 0);
+ CHECK(status.phase == contracts::SetupPhase::Idle);
 }
 TEST_CASE("Unequal worker placement and normalization persist as one validated training edit", "[controller][settings][training]") {
- using Value=mmltk::frameworks::serialization::wire::FlatValue;
- namespace r=mmltk::backend::models::rfdetr;
+ using Value = mmltk::frameworks::serialization::wire::FlatValue;
+ namespace r = mmltk::backend::models::rfdetr;
  const mmltk::testsupport::ScopedTempDir root("training-worker-settings");
- const auto location=install_settings(root.path());
+ const auto location = install_settings(root.path());
  SettingsSystem settings;
  REQUIRE(settings.Load(location).applied());
- const auto integers=[](std::initializer_list<int> values) {
+ const auto integers = [](std::initializer_list<int> values) {
   std::vector<Value> items;
-  for (const auto n:values) items.emplace_back(std::int64_t{n});
-  auto result=Value::array(items,{.max_bytes=64U,.max_items=values.size(),.max_depth=1U});
+  for (const auto n : values) items.emplace_back(std::int64_t{n});
+  auto result = Value::array(items, {.max_bytes = 64U, .max_items = values.size(), .max_depth = 1U});
   REQUIRE(result);
   return *result;
  };
  contracts::SettingsUpdateRequest edit;
- const auto add=[&](const char* field,Value value) {
-  edit.updates.push_back({std::string("workflows.train.request.")+field,std::move(value)});
- };
- add("batch_size",Value{std::uint64_t{30}});
- add("device_ids",integers({0,1}));
- add("worker_devices",integers({0,0,1,1}));
- add("transport",Value{static_cast<std::uint64_t>(r::TrainingTransport::CudaStore)});
- add("rank_batches",integers({10,10,5,5}));
- add("rank_caps",integers({12,12,7,7}));
- add("automatic_batches",Value{true});
- add("normalization",Value{static_cast<std::uint64_t>(r::TrainingNormalization::AlternateCardGlobal)});
- add("desktop_reserve_mib",Value{std::int64_t{1024}});
- add("execution_lanes",Value{std::int64_t{1}});
- const auto saved=settings.Update(edit).settings_state.workflows.train.request;
- REQUIRE(saved.rank_batches==std::vector<int>{10,10,5,5});
- REQUIRE(saved.rank_caps==std::vector<int>{12,12,7,7});
- REQUIRE(saved.normalization==r::TrainingNormalization::AlternateCardGlobal);
+ const auto add = [&](const char* field, Value value) { edit.updates.push_back({std::string("workflows.train.request.") + field, std::move(value)}); };
+ add("batch_size", Value{std::uint64_t{30}});
+ add("device_ids", integers({0, 1}));
+ add("worker_devices", integers({0, 0, 1, 1}));
+ add("transport", Value{static_cast<std::uint64_t>(r::TrainingTransport::CudaStore)});
+ add("rank_batches", integers({10, 10, 5, 5}));
+ add("rank_caps", integers({12, 12, 7, 7}));
+ add("automatic_batches", Value{true});
+ add("normalization", Value{static_cast<std::uint64_t>(r::TrainingNormalization::AlternateCardGlobal)});
+ add("desktop_reserve_mib", Value{std::int64_t{1024}});
+ add("execution_lanes", Value{std::int64_t{1}});
+ const auto saved = settings.Update(edit).settings_state.workflows.train.request;
+ REQUIRE(saved.rank_batches == std::vector<int>{10, 10, 5, 5});
+ REQUIRE(saved.rank_caps == std::vector<int>{12, 12, 7, 7});
+ REQUIRE(saved.normalization == r::TrainingNormalization::AlternateCardGlobal);
  edit.updates.clear();
- add("rank_caps",integers({9,12,7,7}));
- CHECK_THROWS_AS(settings.Update(edit),contracts::InvalidIntentError);
+ add("rank_caps", integers({9, 12, 7, 7}));
+ CHECK_THROWS_AS(settings.Update(edit), contracts::InvalidIntentError);
  SettingsSystem restored;
  REQUIRE(restored.Load(location).applied());
- CHECK(restored.snapshot().settings_state.workflows.train.request==saved);
- auto old=contracts::snapshot_gui_settings(restored.snapshot().settings_state);
- auto& training=old.at("workflows").at("train").at("training");
- mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto&) {
-  REQUIRE(training.erase(std::string(mmltk::frameworks::reflection::materialized_member_name<Field::pointer>()))==1);
- });
- auto migrated=contracts::default_gui_settings_state();
- contracts::apply_gui_settings(old,migrated);
- CHECK(static_cast<const r::TrainingBatchPolicy&>(migrated.workflows.train.request)==r::TrainingBatchPolicy{});
+ CHECK(restored.snapshot().settings_state.workflows.train.request == saved);
+ auto old = contracts::snapshot_gui_settings(restored.snapshot().settings_state);
+ auto& training = old.at("workflows").at("train").at("training");
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>(
+  [&]<class Field>(const auto&) { REQUIRE(training.erase(std::string(mmltk::frameworks::reflection::materialized_member_name<Field::pointer>())) == 1); });
+ auto migrated = contracts::default_gui_settings_state();
+ contracts::apply_gui_settings(old, migrated);
+ CHECK(static_cast<const r::TrainingBatchPolicy&>(migrated.workflows.train.request) == r::TrainingBatchPolicy{});
 }
 TEST_CASE("loading Train models applies catalog hyperparameters while later edits and Resume retain their settings", "[controller][settings][model_defaults]") {
  namespace r = mmltk::backend::models::rfdetr;
@@ -133,16 +128,16 @@ TEST_CASE("loading Train models applies catalog hyperparameters while later edit
  REQUIRE(settings.Load(location).applied());
  contracts::SettingsUpdateRequest configure;
  configure.training_model_count = 2;
- configure.updates.push_back({"workflows.train.compile_output.format",Value{std::uint64_t{13}}});
- configure.updates.push_back({"workflows.train.compile_output.shards",Value{std::uint64_t{2}}});
- configure.updates.push_back({"workflows.train.compile_output.byte_budget",Value{std::uint64_t{500000000000ULL}}});
+ configure.updates.push_back({"workflows.train.compile_output.format", Value{std::uint64_t{13}}});
+ configure.updates.push_back({"workflows.train.compile_output.shards", Value{std::uint64_t{2}}});
+ configure.updates.push_back({"workflows.train.compile_output.byte_budget", Value{std::uint64_t{500000000000ULL}}});
  configure.updates.push_back({"workflows.train.request.recipe.optimizer", Value{std::uint64_t{1}}});
  configure.updates.push_back({"workflows.train.request.recipe.lr", Value{0.003}});
  configure.updates.push_back({"workflows.train.request.epochs", Value{std::int64_t{7}}});
  const auto configured = settings.Update(std::move(configure)).settings_state;
- REQUIRE(configured.workflows.train.compile_output.shards==2);
- REQUIRE(configured.workflows.train.compile_output.format==backend::data::CompileFormat::Tensor13);
- REQUIRE(configured.workflows.train.compile_output.byte_budget==500000000000ULL);
+ REQUIRE(configured.workflows.train.compile_output.shards == 2);
+ REQUIRE(configured.workflows.train.compile_output.format == backend::data::CompileFormat::Tensor13);
+ REQUIRE(configured.workflows.train.compile_output.byte_budget == 500000000000ULL);
  const auto models = configured.workflows.train.request.lane_configuration.models;
  for (const auto& preset : r::kPresetCatalog) {
   contracts::SettingsUpdateRequest select;
@@ -173,7 +168,7 @@ TEST_CASE("loading Train models applies catalog hyperparameters while later edit
   }
   CHECK(request.train_compiled_path == configured.workflows.train.request.train_compiled_path);
   CHECK(loaded.workflows.train.output == configured.workflows.train.output);
-  CHECK(loaded.workflows.train.compile_output==configured.workflows.train.compile_output);
+  CHECK(loaded.workflows.train.compile_output == configured.workflows.train.compile_output);
   CHECK(nlohmann::json(loaded.workflows.validate) == nlohmann::json(configured.workflows.validate));
   // One atomic selection can include deliberate user values, in either order.
   select.updates.insert(select.updates.begin(), {"workflows.train.request.recipe.lr", Value{0.00023}});
@@ -615,8 +610,7 @@ TEST_CASE("Admitted training rejects queued execution changes but preserves inde
  for (const auto& update : std::array{
        contracts::SettingsValueUpdate{"workflows.train.compiled_dataset_dir", *Value::text("/next/dataset", mmltk::frameworks::reflection::kMaximumPathBytes)},
        contracts::SettingsValueUpdate{"workflows.train.model_source", Value{std::int64_t{0}}}, contracts::SettingsValueUpdate{"workflows.train.request.from_scratch", Value{true}},
-       contracts::SettingsValueUpdate{"workflows.train.request.automatic_batches", Value{true}},
-       contracts::SettingsValueUpdate{"workflows.train.request.execution_lanes",Value{std::int64_t{1}}}
+       contracts::SettingsValueUpdate{"workflows.train.request.automatic_batches", Value{true}}, contracts::SettingsValueUpdate{"workflows.train.request.execution_lanes", Value{std::int64_t{1}}}
       }) {
   contracts::SettingsUpdateRequest locked;
   locked.updates.push_back(update);
@@ -624,7 +618,7 @@ TEST_CASE("Admitted training rejects queued execution changes but preserves inde
   CHECK(settings.snapshot().revision == initial.revision);
   CHECK(settings.snapshot().settings_state.workflows.train.request == initial.settings_state.workflows.train.request);
  }
- CHECK_THROWS_AS(settings.Load(services::SettingsLocation{(root.path() / "settings.json").string()},mmltk::backend::data::SourceTransfer::H2d), contracts::BusyError);
+ CHECK_THROWS_AS(settings.Load(services::SettingsLocation{(root.path() / "settings.json").string()}, mmltk::backend::data::SourceTransfer::H2d), contracts::BusyError);
  contracts::SettingsUpdateRequest independent;
  independent.updates.push_back({"ui.dark_mode", mmltk::frameworks::serialization::wire::FlatValue{true}});
  independent.updates.push_back({"workflows.train.output.automatic", mmltk::frameworks::serialization::wire::FlatValue{false}});

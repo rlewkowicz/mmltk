@@ -21,7 +21,7 @@ void BenchmarkMappedArtifact::write(const void* source, std::size_t bytes, std::
 }
 void* BenchmarkMappedArtifact::map(int protection, int flags) {
  if (mapped_) throw std::logic_error("benchmark mapped artifact is already mapped");
- if (bytes_) (void)staged_.map(bytes_,protection,flags);
+ if (bytes_) (void)staged_.map(bytes_, protection, flags);
  writable_ = (protection & PROT_WRITE) != 0;
  mapped_ = true;
  return staged_.mapping().address();

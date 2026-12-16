@@ -99,9 +99,10 @@ void write_benchmark_fixture(const benchmark_internal::BenchmarkWriteRequest&, s
 // still require independent endpoint enrollment and CUDA qualification.
 class PhysicalTargets final {
 public:
- PhysicalTargets(bool raw,const std::filesystem::path& root);
- [[nodiscard]] std::filesystem::path publish(const std::filesystem::path& legacy,const std::filesystem::path& directory) const;
- CompileOutputOptions layout{.format=CompileFormat::Tensor13};
+ PhysicalTargets(bool raw, const std::filesystem::path& root);
+ [[nodiscard]] std::filesystem::path publish(const std::filesystem::path& legacy, const std::filesystem::path& directory) const;
+ CompileOutputOptions layout{.format = CompileFormat::Tensor13};
+
 private:
  std::vector<std::unique_ptr<common::io::StagingDirectory>> fixtures;
 };

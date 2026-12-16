@@ -1,0 +1,4 @@
+# Vendored UAPI headers must remain byte-identical to the pinned upstream inputs.
+# build-package verifies them against the kernel and NVIDIA source archives.
+DisableFormat: true
+SortIncludes: false

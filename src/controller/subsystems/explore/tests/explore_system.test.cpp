@@ -76,7 +76,8 @@ auto durable_explore_preferences(const visual_test_support::LoadedSettings& sett
 }
 void set_explore_transport(visual_test_support::LoadedSettings& settings, bool h2d) {
  contracts::SettingsUpdateRequest update;
- update.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(h2d))}});
+ update.updates.push_back(
+  {.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(h2d))}});
  static_cast<void>(settings.system().Update(std::move(update)));
 }
 void check_retained_explore_frame(ExploreSystem& explore, std::uint64_t revision) {
@@ -782,9 +783,10 @@ TEST_CASE("Explore settles a pending predecessor on the incumbent before reconst
  fixture.HoldGalleryPool();
  auto& explore = fixture.scenario.system();
  fixture.RequestViewport(0U);
- const bool initial_h2d = fixture.settings.system().explore_settings_candidate().loading.comparison()==mmltk::backend::data::SourceTransfer::H2d;
+ const bool initial_h2d = fixture.settings.system().explore_settings_candidate().loading.comparison() == mmltk::backend::data::SourceTransfer::H2d;
  contracts::SettingsUpdateRequest update;
- update.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(!initial_h2d))}});
+ update.updates.push_back(
+  {.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(!initial_h2d))}});
  static_cast<void>(fixture.settings.system().Update(std::move(update)));
  CHECK(explore.Open({.viewport = fixture.viewport, .compiled_source = "/replacement"}).busy);
  CHECK(fixture.probe.runtimes.load(std::memory_order_acquire) == 1U);
@@ -947,7 +949,7 @@ TEST_CASE("Explore demand retains its generation and cancellation and observes s
    changed.wait();
    return !retained(11U) && retained(12U);
   });
-  const auto prior=retained.token(11U);
+  const auto prior = retained.token(11U);
   issuer->publish(12U);
   CHECK(prior.stop_requested());
   superseded.set_value();
@@ -1014,7 +1016,9 @@ TEST_CASE("Each Explore runtime binds the same retained demand before ingress", 
   CHECK(retained(first.gallery.generation));
   contracts::SettingsUpdateRequest update;
   update.updates.push_back(
-   {.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(settings.system().explore_settings_candidate().loading.comparison()!=mmltk::backend::data::SourceTransfer::H2d))}});
+   {.path = "workflows.explore.source_transfer",
+    .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(
+     mmltk::backend::data::legacy_transfer(settings.system().explore_settings_candidate().loading.comparison() != mmltk::backend::data::SourceTransfer::H2d))}});
   static_cast<void>(settings.system().Update(std::move(update)));
   static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/replacement"}));
   REQUIRE(events.Wait([&] { return explore.snapshot().ready && explore.snapshot().frame.revision > first.frame.revision; }));
@@ -1041,9 +1045,11 @@ TEST_CASE("Explore supersedes final source capacity waits and publishes the repl
  auto entered = probe->entered.get_future();
  auto cancelled = probe->cancelled.get_future();
  EventGate events;
- ExploreSystem explore{settings.system(), kDevice, 2U,
+ ExploreSystem explore{
+  settings.system(), kDevice, 2U,
   RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic, [probe, retained] { return std::make_unique<CancellableExploreAlgorithm>(probe, retained); }, 3U),
-  [&events](ExploreSystem::event_type) { events.Advance(); }};
+  [&events](ExploreSystem::event_type) { events.Advance(); }
+ };
  ExploreViewport viewport{.extent = {32U, 32U}};
  static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/incumbent"}));
  REQUIRE(events.Wait([&] { return explore.snapshot().ready; }));
@@ -1303,10 +1309,11 @@ TEST_CASE("Explore failed staged runtime construction resumes the incumbent unfi
  auto replacement_probe = std::make_shared<StreamingExploreProbe>();
  auto attempts = std::make_shared<std::atomic_uint32_t>(0U);
  LoadedSettings settings;
- const auto initial_h2d = settings.system().explore_settings_candidate().loading.comparison()==mmltk::backend::data::SourceTransfer::H2d;
+ const auto initial_h2d = settings.system().explore_settings_candidate().loading.comparison() == mmltk::backend::data::SourceTransfer::H2d;
  const auto select_transport = [&](const bool h2d) {
   contracts::SettingsUpdateRequest update;
-  update.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(h2d))}});
+  update.updates.push_back(
+   {.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(h2d))}});
   static_cast<void>(settings.system().Update(std::move(update)));
  };
  auto incumbent_factory = streaming_explore_runtime_factory(backend, probe);
@@ -2806,7 +2813,7 @@ TEST_CASE("saved Explore transport changes stage the prior runtime while reopeni
  LoadedSettings settings{[&](SettingsSystem::event_type) {
   if (active) active->ExecutionSettingsChanged();
  }};
- const bool initial_h2d = settings.system().explore_settings_candidate().loading.comparison()==mmltk::backend::data::SourceTransfer::H2d;
+ const bool initial_h2d = settings.system().explore_settings_candidate().loading.comparison() == mmltk::backend::data::SourceTransfer::H2d;
  ExploreScenario scenario{settings, backend};
  active = &scenario.system();
  scenario.OpenAndWait({.extent = {63U, 21U}, .row_count = 1U, .columns = 3U});

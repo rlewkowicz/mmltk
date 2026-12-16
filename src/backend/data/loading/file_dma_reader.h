@@ -10,7 +10,6 @@
 #include "src/backend/data/loading/compiled_transfer.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
-
 namespace mmltk::backend::data {
 struct TensorFragment final {
  std::uint32_t draw{}, relative{};
@@ -39,6 +38,7 @@ public:
  // pin. Optional unlock evidence still requires independent boot authority.
  void qualify(std::stop_token = {});
  [[nodiscard]] TensorRead read(std::span<const TensorDraw>, std::span<TensorFragment>, std::stop_token = {});
+
 private:
  friend class CompiledSourceReader;
  struct SourceCapacity final : std::invalid_argument {
@@ -53,7 +53,7 @@ private:
   throw std::invalid_argument("unknown tensor payload");
  }
  void require_admitted() const;
- [[nodiscard]] TensorRead read_group(std::span<const TensorDraw>,std::span<TensorFragment>,std::stop_token);
+ [[nodiscard]] TensorRead read_group(std::span<const TensorDraw>, std::span<TensorFragment>, std::stop_token);
  struct State;
  std::unique_ptr<State> state_;
 };

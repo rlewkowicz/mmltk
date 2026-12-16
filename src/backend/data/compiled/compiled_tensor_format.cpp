@@ -51,7 +51,7 @@ Split split_id(std::string_view name) {
 }
 Digest header_digest(Header header) {
  header.header_sha256 = {};
- std::array<std::uint8_t,width<Header>()> bytes{};
+ std::array<std::uint8_t, width<Header>()> bytes{};
  project(bytes, header);
  return common::io::sha256_bytes(bytes);
 }
@@ -91,8 +91,8 @@ void encode_targets(const NumericIdentity& sample, const ImageAnnotations& annot
  if (source.instances != annotations.labels.size() || source.runs != annotations.runs.size() || source.joints != annotations.joints.size())
   throw std::invalid_argument("tensor source and target counts differ");
  const auto layout = annotation_layout(source.instances, source.runs, source.joints);
- if (payload.size()!=compiled_align_up(target_bytes(source), alignment)) throw std::logic_error("tensor columns exceed planned extent");
- std::ranges::fill(payload,0);
+ if (payload.size() != compiled_align_up(target_bytes(source), alignment)) throw std::logic_error("tensor columns exceed planned extent");
+ std::ranges::fill(payload, 0);
  project(payload, sample);
  const auto data = std::span(payload).subspan(width<NumericIdentity>());
  const auto encode = [&]<class T>(std::size_t offset, std::span<const T> values) {

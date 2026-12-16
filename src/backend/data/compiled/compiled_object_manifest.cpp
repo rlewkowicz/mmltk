@@ -11,25 +11,25 @@
 namespace mmltk::backend::data::tensor {
 namespace {
 namespace fs = std::filesystem;
+using common::io::sha256_bytes;
 using common::math::checked_add;
 using common::math::checked_cast;
 using common::math::checked_multiply;
-using common::io::sha256_bytes;
 using Cancellation = common::concurrency::CancellationObservation;
 void require(bool condition, const char* error) {
  if (!condition) throw std::runtime_error(error);
 }
-std::size_t size_of(std::size_t count, std::size_t stride) {
- return checked_multiply(count, stride, "tensor record count overflow");
-}
-template<class T> void store(std::span<std::uint8_t> destination, const std::vector<T>& values) {
+std::size_t size_of(std::size_t count, std::size_t stride) { return checked_multiply(count, stride, "tensor record count overflow"); }
+template <class T>
+void store(std::span<std::uint8_t> destination, const std::vector<T>& values) {
  if (destination.size() != size_of(values.size(), width<T>())) throw std::logic_error("tensor encoding extent mismatch");
  for (const T& value : values) {
   project(destination, value);
   destination = destination.subspan(width<T>());
  }
 }
-template<class T> void load(std::span<const std::uint8_t> source, std::vector<T>& values, Cancellation stop = {}) {
+template <class T>
+void load(std::span<const std::uint8_t> source, std::vector<T>& values, Cancellation stop = {}) {
  require(source.size() % width<T>() == 0, "misaligned tensor metadata");
  values.reserve(source.size() / width<T>());
  while (!source.empty()) {
@@ -46,7 +46,10 @@ struct Cursor final {
   bytes = bytes.subspan(count);
   return result;
  }
- template<class T> T record() { return decode<T>(take(width<T>())); }
+ template <class T>
+ T record() {
+  return decode<T>(take(width<T>()));
+ }
 };
 Digest coordinator_digest(Coordinator header, std::span<const std::uint8_t> body) {
  header.checksum = {};
@@ -60,12 +63,8 @@ Digest coordinator_digest(Coordinator header, std::span<const std::uint8_t> body
 void check_zero(std::span<const std::uint8_t> bytes) {
  require(std::ranges::all_of(bytes, [](auto byte) { return byte == 0; }), "tensor reserved or padding bytes changed");
 }
-std::uint32_t resize_flag(const Coordinator& control) {
- return static_cast<std::uint32_t>(control.resize);
-}
-std::uint64_t image_stride(const Coordinator& control) {
- return size_of(size_of(control.width, control.height), 3 * sizeof(float));
-}
+std::uint32_t resize_flag(const Coordinator& control) { return static_cast<std::uint32_t>(control.resize); }
+std::uint64_t image_stride(const Coordinator& control) { return size_of(size_of(control.width, control.height), 3 * sizeof(float)); }
 }  // namespace
 const Membership& Manifest::membership(Split split) const {
  const auto found = std::ranges::find(splits, split, &Membership::split);
@@ -73,32 +72,31 @@ const Membership& Manifest::membership(Split split) const {
  return *found;
 }
 std::size_t Manifest::coordinator_bytes(std::size_t catalog_bytes, std::size_t splits, std::size_t slots, std::span<const fs::path> paths) {
- std::size_t bytes=width<Coordinator>();
- const auto charge=[&](std::size_t amount) { bytes=checked_add(bytes,amount,"tensor coordinator footprint overflow"); };
+ std::size_t bytes = width<Coordinator>();
+ const auto charge = [&](std::size_t amount) { bytes = checked_add(bytes, amount, "tensor coordinator footprint overflow"); };
  charge(catalog_bytes);
- charge(size_of(splits,width<Membership>()));
- charge(size_of(slots,width<Locator>()));
- charge(size_of(paths.size(),width<Member>()));
- for (const auto& path:paths) charge(path.native().size());
+ charge(size_of(splits, width<Membership>()));
+ charge(size_of(slots, width<Locator>()));
+ charge(size_of(paths.size(), width<Member>()));
+ for (const auto& path : paths) charge(path.native().size());
  return bytes;
 }
 std::uint64_t Manifest::member_charge(std::uint64_t bytes, CompileBackend backend) {
- return checked_add(bytes,backend==CompileBackend::RawRegion ? 4*PAGE_SIZE : 0,"tensor member cost overflow");
+ return checked_add(bytes, backend == CompileBackend::RawRegion ? 4 * PAGE_SIZE : 0, "tensor member cost overflow");
 }
 std::uint64_t Manifest::minimum_bytes(const Destinations& targets, std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t splits, std::size_t images, std::size_t stride) {
- auto bytes=targets.require_population(images,stride);
+ auto bytes = targets.require_population(images, stride);
  std::vector<fs::path> paths;
  paths.reserve(targets.targets().size());
- for (const auto& target:targets.targets()) {
-  paths.push_back(member_path(target,{}));
+ for (const auto& target : targets.targets()) {
+  paths.push_back(member_path(target, {}));
   // Even an empty shard stores its semantic digest. Bound the remaining
   // row tables jointly until exact placement and label lengths are known.
-  const auto minimum=checked_add(ShardIndex::fixed_bytes(catalog_bytes,semantic_bytes,target.alignment),
-    ShardIndex::table_bytes(0,target.alignment,true),"tensor empty shard overflow");
-  bytes=checked_add(bytes,member_charge(minimum,target.backend),"tensor shard footprint overflow");
+  const auto minimum = checked_add(ShardIndex::fixed_bytes(catalog_bytes, semantic_bytes, target.alignment), ShardIndex::table_bytes(0, target.alignment, true), "tensor empty shard overflow");
+  bytes = checked_add(bytes, member_charge(minimum, target.backend), "tensor shard footprint overflow");
  }
- bytes=checked_add(bytes,ShardIndex::table_bytes(images,PAGE_SIZE,false),"tensor table footprint overflow");
- return checked_add(bytes,compiled_align_up(coordinator_bytes(catalog_bytes,splits,images,paths),PAGE_SIZE),"tensor coordinator overflow");
+ bytes = checked_add(bytes, ShardIndex::table_bytes(images, PAGE_SIZE, false), "tensor table footprint overflow");
+ return checked_add(bytes, compiled_align_up(coordinator_bytes(catalog_bytes, splits, images, paths), PAGE_SIZE), "tensor coordinator overflow");
 }
 void Manifest::plan() {
  control.split_count = checked_cast<std::uint16_t>(splits.size(), "too many tensor splits");
@@ -106,34 +104,34 @@ void Manifest::plan() {
  control.sample_count = locations.size();
  control.catalog_bytes = checked_cast<std::uint32_t>(catalog.size(), "tensor catalog limit");
  control.catalog_sha256 = sha256_bytes(catalog);
- if (members.size()!=paths.size()) throw std::logic_error("tensor member path count differs");
- control.bytes=coordinator_bytes(catalog.size(),splits.size(),locations.size(),paths);
- control.object_bytes=compiled_align_up(control.bytes,PAGE_SIZE);
- for (std::size_t i=0;i<members.size();++i) {
-  members[i].path_bytes=checked_cast<std::uint32_t>(paths[i].native().size(),"tensor path length");
-  control.object_bytes=checked_add(control.object_bytes,member_charge(members[i].bytes,control.backend),"tensor footprint overflow");
+ if (members.size() != paths.size()) throw std::logic_error("tensor member path count differs");
+ control.bytes = coordinator_bytes(catalog.size(), splits.size(), locations.size(), paths);
+ control.object_bytes = compiled_align_up(control.bytes, PAGE_SIZE);
+ for (std::size_t i = 0; i < members.size(); ++i) {
+  members[i].path_bytes = checked_cast<std::uint32_t>(paths[i].native().size(), "tensor path length");
+  control.object_bytes = checked_add(control.object_bytes, member_charge(members[i].bytes, control.backend), "tensor footprint overflow");
  }
 }
 Bytes Manifest::encode() {
- if (control.split_count!=splits.size() || control.shards!=members.size() || control.sample_count!=locations.size() ||
-     control.catalog_bytes!=catalog.size() || paths.size()!=members.size() || control.bytes>COMPILED_METADATA_CAPACITY)
+ if (control.split_count != splits.size() || control.shards != members.size() || control.sample_count != locations.size() || control.catalog_bytes != catalog.size() ||
+     paths.size() != members.size() || control.bytes > COMPILED_METADATA_CAPACITY)
   throw std::logic_error("tensor manifest changed after planning");
  Bytes bytes;
  bytes.reserve(control.bytes);
  bytes.resize(width<Coordinator>());
  bytes.insert(bytes.end(), catalog.begin(), catalog.end());
  for (const auto& split : splits) append(bytes, split);
- std::uint64_t charge=compiled_align_up(control.bytes,PAGE_SIZE);
+ std::uint64_t charge = compiled_align_up(control.bytes, PAGE_SIZE);
  for (std::size_t i = 0; i < members.size(); ++i) {
   const auto& path = paths[i].native();
   const auto& member = members[i];
-  if (member.path_bytes!=path.size()) throw std::logic_error("tensor path changed after planning");
+  if (member.path_bytes != path.size()) throw std::logic_error("tensor path changed after planning");
   append(bytes, member);
   bytes.insert(bytes.end(), path.begin(), path.end());
-  charge=checked_add(charge,member_charge(member.bytes,control.backend),"tensor footprint overflow");
+  charge = checked_add(charge, member_charge(member.bytes, control.backend), "tensor footprint overflow");
  }
  for (const auto& location : locations) append(bytes, location);
- if (control.bytes!=bytes.size() || control.object_bytes!=charge) throw std::logic_error("tensor manifest footprint changed");
+ if (control.bytes != bytes.size() || control.object_bytes != charge) throw std::logic_error("tensor manifest footprint changed");
  control.checksum = coordinator_digest(control, std::span(bytes).subspan(width<Coordinator>()));
  project(bytes, control);
  return bytes;
@@ -143,21 +141,20 @@ Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellatio
  Manifest result;
  auto& c = result.control;
  c = cursor.record<Coordinator>();
- require(c.tag == coordinator_magic && c.version == kTensorVersion && c.bytes == bytes.size() && c.bytes <= COMPILED_METADATA_CAPACITY &&
-  c.object != Uuid{} && c.generation && c.object_bytes <= kTensorObjectBudget && c.shards && c.shards <= kMaxTensorShards && c.split_count && c.split_count <= 3 &&
-  c.catalog_bytes && c.catalog_bytes <= COMPILED_CATALOG_LIMIT && c.sample_count && c.sample_count <= UINT32_MAX &&
-  frameworks::reflection::enum_contains(c.backend) && c.width && c.width <= MAX_IMAGE_EXTENT && c.height && c.height <= MAX_IMAGE_EXTENT &&
-  c.resize <= static_cast<std::uint8_t>(imaging::resample::ImageResizeMode::Letterbox) &&
-  c.checksum == coordinator_digest(c, cursor.bytes), "invalid or changed tensor coordinator");
+ require(c.tag == coordinator_magic && c.version == kTensorVersion && c.bytes == bytes.size() && c.bytes <= COMPILED_METADATA_CAPACITY && c.object != Uuid{} && c.generation &&
+          c.object_bytes <= kTensorObjectBudget && c.shards && c.shards <= kMaxTensorShards && c.split_count && c.split_count <= 3 && c.catalog_bytes && c.catalog_bytes <= COMPILED_CATALOG_LIMIT &&
+          c.sample_count && c.sample_count <= UINT32_MAX && frameworks::reflection::enum_contains(c.backend) && c.width && c.width <= MAX_IMAGE_EXTENT && c.height && c.height <= MAX_IMAGE_EXTENT &&
+          c.resize <= static_cast<std::uint8_t>(imaging::resample::ImageResizeMode::Letterbox) && c.checksum == coordinator_digest(c, cursor.bytes),
+  "invalid or changed tensor coordinator");
  const auto catalog = cursor.take(c.catalog_bytes);
  require(sha256_bytes(catalog) == c.catalog_sha256, "tensor catalog identity mismatch");
  result.catalog.assign(catalog.begin(), catalog.end());
  std::uint64_t first = 0;
  for (std::uint32_t i = 0; i < c.split_count; ++i) {
   const auto s = cursor.record<Membership>();
-  require(frameworks::reflection::enum_contains(s.split) && !s.reserved && s.first == first && s.images && s.images <= s.slots &&
-   s.max_instances <= UINT16_MAX && s.max_labels % sizeof(RLEPair) == 0 &&
-   std::ranges::find(result.splits, s.split, &Membership::split) == result.splits.end(), "invalid tensor split directory");
+  require(frameworks::reflection::enum_contains(s.split) && !s.reserved && s.first == first && s.images && s.images <= s.slots && s.max_instances <= UINT16_MAX &&
+           s.max_labels % sizeof(RLEPair) == 0 && std::ranges::find(result.splits, s.split, &Membership::split) == result.splits.end(),
+   "invalid tensor split directory");
   first = extent_end(first, s.slots, c.sample_count);
   result.splits.push_back(s);
  }
@@ -165,15 +162,17 @@ Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellatio
  std::uint64_t charge = compiled_align_up(c.bytes, PAGE_SIZE);
  for (std::uint32_t i = 0; i < c.shards; ++i) {
   const auto m = cursor.record<Member>();
-  require(m.filesystem!=Uuid{} && m.bytes && (intent ? m.file==common::io::FileSnapshot{} : (c.backend==CompileBackend::File && m.file.inode && m.file.bytes==m.bytes) ||
-          (c.backend==CompileBackend::RawRegion && m.file==common::io::FileSnapshot{})), "invalid tensor storage identity");
+  require(m.filesystem != Uuid{} && m.bytes &&
+           (intent ? m.file == common::io::FileSnapshot{}
+                   : (c.backend == CompileBackend::File && m.file.inode && m.file.bytes == m.bytes) || (c.backend == CompileBackend::RawRegion && m.file == common::io::FileSnapshot{})),
+   "invalid tensor storage identity");
   require(m.shard != Uuid{} && (intent ? m.header == Digest{} : m.header != Digest{}) && m.path_bytes && m.path_bytes <= frameworks::reflection::kMaximumPathBytes &&
-   std::ranges::none_of(result.members, [&](const Member& previous) { return previous.shard == m.shard || previous.filesystem == m.filesystem; }),
+           std::ranges::none_of(result.members, [&](const Member& previous) { return previous.shard == m.shard || previous.filesystem == m.filesystem; }),
    "duplicate or invalid tensor member");
   const auto name = cursor.take(m.path_bytes);
   result.paths.emplace_back(std::string(name.begin(), name.end()));
   result.members.push_back(m);
-  charge = extent_end(charge, member_charge(m.bytes,c.backend), c.object_bytes);
+  charge = extent_end(charge, member_charge(m.bytes, c.backend), c.object_bytes);
  }
  require(charge == c.object_bytes && cursor.bytes.size() == size_of(c.sample_count, width<Locator>()), "tensor footprint or locator length differs");
  if (!shard_rows) {
@@ -198,42 +197,38 @@ Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellatio
  return result;
 }
 namespace {
-template<class Visit>
+template <class Visit>
 void row_tables(std::size_t rows, bool integrity, Visit visit) {
- visit(Kind::Sources,rows,width<SourceRecord>());
- visit(Kind::Samples,rows,width<Sample>());
- visit(Kind::TargetIndex,rows,width<Target>());
- if (integrity) visit(Kind::Integrity,checked_add(size_of(rows,2),1,"tensor integrity count overflow"),width<Digest>());
+ visit(Kind::Sources, rows, width<SourceRecord>());
+ visit(Kind::Samples, rows, width<Sample>());
+ visit(Kind::TargetIndex, rows, width<Target>());
+ if (integrity) visit(Kind::Integrity, checked_add(size_of(rows, 2), 1, "tensor integrity count overflow"), width<Digest>());
 }
-std::size_t directory_end(std::size_t alignment) {
- return compiled_align_up(checked_add(alignment,size_of(Header{}.directory_count,width<Section>()),"tensor directory overflow"),alignment);
-}
-}
+std::size_t directory_end(std::size_t alignment) { return compiled_align_up(checked_add(alignment, size_of(Header{}.directory_count, width<Section>()), "tensor directory overflow"), alignment); }
+}  // namespace
 std::size_t ShardIndex::fixed_bytes(std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t alignment) {
- const auto metadata=checked_add(directory_end(alignment),compiled_align_up(catalog_bytes,alignment),"tensor catalog extent overflow");
- return checked_add(metadata,compiled_align_up(semantic_bytes,alignment),"tensor semantics extent overflow");
+ const auto metadata = checked_add(directory_end(alignment), compiled_align_up(catalog_bytes, alignment), "tensor catalog extent overflow");
+ return checked_add(metadata, compiled_align_up(semantic_bytes, alignment), "tensor semantics extent overflow");
 }
 std::size_t ShardIndex::table_bytes(std::size_t rows, std::size_t alignment, bool integrity) {
  std::size_t total{};
- row_tables(rows,integrity,[&](Kind,std::size_t count,std::size_t pitch) {
-  total=checked_add(total,compiled_align_up(size_of(count,pitch),alignment),"tensor row tables overflow");
- });
+ row_tables(rows, integrity, [&](Kind, std::size_t count, std::size_t pitch) { total = checked_add(total, compiled_align_up(size_of(count, pitch), alignment), "tensor row tables overflow"); });
  return total;
 }
 std::size_t ShardIndex::row_growth(std::size_t image_bytes, std::size_t numeric_bytes) const {
- const auto rows=samples.size();
- const auto alignment=header.alignment;
+ const auto rows = samples.size();
+ const auto alignment = header.alignment;
  // Charge the semantic digest to the first row only on populated shards.
- const auto previous=rows ? table_bytes(rows,alignment,true) : 0;
- const auto tables=table_bytes(checked_add(rows,1,"tensor row count overflow"),alignment,true);
- const auto payload=checked_add(compiled_align_up(image_bytes,alignment),compiled_align_up(numeric_bytes,alignment),"tensor row extent overflow");
- return checked_add(tables-previous,payload,"tensor row footprint overflow");
+ const auto previous = rows ? table_bytes(rows, alignment, true) : 0;
+ const auto tables = table_bytes(checked_add(rows, 1, "tensor row count overflow"), alignment, true);
+ const auto payload = checked_add(compiled_align_up(image_bytes, alignment), compiled_align_up(numeric_bytes, alignment), "tensor row extent overflow");
+ return checked_add(tables - previous, payload, "tensor row footprint overflow");
 }
 void ShardIndex::layout(std::size_t catalog_bytes, std::size_t semantic_bytes, std::uint64_t stride) {
  const auto alignment = header.alignment;
  const auto count = samples.size();
  require(count <= (UINT32_MAX - 1) / 2 && count == sources.size() && count == targets.size(), "tensor sample or integrity count overflow");
- header.directory_offset=alignment;
+ header.directory_offset = alignment;
  header.sample_count = count;
  auto cursor = directory_end(alignment);
  const auto add = [&](Kind kind, Type type, std::size_t n, std::size_t pitch, std::size_t useful, std::size_t storage) {
@@ -246,7 +241,7 @@ void ShardIndex::layout(std::size_t catalog_bytes, std::size_t semantic_bytes, s
   add(kind, Type::Record, n, pitch, bytes, bytes);
  };
  fixed(Kind::Catalog, catalog_bytes, 1);
- row_tables(count,true,fixed);
+ row_tables(count, true, fixed);
  checksums.resize(section(Kind::Integrity).count);
  require(cursor <= COMPILED_METADATA_CAPACITY, "tensor shard metadata exceeds capacity");
  header.sample_index_offset = section(Kind::Samples).offset;
@@ -308,11 +303,11 @@ ShardIndex ShardIndex::read(const BlockTarget& target, const Coordinator& c, std
  ShardIndex index;
  auto& h = index.header;
  h = decode<Header>(prefix);
- require(h.tag == magic && h.version == kTensorVersion && h.header_bytes == width<Header>() && h.endian_tag == Header{}.endian_tag && h.flags == resize_flag(c) &&
-  h.object == c.object && h.generation == c.generation && h.shard == member.shard && h.object_bytes == member.bytes && h.catalog_sha256 == c.catalog_sha256 &&
-  h.header_sha256 == member.header && header_digest(h) == member.header && h.alignment == member.alignment && h.directory_offset == h.alignment &&
-  h.directory_count == index.sections.size() && h.directory_stride == width<Section>() && h.sample_count <= c.sample_count &&
-  h.sample_count <= (UINT32_MAX - 1) / 2 && h.sample_stride == width<Sample>(), "tensor shard header or generation mismatch");
+ require(h.tag == magic && h.version == kTensorVersion && h.header_bytes == width<Header>() && h.endian_tag == Header{}.endian_tag && h.flags == resize_flag(c) && h.object == c.object &&
+          h.generation == c.generation && h.shard == member.shard && h.object_bytes == member.bytes && h.catalog_sha256 == c.catalog_sha256 && h.header_sha256 == member.header &&
+          header_digest(h) == member.header && h.alignment == member.alignment && h.directory_offset == h.alignment && h.directory_count == index.sections.size() &&
+          h.directory_stride == width<Section>() && h.sample_count <= c.sample_count && h.sample_count <= (UINT32_MAX - 1) / 2 && h.sample_stride == width<Sample>(),
+  "tensor shard header or generation mismatch");
  check_zero(h.reserved);
  std::array<std::uint8_t, Header{}.directory_count * width<Section>()> directory{};
  target.read(h.directory_offset, directory, stop);
@@ -320,27 +315,27 @@ ShardIndex ShardIndex::read(const BlockTarget& target, const Coordinator& c, std
  for (std::size_t i = 0; i < index.sections.size(); ++i) {
   auto& s = index.sections[i];
   s = decode<Section>(std::span(directory).subspan(i * width<Section>()));
-  require(section_index(s.kind) == i && s.offset == offset && s.padded_bytes % h.alignment == 0 && s.padded_bytes >= s.useful_bytes && !s.flags,
-   "misordered or overlapping tensor sections");
+  require(section_index(s.kind) == i && s.offset == offset && s.padded_bytes % h.alignment == 0 && s.padded_bytes >= s.useful_bytes && !s.flags, "misordered or overlapping tensor sections");
   offset = extent_end(s.offset, s.padded_bytes, member.bytes);
-  if (s.kind < Kind::Images) require(s.type == Type::Record && s.padded_bytes == compiled_align_up(s.useful_bytes, h.alignment) &&
-   size_of(s.count, s.stride) == s.useful_bytes, "tensor index section size mismatch");
-  else require(s.sha256 == index.section(Kind::Integrity).sha256, "tensor checksum table identity mismatch");
+  if (s.kind < Kind::Images)
+   require(s.type == Type::Record && s.padded_bytes == compiled_align_up(s.useful_bytes, h.alignment) && size_of(s.count, s.stride) == s.useful_bytes, "tensor index section size mismatch");
+  else
+   require(s.sha256 == index.section(Kind::Integrity).sha256, "tensor checksum table identity mismatch");
  }
  const auto& images = index.section(Kind::Images);
  const auto& labels = index.section(Kind::Targets);
  const auto& semantics = index.section(Kind::Semantics);
- require(offset == member.bytes && h.sample_index_offset == index.section(Kind::Samples).offset && images.offset <= std::min(remaining, COMPILED_METADATA_CAPACITY) &&
-  images.type == Type::Float32 && images.count <= h.sample_count && images.stride == compiled_align_up(image_stride(c), h.alignment) &&
-  images.useful_bytes == size_of(images.count, image_stride(c)) && images.padded_bytes == size_of(images.count, images.stride) &&
-  labels.type == Type::TargetColumns && labels.count == images.count && !labels.stride &&
-  semantics.type == Type::KeypointTable && semantics.count == 1 && !semantics.stride && semantics.useful_bytes &&
-  semantics.padded_bytes == compiled_align_up(semantics.useful_bytes, h.alignment), "invalid tensor section structure");
+ require(offset == member.bytes && h.sample_index_offset == index.section(Kind::Samples).offset && images.offset <= std::min(remaining, COMPILED_METADATA_CAPACITY) && images.type == Type::Float32 &&
+          images.count <= h.sample_count && images.stride == compiled_align_up(image_stride(c), h.alignment) && images.useful_bytes == size_of(images.count, image_stride(c)) &&
+          images.padded_bytes == size_of(images.count, images.stride) && labels.type == Type::TargetColumns && labels.count == images.count && !labels.stride &&
+          semantics.type == Type::KeypointTable && semantics.count == 1 && !semantics.stride && semantics.useful_bytes &&
+          semantics.padded_bytes == compiled_align_up(semantics.useful_bytes, h.alignment),
+  "invalid tensor section structure");
  Bytes metadata(images.offset);
  target.read(0, metadata, stop);
- require(std::ranges::equal(std::span(metadata).first(prefix.size()), prefix) &&
-  std::ranges::equal(std::span(metadata).subspan(h.directory_offset, directory.size()), directory) &&
-  sha256_bytes(std::span(metadata).subspan(prefix.size())) == h.metadata_sha256, "tensor metadata checksum mismatch");
+ require(std::ranges::equal(std::span(metadata).first(prefix.size()), prefix) && std::ranges::equal(std::span(metadata).subspan(h.directory_offset, directory.size()), directory) &&
+          sha256_bytes(std::span(metadata).subspan(prefix.size())) == h.metadata_sha256,
+  "tensor metadata checksum mismatch");
  check_zero(std::span(metadata).subspan(prefix.size(), h.directory_offset - prefix.size()));
  const auto start = h.directory_offset + directory.size();
  check_zero(std::span(metadata).subspan(start, index.section(Kind::Catalog).offset - start));
@@ -370,33 +365,31 @@ Selection ShardIndex::select(const Locator& locator, const Coordinator& c) const
  const auto& labels = section(Kind::Targets);
  const auto& semantics = section(Kind::Semantics);
  require(locator.status == 1 && sample.status == 1 && sample.sample_id == locator.sample_id && sample.split == locator.split &&
-  sample.source_string_offset == section(Kind::Sources).offset + row * width<SourceRecord>() + width<Source>() &&
-  sample.source_string_bytes && sample.source_string_bytes <= facts.name.size() &&
-  sample.width == c.width && sample.height == c.height && sample.channels == 3 && sample.dtype == Sample{}.dtype &&
-  sample.layout == Sample{}.layout && sample.channel_order == Sample{}.channel_order && sample.flags == Sample{}.flags &&
-  sample.row_stride == 4ULL * c.width && sample.plane_stride == sample.row_stride * c.height && sample.original_width && sample.original_height &&
-  sample.image_useful_bytes == image_stride(c) && sample.image_padded_bytes == pixels.stride && sample.image_offset >= pixels.offset &&
-  (sample.image_offset - pixels.offset) % pixels.stride == 0 && sample.target_index_count == 1 &&
-  sample.target_index_offset == section(Kind::TargetIndex).offset + row * width<Target>() && sample.integrity_index == row * 2 &&
-  target.kind == 1 && !target.flags && target.offset >= labels.offset && !(target.offset % alignment) &&
-  target.count == target_bytes(facts.source) && target.padded_bytes == compiled_align_up(target.count, alignment), "invalid selected tensor extent");
+          sample.source_string_offset == section(Kind::Sources).offset + row * width<SourceRecord>() + width<Source>() && sample.source_string_bytes &&
+          sample.source_string_bytes <= facts.name.size() && sample.width == c.width && sample.height == c.height && sample.channels == 3 && sample.dtype == Sample{}.dtype &&
+          sample.layout == Sample{}.layout && sample.channel_order == Sample{}.channel_order && sample.flags == Sample{}.flags && sample.row_stride == 4ULL * c.width &&
+          sample.plane_stride == sample.row_stride * c.height && sample.original_width && sample.original_height && sample.image_useful_bytes == image_stride(c) &&
+          sample.image_padded_bytes == pixels.stride && sample.image_offset >= pixels.offset && (sample.image_offset - pixels.offset) % pixels.stride == 0 && sample.target_index_count == 1 &&
+          sample.target_index_offset == section(Kind::TargetIndex).offset + row * width<Target>() && sample.integrity_index == row * 2 && target.kind == 1 && !target.flags &&
+          target.offset >= labels.offset && !(target.offset % alignment) && target.count == target_bytes(facts.source) && target.padded_bytes == compiled_align_up(target.count, alignment),
+  "invalid selected tensor extent");
  check_zero(sample.reserved);
  check_zero(std::span(facts.name).subspan(sample.source_string_bytes));
  (void)extent_end(sample.image_offset, sample.image_padded_bytes, pixels.offset + pixels.padded_bytes);
  (void)extent_end(target.offset, target.padded_bytes, labels.offset + labels.padded_bytes);
- return {locator, sample, {facts.source, sample.sample_id, sample.original_width, sample.original_height},
+ return {
+  locator, sample, {facts.source, sample.sample_id, sample.original_width, sample.original_height},
   {locator.shard, sample.image_offset, sample.image_useful_bytes, sample.image_padded_bytes, checksums.at(sample.integrity_index)},
   {locator.shard, target.offset, target.count, target.padded_bytes, checksums.at(sample.integrity_index + 1)},
-  {locator.shard, semantics.offset, semantics.useful_bytes, semantics.padded_bytes, checksums.back()}};
+  {locator.shard, semantics.offset, semantics.useful_bytes, semantics.padded_bytes, checksums.back()}
+ };
 }
-Manifest::BindingError::BindingError(const char* message, Manifest&& decoded)
- : std::runtime_error(message), generation(decoded.control.generation), paths(std::move(decoded.paths)) {}
+Manifest::BindingError::BindingError(const char* message, Manifest&& decoded) : std::runtime_error(message), generation(decoded.control.generation), paths(std::move(decoded.paths)) {}
 LiveManifest::LiveManifest(fs::path root, common::io::FileHandle file, Cancellation stop)
- : root_(std::move(root)), file_(std::move(file)), snapshot_(common::io::FileSnapshot::Read(file_.get(), root_ / coordinator_name)) {
+    : root_(std::move(root)), file_(std::move(file)), snapshot_(common::io::FileSnapshot::Read(file_.get(), root_ / coordinator_name)) {
  throw_if_compiled_validation_cancelled(0, stop);
  struct stat status{};
- require(!::fstat(file_.get(), &status) && status.st_nlink == 1 && !fs::is_symlink(root_ / coordinator_name),
-         "tensor split must reference its unique local coordinator");
+ require(!::fstat(file_.get(), &status) && status.st_nlink == 1 && !fs::is_symlink(root_ / coordinator_name), "tensor split must reference its unique local coordinator");
  require(snapshot_.bytes <= COMPILED_METADATA_CAPACITY && snapshot_.bytes >= width<Coordinator>(), "tensor coordinator length exceeds bounds");
  {
   Bytes metadata(snapshot_.bytes);
@@ -412,9 +405,7 @@ LiveManifest::LiveManifest(fs::path root, common::io::FileHandle file, Cancellat
   }
   catalog_ = std::make_shared<const catalog::ClassCatalog>(decode_compiled_catalog(std::as_bytes(std::span(manifest_.catalog))));
   require_unchanged();
- } catch (const std::exception& error) {
-  throw Manifest::BindingError(error.what(), std::move(manifest_));
- }
+ } catch (const std::exception& error) { throw Manifest::BindingError(error.what(), std::move(manifest_)); }
  throw_if_compiled_validation_cancelled(0, stop);
 }
 std::shared_ptr<const LiveManifest> LiveManifest::open(const fs::path& root, Cancellation stop) {
@@ -439,9 +430,8 @@ Split LiveManifest::split(const fs::path& name) const {
 bool LiveManifest::matches(const fs::path& name, Split id) const {
  const auto& member = manifest_.membership(id);
  const auto ordinal = static_cast<std::size_t>(&member - manifest_.splits.data());
- return name.filename() == path(id).filename() && common::io::FileSnapshot::ReadSymbolicLink(name) == links_.at(ordinal) &&
-        fs::read_symlink(name) == coordinator_name && !fs::is_symlink(name.parent_path() / coordinator_name) &&
-        common::io::FileSnapshot::ReadIfRegular(name) == snapshot_;
+ return name.filename() == path(id).filename() && common::io::FileSnapshot::ReadSymbolicLink(name) == links_.at(ordinal) && fs::read_symlink(name) == coordinator_name &&
+        !fs::is_symlink(name.parent_path() / coordinator_name) && common::io::FileSnapshot::ReadIfRegular(name) == snapshot_;
 }
 Object::Generation::Generation(std::shared_ptr<const LiveManifest> admitted, Cancellation stop) : live(std::move(admitted)) {
  const auto& manifest = live->manifest();
@@ -460,8 +450,7 @@ Object::Generation::Generation(std::shared_ptr<const LiveManifest> admitted, Can
  }
  throw_if_compiled_validation_cancelled(0, stop);
 }
-Object::Object(std::shared_ptr<const Generation> generation, const fs::path& path, Split split)
- : path_(path), generation_(std::move(generation)), split_(split) {
+Object::Object(std::shared_ptr<const Generation> generation, const fs::path& path, Split split) : path_(path), generation_(std::move(generation)), split_(split) {
  project(identity_, manifest().control.checksum);
  project(std::span(identity_).subspan(width<Digest>()), split_);
 }
@@ -479,82 +468,79 @@ std::shared_ptr<const Object> Object::open(const fs::path& path, Cancellation st
  return index(std::move(live), path, stop);
 }
 bool Manifest::same_attempt(const Manifest& other) const noexcept {
- if (control.backend!=other.control.backend || control.object!=other.control.object ||
-     control.generation!=other.control.generation || paths!=other.paths || members.size()!=other.members.size()) return false;
- for (std::size_t i=0;i<members.size();++i) {
-  const auto& a=members[i];
-  const auto& b=other.members[i];
-  if (a.shard!=b.shard || a.base!=b.base || a.bytes!=b.bytes || a.filesystem!=b.filesystem || a.alignment!=b.alignment) return false;
-  if (a.header!=Digest{} && b.header!=Digest{} && (a.header!=b.header || a.file!=b.file)) return false;
+ if (control.backend != other.control.backend || control.object != other.control.object || control.generation != other.control.generation || paths != other.paths ||
+     members.size() != other.members.size())
+  return false;
+ for (std::size_t i = 0; i < members.size(); ++i) {
+  const auto& a = members[i];
+  const auto& b = other.members[i];
+  if (a.shard != b.shard || a.base != b.base || a.bytes != b.bytes || a.filesystem != b.filesystem || a.alignment != b.alignment) return false;
+  if (a.header != Digest{} && b.header != Digest{} && (a.header != b.header || a.file != b.file)) return false;
  }
  return true;
 }
 void Manifest::verify_rows(std::span<const ShardIndex> indexes, Cancellation stop) const {
- const auto& c=control;
- require(indexes.size()==c.shards,"tensor producer shard count mismatch");
+ const auto& c = control;
+ require(indexes.size() == c.shards, "tensor producer shard count mismatch");
  // Coordinator traversal and shard rows both follow source order. Counters
  // prove one-to-one membership and non-overlap without a second locator map.
- struct Position { std::uint64_t row{}, images{}, targets{}, useful{}; };
+ struct Position {
+  std::uint64_t row{}, images{}, targets{}, useful{};
+ };
  std::vector<Position> positions(c.shards);
  for (const auto& split : splits) {
   std::uint32_t active{}, max_labels{}, max_instances{};
-  for (std::uint32_t slot=0;slot<split.slots;++slot) {
-   throw_if_compiled_validation_cancelled(slot,stop);
-   const auto& location=locations[split.first+slot];
-   require(location.shard<c.shards && location.sample_id==slot && location.split==split.split && location.status<=1,
-           "invalid tensor split locator");
-   auto& position=positions[location.shard];
-   const auto& index=indexes[location.shard];
-   require(location.row==position.row++ && location.row<index.samples.size(),"duplicate or missing tensor row");
-   const auto& sample=index.samples[location.row];
-   const auto& source=index.sources[location.row].source;
-   const auto& record=index.sources[location.row];
-   require(source.has_image_id<=1 && source.annotation<=AnnotationSource::CoconutObjects365V2 &&
-           (source.has_image_id || (!source.image_id && source.annotation==AnnotationSource::Generic)) &&
-           sample.source_string_bytes && sample.source_string_bytes<=record.name.size() &&
-           sample.source_string_offset==index.section(Kind::Sources).offset+location.row*width<SourceRecord>()+width<Source>() &&
-           sample.integrity_index==location.row*2 &&
-           sample.target_index_offset==index.section(Kind::TargetIndex).offset+location.row*width<Target>(),
-           "invalid tensor source identity");
+  for (std::uint32_t slot = 0; slot < split.slots; ++slot) {
+   throw_if_compiled_validation_cancelled(slot, stop);
+   const auto& location = locations[split.first + slot];
+   require(location.shard < c.shards && location.sample_id == slot && location.split == split.split && location.status <= 1, "invalid tensor split locator");
+   auto& position = positions[location.shard];
+   const auto& index = indexes[location.shard];
+   require(location.row == position.row++ && location.row < index.samples.size(), "duplicate or missing tensor row");
+   const auto& sample = index.samples[location.row];
+   const auto& source = index.sources[location.row].source;
+   const auto& record = index.sources[location.row];
+   require(source.has_image_id <= 1 && source.annotation <= AnnotationSource::CoconutObjects365V2 && (source.has_image_id || (!source.image_id && source.annotation == AnnotationSource::Generic)) &&
+            sample.source_string_bytes && sample.source_string_bytes <= record.name.size() &&
+            sample.source_string_offset == index.section(Kind::Sources).offset + location.row * width<SourceRecord>() + width<Source>() && sample.integrity_index == location.row * 2 &&
+            sample.target_index_offset == index.section(Kind::TargetIndex).offset + location.row * width<Target>(),
+    "invalid tensor source identity");
    check_zero(std::span(record.name).subspan(sample.source_string_bytes));
    if (!location.status) {
-    const auto& target=index.targets[location.row];
-    require(sample.status==0 && sample.sample_id==slot && sample.split==split.split && !sample.image_offset &&
-            !sample.image_padded_bytes && !sample.image_useful_bytes && !sample.target_index_count &&
-            target.kind==1 && !target.flags && !target.offset && !target.count && !target.padded_bytes && !source.instances && !source.runs && !source.joints && !source.label_bytes,
-            "inactive tensor row carries payload");
+    const auto& target = index.targets[location.row];
+    require(sample.status == 0 && sample.sample_id == slot && sample.split == split.split && !sample.image_offset && !sample.image_padded_bytes && !sample.image_useful_bytes &&
+             !sample.target_index_count && target.kind == 1 && !target.flags && !target.offset && !target.count && !target.padded_bytes && !source.instances && !source.runs && !source.joints &&
+             !source.label_bytes,
+     "inactive tensor row carries payload");
     check_zero(sample.reserved);
     continue;
    }
-   const auto selected=index.select(location,c);
+   const auto selected = index.select(location, c);
    require(sample.original_width && sample.original_height, "tensor active row lacks geometry");
-   require(selected.image.offset==index.section(Kind::Images).offset+position.images &&
-           selected.targets.offset==index.section(Kind::Targets).offset+position.targets,
-           "overlapping or noncanonical tensor extents");
-   position.images+=selected.image.padded;
-   position.targets+=selected.targets.padded;
-   position.useful+=selected.targets.useful;
-   max_labels=std::max(max_labels,source.label_bytes);
-   max_instances=std::max(max_instances,static_cast<std::uint32_t>(source.instances));
+   require(selected.image.offset == index.section(Kind::Images).offset + position.images && selected.targets.offset == index.section(Kind::Targets).offset + position.targets,
+    "overlapping or noncanonical tensor extents");
+   position.images += selected.image.padded;
+   position.targets += selected.targets.padded;
+   position.useful += selected.targets.useful;
+   max_labels = std::max(max_labels, source.label_bytes);
+   max_instances = std::max(max_instances, static_cast<std::uint32_t>(source.instances));
    ++active;
   }
-  require(active==split.images && max_labels==split.max_labels && max_instances==split.max_instances,"tensor split counts differ");
+  require(active == split.images && max_labels == split.max_labels && max_instances == split.max_instances, "tensor split counts differ");
  }
- for (std::uint32_t i=0;i<c.shards;++i) {
-  const auto& index=indexes[i];
-  const auto& position=positions[i];
-  require(position.row==index.samples.size() && position.images==index.section(Kind::Images).padded_bytes &&
-          position.targets==index.section(Kind::Targets).padded_bytes && position.useful==index.section(Kind::Targets).useful_bytes,
-          "unreferenced tensor range");
+ for (std::uint32_t i = 0; i < c.shards; ++i) {
+  const auto& index = indexes[i];
+  const auto& position = positions[i];
+  require(position.row == index.samples.size() && position.images == index.section(Kind::Images).padded_bytes && position.targets == index.section(Kind::Targets).padded_bytes &&
+           position.useful == index.section(Kind::Targets).useful_bytes,
+   "unreferenced tensor range");
  }
 }
 std::shared_ptr<const Object> Object::view(const fs::path& path) const {
  require_unchanged();
  return std::shared_ptr<const Object>(new Object(generation_, path, live()->split(path)));
 }
-bool Object::matches(const fs::path& path) const {
- return live()->matches(path, split_);
-}
+bool Object::matches(const fs::path& path) const { return live()->matches(path, split_); }
 void Object::require_unchanged() const {
  live()->require_unchanged();
  if (path_ != live()->path(split_)) (void)live()->split(path_);
@@ -593,9 +579,11 @@ ImageEntry Object::entry(std::uint32_t slot, const Membership& split) const {
 FileHeader Object::header() const {
  const auto& c = manifest().control;
  const auto& split = membership();
- FileLayout layout{.num_slots=split.slots, .image_stride=image_stride(c), .max_label_bytes=split.max_labels, .catalog_bytes=c.catalog_bytes,
-  .index_offset=c.object_bytes, .total_size=c.object_bytes};
- auto result = make_file_header({split.images, c.width, c.height, 3, split.max_instances, layout.image_stride, static_cast<imaging::resample::ImageResizeMode>(c.resize)}, class_catalog()->names(), layout);
+ FileLayout layout{
+  .num_slots = split.slots, .image_stride = image_stride(c), .max_label_bytes = split.max_labels, .catalog_bytes = c.catalog_bytes, .index_offset = c.object_bytes, .total_size = c.object_bytes
+ };
+ auto result =
+  make_file_header({split.images, c.width, c.height, 3, split.max_instances, layout.image_stride, static_cast<imaging::resample::ImageResizeMode>(c.resize)}, class_catalog()->names(), layout);
  result.version = kTensorVersion;
  return result;
 }

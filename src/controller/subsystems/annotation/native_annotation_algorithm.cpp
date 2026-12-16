@@ -36,8 +36,7 @@ public:
  }
  void Open(const mmltk::frameworks::gpu::ImagePlaneView source, const VisualRegion crop, const VisualExtent target) override {
   crop_ = crop.valid() ? crop : VisualRegion{0U, 0U, source.descriptor.width, source.descriptor.height};
-  if (!source.valid() || source.descriptor.kind!=gpu::ImagePlaneKind::Clean ||
-      !target.valid() || !crop_.fits_within({source.descriptor.width,source.descriptor.height}))
+  if (!source.valid() || source.descriptor.kind != gpu::ImagePlaneKind::Clean || !target.valid() || !crop_.fits_within({source.descriptor.width, source.descriptor.height}))
    throw std::invalid_argument("Annotation requires a checked clean crop");
   target_ = target;
   source_ = source;
@@ -61,14 +60,13 @@ public:
   sample_host_->ensure_bytes(4);
   const auto x = std::min(static_cast<unsigned>(point.x * static_cast<float>(crop_.width) / static_cast<float>(target_.width)), crop_.width - 1U) + crop_.x;
   const auto y = std::min(static_cast<unsigned>(point.y * static_cast<float>(crop_.height) / static_cast<float>(target_.height)), crop_.height - 1U) + crop_.y;
-  const auto& descriptor=source_.descriptor;
-  const bool bgr=descriptor.format==gpu::ImageFormat::Bgr8 || descriptor.format==gpu::ImageFormat::PlanarBgr;
-  const unsigned stride=descriptor.plane_bytes ? 1U : descriptor.format==gpu::ImageFormat::Rgba8 ? 4U : 3U;
-  const auto* address=reinterpret_cast<const void*>(source_.data + y * descriptor.pitch_bytes + x * stride);
-  const auto status=descriptor.plane_bytes ? cudaMemcpy2D(sample_host_->data(),1,address,descriptor.plane_bytes,1,3,cudaMemcpyDeviceToHost)
-                                           : cudaMemcpy(sample_host_->data(),address,stride,cudaMemcpyDeviceToHost);
-  if (status != cudaSuccess)
-   throw std::runtime_error("Annotation color sample failed");
+  const auto& descriptor = source_.descriptor;
+  const bool bgr = descriptor.format == gpu::ImageFormat::Bgr8 || descriptor.format == gpu::ImageFormat::PlanarBgr;
+  const unsigned stride = descriptor.plane_bytes ? 1U : descriptor.format == gpu::ImageFormat::Rgba8 ? 4U : 3U;
+  const auto* address = reinterpret_cast<const void*>(source_.data + y * descriptor.pitch_bytes + x * stride);
+  const auto status = descriptor.plane_bytes ? cudaMemcpy2D(sample_host_->data(), 1, address, descriptor.plane_bytes, 1, 3, cudaMemcpyDeviceToHost)
+                                             : cudaMemcpy(sample_host_->data(), address, stride, cudaMemcpyDeviceToHost);
+  if (status != cudaSuccess) throw std::runtime_error("Annotation color sample failed");
   const auto* pixel = static_cast<const std::uint8_t*>(sample_host_->data());
   const float r = pixel[bgr ? 2 : 0] / 255.0F, g = pixel[1] / 255.0F, b = pixel[bgr ? 0 : 2] / 255.0F;
   const float high = std::max({r, g, b}), low = std::min({r, g, b}), delta = high - low;
@@ -207,17 +205,18 @@ private:
   auto& retained = *allocation;
   const bool initialize = retained.identity != clean.allocation.identity || retained.epoch != description.document_epoch || retained.width != clean.descriptor.width ||
                           retained.height != clean.descriptor.height || retained.semantic != semantic.allocation.identity;
-  if (source.descriptor.format!=gpu::ImageFormat::Rgba8) {
-   const auto crop=source.data+crop_.y*source.descriptor.pitch_bytes+crop_.x*(source.descriptor.plane_bytes ? 1U : 3U);
-   if (clean.descriptor.format==source.descriptor.format) {
-    if (clean.descriptor.plane_bytes!=source.descriptor.plane_bytes || clean.data!=crop || clean.descriptor.pitch_bytes!=source.descriptor.pitch_bytes || clean.descriptor.width!=crop_.width || clean.descriptor.height!=crop_.height)
+  if (source.descriptor.format != gpu::ImageFormat::Rgba8) {
+   const auto crop = source.data + crop_.y * source.descriptor.pitch_bytes + crop_.x * (source.descriptor.plane_bytes ? 1U : 3U);
+   if (clean.descriptor.format == source.descriptor.format) {
+    if (clean.descriptor.plane_bytes != source.descriptor.plane_bytes || clean.data != crop || clean.descriptor.pitch_bytes != source.descriptor.pitch_bytes || clean.descriptor.width != crop_.width ||
+        clean.descriptor.height != crop_.height)
      throw std::runtime_error("Annotation retained source lost its crop");
    } else if (initialize) {
-    auto input=source.descriptor;
-    if (input.available_bytes) input.available_bytes-=crop-source.data;
-    if (clean.descriptor.format!=gpu::ImageFormat::Rgba8 || raster::scale_bgr_to_rgba(
-      reinterpret_cast<const std::uint8_t*>(crop),source.descriptor.pitch_bytes,static_cast<int>(crop_.width),static_cast<int>(crop_.height),
-      reinterpret_cast<std::uint8_t*>(clean.data),clean.descriptor.pitch_bytes,static_cast<int>(clean.descriptor.width),static_cast<int>(clean.descriptor.height),stream_value,input)!=cudaSuccess)
+    auto input = source.descriptor;
+    if (input.available_bytes) input.available_bytes -= crop - source.data;
+    if (clean.descriptor.format != gpu::ImageFormat::Rgba8 || raster::scale_bgr_to_rgba(reinterpret_cast<const std::uint8_t*>(crop), source.descriptor.pitch_bytes, static_cast<int>(crop_.width),
+                                                               static_cast<int>(crop_.height), reinterpret_cast<std::uint8_t*>(clean.data), clean.descriptor.pitch_bytes,
+                                                               static_cast<int>(clean.descriptor.width), static_cast<int>(clean.descriptor.height), stream_value, input) != cudaSuccess)
      throw std::runtime_error("Annotation typed clean resize failed");
    }
   } else if (initialize) {

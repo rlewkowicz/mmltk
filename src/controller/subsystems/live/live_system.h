@@ -78,7 +78,7 @@ struct LiveCaptureStart final : LiveStart {
  VisualExtent preferred_crop = backend::media::live::kDefaultLiveCrop;
  std::vector<backend::media::live::LiveCropPlacement> crop_placements{};
  backend::media::capture::CaptureSelection selection{};
- std::shared_ptr<frameworks::gpu::CaptureQualification> qualification;
+ std::shared_ptr<frameworks::gpu::CaptureQualification> qualification{};
 };
 struct LiveNativeConfiguration final {
  // An integration reader may consume one normally acquired manual frame
@@ -87,7 +87,7 @@ struct LiveNativeConfiguration final {
  std::string screen_bus_address{};
  std::filesystem::path video_device_directory{"/dev"};
  mmltk::backend::media::capture::CaptureDeviceApi capture_api{};
- std::function<frameworks::gpu::CaptureGraphics()> graphics_session;
+ std::function<frameworks::gpu::CaptureGraphics()> graphics_session{};
  std::shared_ptr<void> capture_custody{};
  std::uint32_t capture_width = 1920U;
  std::uint32_t capture_height = 1080U;

@@ -40,6 +40,7 @@
 #include <iostream>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -217,8 +218,8 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "retained" || viewer_scenario == "retained-reader" || viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" ||
-      viewer_scenario == "status-clipboard") {
+  if (viewer_scenario == "retained" || viewer_scenario == "retained-reader" || viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" ||
+      viewer_scenario == "live-screen-refused" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
    socklen_t size = sizeof(address);
@@ -232,7 +233,7 @@ public:
    configure("MMLTK_GUI_INSPECT_PORT", nullptr);
   }
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() || viewer_scenario == "performance" ? "0" : "1");
-  performance_observer_ = viewer_scenario == "performance" || viewer_scenario=="retained-reader";
+  performance_observer_ = viewer_scenario == "performance" || viewer_scenario == "retained-reader";
   if (performance_observer_) configure("MMLTK_LIVE_MEASUREMENT", (working_directory / "live-samples").c_str());
   if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
   configure("MMLTK_LOG_LEVEL", logging ? "trace" : nullptr);
@@ -793,6 +794,105 @@ void copy_focused_selection(const BrowserHostProcess& process, const std::filesy
  const auto key = [](const char* type, const char* value) { return nlohmann::json{{"type", type}, {"value", value}}; };
  inspect_actions(process, actions, "key", {key("keyDown", "\uE009"), key("keyDown", "a"), key("keyUp", "a"), key("keyDown", "c"), key("keyUp", "c"), key("keyUp", "\uE009")});
 }
+nlohmann::json read_crop_fields(const BrowserHostProcess& process, const std::filesystem::path& directory, const nlohmann::json& layout, auto click) {
+ auto fields = nlohmann::json::object();
+ for (const char* field : {"width", "height", "x", "y"}) {
+  const auto id = std::string("live.crop.") + field;
+  if (!std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("id") == id && node.at("kind") == "text_input"; })) continue;
+  const auto focused = click(id);
+  if (!focused.is_object() || !std::ranges::any_of(focused.at("nodes"), [&](const auto& node) { return node.at("id") == id && node.at("focused") == true; })) continue;
+  // Identical field values still require a fresh copy through real keyboard input.
+  const auto script = directory / "crop-clipboard.js";
+  inspect_script(process, script, "return navigator.clipboard.writeText('pending crop field').then(()=>true);");
+  copy_focused_selection(process, directory / "crop-field-actions.json");
+  const auto copied = inspect_script(process, script, R"JS(
+   return (async () => {
+    const end = performance.now() + 1000;
+    do {
+     const text = await navigator.clipboard.readText();
+     if (text !== "pending crop field") return text;
+     await new Promise(requestAnimationFrame);
+    } while (performance.now() < end);
+    return null;
+   })();
+  )JS");
+  if (copied.is_string()) fields[field] = copied;
+ }
+ return fields;
+}
+std::vector<backend::media::live::LiveCropPlacement> signed_screen_placements(bool refused) {
+ std::vector<backend::media::live::LiveCropPlacement> placements{{0, -100, {256, 256}}, {-288, 205, {256, 256}}, {288, 205, {256, 256}}};
+ if (refused) {
+  placements.front().x = std::numeric_limits<std::int32_t>::min();
+  placements.back().x = std::numeric_limits<std::int32_t>::max();
+ }
+ return placements;
+}
+void inspect_signed_screen_crops(const BrowserHostProcess& process, const std::filesystem::path& directory, const std::filesystem::path& evidence, std::uint64_t step) {
+ REQUIRE(step <= 4);
+ const auto click = [&](const std::string& id) {
+  reveal_inspected_control(process, process.Inspect({"layout"}), id.c_str());
+  return process.Inspect({"click", "--id", id});
+ };
+ if (step == 3) {
+  controller::contracts::GuiSettingsState saved;
+  REQUIRE(controller::contracts::load_gui_settings_file((directory / ".mmltk-data/gui.json").string(), saved));
+  REQUIRE(saved.workflows.live.capture_regions == signed_screen_placements(false));
+  reveal_inspected_control(process, process.Inspect({"layout"}), "live.profile.name");
+  process.Inspect({"type", "--id", "live.profile.name", "--text", "Signed crops"});
+  capture_inspected_window(process, "signed-crops/profile-save");
+  click("live.profile.save");
+  return;
+ }
+ const bool refused = step == 0;
+ auto layout = process.Inspect({"layout"});
+ const auto present = [&](std::string_view id) { return std::ranges::any_of(layout.at("nodes"), [&](const auto& n) { return n.at("id") == id; }); };
+ const auto apply_enabled = [&] { return std::ranges::any_of(layout.at("nodes"), [](const auto& n) { return n.at("id") == "live.crop.apply" && n.at("kind") == "focusable"; }); };
+ REQUIRE_FALSE(present("live.crop.undo"));
+ REQUIRE(apply_enabled() == !refused);
+ if (refused) REQUIRE(inspected_text(layout, "Crops must fit and cannot overlap"));
+ const auto placements = signed_screen_placements(refused);
+ auto ordered = nlohmann::json::array();
+ for (std::size_t i = 0; i < placements.size(); ++i) {
+  layout = click("live.crop.select");
+  REQUIRE(present("live.crop.cancel") == !refused);
+  for (std::size_t choice = 0; choice < placements.size(); ++choice) REQUIRE(present("live.crop.select." + std::to_string(choice)));
+  REQUIRE_FALSE(present("live.crop.select.3"));
+  layout = click("live.crop.select." + std::to_string(i));
+  const auto fields = read_crop_fields(process, directory, layout, click);
+  const auto& p = placements[i];
+  REQUIRE(fields == nlohmann::json{{"x", std::to_string(p.x)}, {"y", std::to_string(p.y)}, {"width", std::to_string(p.extent.width)}, {"height", std::to_string(p.extent.height)}});
+  ordered.push_back(fields);
+  capture_inspected_window(process, "signed-crops/step-" + std::to_string(step) + "-crop-" + std::to_string(i));
+ }
+ append_acceptance_record(evidence, {{"event", "acceptance.screen.signed_crops"}, {"step", step}, {"refused", refused}, {"fields", ordered}});
+ const auto select = [&](unsigned index) {
+  click("live.crop.select");
+  click("live.crop.select." + std::to_string(index));
+ };
+ if (refused) {
+  select(0);
+  process.Inspect({"type", "--id", "live.crop.x", "--text", "0"});
+  layout = process.Inspect({"layout"});
+  REQUIRE_FALSE(apply_enabled());
+  select(2);
+  process.Inspect({"type", "--id", "live.crop.x", "--text", "288"});
+ } else if (step == 1 || step == 2) {
+  select(0);
+  process.Inspect({"type", "--id", "live.crop.x", "--text", "64"});
+ }
+ select(0);
+ layout = process.Inspect({"layout"});
+ REQUIRE(apply_enabled());
+ capture_inspected_window(process, "signed-crops/step-" + std::to_string(step) + "-draft");
+ if (step == 2) {
+  layout = click("live.crop.select");
+  REQUIRE(present("live.crop.cancel"));
+  click("live.crop.cancel");
+ } else if (step != 4) {
+  click("live.crop.apply");
+ }
+}
 void check_model_title(const BrowserHostProcess& process, const std::filesystem::path& directory, nlohmann::json layout) {
  constexpr auto filename = "model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt";
  const auto* label = inspected_text(layout, filename);
@@ -871,14 +971,12 @@ void apply_single_screen_crop(const BrowserHostProcess& process) {
  REQUIRE(rectangle() != first);
  for (int count = 3; count > 0; --count) click("live.crop.remove");
  for (const char* id :
-  {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n",
-   "live.crop.handle.ne", "live.crop.handle.e", "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w"}) {
+  {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n", "live.crop.handle.ne",
+   "live.crop.handle.e", "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w"}) {
   INFO(id);
   REQUIRE_FALSE(present(id));
  }
- const auto apply_enabled = [&] {
-  return std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("id") == "live.crop.apply"; });
- };
+ const auto apply_enabled = [&] { return std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("id") == "live.crop.apply"; }); };
  REQUIRE(apply_enabled());
  REQUIRE_FALSE(present("live.crop.begin"));
  REQUIRE_FALSE(present("live.crop.undo"));
@@ -1532,7 +1630,7 @@ const std::filesystem::path& PreparedWaylandInputs::sparse() {
 }
 WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, const TerminationMode terminal, std::string profile, const bool diagnostics_enabled, const bool dpi,
  const bool host_to_device, std::string fault, const bool pixels_enabled, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture, backend::media::capture::SourceRate dma_rate,
- bool prefer_copy,LiveBenchmark benchmark)
+ bool prefer_copy, LiveBenchmark benchmark)
     : inputs_(std::move(inputs)),
       ordinary_fixture_(ordinary_fixture         ? *ordinary_fixture
                         : profile == "keypoints" ? inputs_->workflows(true).fixture()
@@ -1576,96 +1674,101 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   explore.custom_compiled_path = (working.path() / "truncated.bin").string();
   mmltk::testsupport::write_text_file(explore.custom_compiled_path, "short");
  }
- if (profile_ == "performance" || profile_=="retained-reader") {
-  benchmark_=benchmark;
+ if (profile_ == "performance" || profile_ == "retained-reader") {
+  benchmark_ = benchmark;
   performance_ = std::make_unique<PerformanceAudit>(working.path() / "live-samples");
   auto& live = initial_settings.workflows.live;
-  if (profile_=="retained-reader") {
-   live.enable_model=false;
-   live.capture_regions={kPerformanceCrop};
+  if (profile_ == "retained-reader") {
+   live.enable_model = false;
+   live.capture_regions = {kPerformanceCrop};
   } else if (benchmark_.resolution) {
-   namespace rf=backend::models::rfdetr;
-   const auto receipt=latest_wayland_artifact("gpu-dma-execution/live-benchmark-input.json");
-   const auto saved=common::io::DigestedFileContents::Read(receipt,64*1024);
-   const auto selected=nlohmann::json::parse(saved.bytes);
-   const std::filesystem::path weights="output/train/run-0043/model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt";
-   const auto root=receipt.parent_path().parent_path().parent_path().parent_path();
-   performance_model_=root/weights;
+   namespace rf = backend::models::rfdetr;
+   const auto receipt = latest_wayland_artifact("gpu-dma-execution/live-benchmark-input.json");
+   const auto saved = common::io::DigestedFileContents::Read(receipt, 64 * 1024);
+   const auto selected = nlohmann::json::parse(saved.bytes);
+   const std::filesystem::path weights = "output/train/run-0043/model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt";
+   const auto root = receipt.parent_path().parent_path().parent_path().parent_path();
+   performance_model_ = root / weights;
    REQUIRE(selected.at("weights_path").get<std::string>().ends_with(weights.string()));
-   REQUIRE(selected.at("weights_sha256")=="2f6216aca9fc75d03174706434d995a553d8b0ea60004aaf8594acaf3f8a94b6");
-   REQUIRE(selected.at("weights_bytes")==133776081);
-   REQUIRE(selected.at("settings_sha256")=="c6070e1af161fa987f386615fece3e910a4fdd40acf0c755e66735186924b348");
-   REQUIRE(selected.at("model")=="rf-detr-seg-nano");
-   REQUIRE(selected.at("saved_resolution")==312);
-   REQUIRE(selected.at("saved_tracking_enabled")==false);
-   REQUIRE(selected.at("benchmark_resolutions")==nlohmann::json::array({312,384}));
-   REQUIRE(selected.at("crop_counts")==nlohmann::json::array({1,3}));
-   REQUIRE(std::filesystem::file_size(performance_model_)==selected.at("weights_bytes").get<std::uint64_t>());
-   const auto checkpoint=testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings,performance_model_,benchmark_.crops);
-   REQUIRE(checkpoint.at("artifact_sha256")==selected.at("weights_sha256"));
-   REQUIRE(checkpoint.at("preset")==selected.at("model"));
-   REQUIRE(checkpoint.at("masks")==true);
-   selection_receipt_={{"receipt_sha256",common::io::sha256_hex(saved.file.sha256)},{"settings_sha256",selected.at("settings_sha256")},
-     {"weights",weights.string()},{"weights_sha256",checkpoint.at("artifact_sha256")},{"preset",checkpoint.at("preset")},
-     {"masks",checkpoint.at("masks")},{"keypoints",checkpoint.at("keypoints")},{"saved_resolution",selected.at("saved_resolution")}};
-   live.engine=rf::InferenceArtifactKind::TensorRt;
-   live.request.deployment=rf::DeploymentBuild{.precision=rf::DeploymentPrecision::Float16};
-   live.request.resolution=static_cast<int>(benchmark_.resolution);
-   performance_device_=live.request.device_id;
-   live.display.tracking.enabled=false;
+   REQUIRE(selected.at("weights_sha256") == "2f6216aca9fc75d03174706434d995a553d8b0ea60004aaf8594acaf3f8a94b6");
+   REQUIRE(selected.at("weights_bytes") == 133776081);
+   REQUIRE(selected.at("settings_sha256") == "c6070e1af161fa987f386615fece3e910a4fdd40acf0c755e66735186924b348");
+   REQUIRE(selected.at("model") == "rf-detr-seg-nano");
+   REQUIRE(selected.at("saved_resolution") == 312);
+   REQUIRE(selected.at("saved_tracking_enabled") == false);
+   REQUIRE(selected.at("benchmark_resolutions") == nlohmann::json::array({312, 384}));
+   REQUIRE(selected.at("crop_counts") == nlohmann::json::array({1, 3}));
+   REQUIRE(std::filesystem::file_size(performance_model_) == selected.at("weights_bytes").get<std::uint64_t>());
+   const auto checkpoint = testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings, performance_model_, benchmark_.crops);
+   REQUIRE(checkpoint.at("artifact_sha256") == selected.at("weights_sha256"));
+   REQUIRE(checkpoint.at("preset") == selected.at("model"));
+   REQUIRE(checkpoint.at("masks") == true);
+   selection_receipt_ = {
+    {"receipt_sha256", common::io::sha256_hex(saved.file.sha256)}, {"settings_sha256", selected.at("settings_sha256")}, {"weights", weights.string()},
+    {"weights_sha256", checkpoint.at("artifact_sha256")}, {"preset", checkpoint.at("preset")}, {"masks", checkpoint.at("masks")}, {"keypoints", checkpoint.at("keypoints")},
+    {"saved_resolution", selected.at("saved_resolution")}
+   };
+   live.engine = rf::InferenceArtifactKind::TensorRt;
+   live.request.deployment = rf::DeploymentBuild{.precision = rf::DeploymentPrecision::Float16};
+   live.request.resolution = static_cast<int>(benchmark_.resolution);
+   performance_device_ = live.request.device_id;
+   live.display.tracking.enabled = false;
    live.capture_regions.clear();
-   const auto& positions=selected.at("saved_crop_placements");
-   REQUIRE(positions.size()==3);
-   for (int center : {0,-500,500}) {
-    const auto& placement=positions.at(live.capture_regions.size());
-    REQUIRE(placement.at("x")==center);
-    REQUIRE(placement.at("y")==0);
-    REQUIRE(placement.at("extent").at("width")==500);
-    REQUIRE(placement.at("extent").at("height")==500);
-    live.capture_regions.push_back({center,0,{500,500}});
-    if (live.capture_regions.size()==benchmark_.crops) break;
+   const auto& positions = selected.at("saved_crop_placements");
+   REQUIRE(positions.size() == 3);
+   for (int center : {0, -500, 500}) {
+    const auto& placement = positions.at(live.capture_regions.size());
+    REQUIRE(placement.at("x") == center);
+    REQUIRE(placement.at("y") == 0);
+    REQUIRE(placement.at("extent").at("width") == 500);
+    REQUIRE(placement.at("extent").at("height") == 500);
+    live.capture_regions.push_back({center, 0, {500, 500}});
+    if (live.capture_regions.size() == benchmark_.crops) break;
    }
   } else {
-  if (const char* count = std::getenv("MMLTK_WAYLAND_SELECTION_CROPS")) {
-   if (std::string_view(count) == "1")
-    selection_crops_ = 1;
-   else if (std::string_view(count) == "3")
-    selection_crops_ = 3;
-   else
-    throw std::invalid_argument("RF-DETR selection comparison requires one or three crops");
-  }
-  live.capture_regions = {kPerformanceCrop};
-  live.model_source = controller::contracts::ModelSelectionSource::Custom;
-  live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
-  live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
-  live.request.resolution = 64;
-  live.enable_model = true;
-  const char* result = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT");
-  const auto root = result ? std::filesystem::path(result).parent_path() : working.path();
-  performance_model_ = configured_path("MMLTK_WAYLAND_MODEL", root / (selection_crops_ ? "selection-model.pt" : "model.pt"));
-  const auto& artifact = performance_model_;
-  if (!std::filesystem::is_regular_file(artifact)) {
-   if (std::getenv("MMLTK_WAYLAND_MODEL")) throw std::runtime_error("Supplied comparison model is missing: " + artifact.string());
-   if (selection_crops_)
-    testsupport::WorkflowWaylandInputs::WriteSelectionCheckpoint(artifact);  // The native checkpoint publisher owns staging and the final rename.
-   else {
-    const auto staged = artifact.string() + ".partial-" + std::to_string(::getpid());
-    std::filesystem::copy_file(inputs_->workflows(true).weights(), staged);
-    std::filesystem::rename(staged, artifact);
+   if (const char* count = std::getenv("MMLTK_WAYLAND_SELECTION_CROPS")) {
+    if (std::string_view(count) == "1")
+     selection_crops_ = 1;
+    else if (std::string_view(count) == "3")
+     selection_crops_ = 3;
+    else
+     throw std::invalid_argument("RF-DETR selection comparison requires one or three crops");
    }
-  }
-  live.request.weights_path = artifact;
-  if (selection_crops_) admitted_selection_ = testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings, artifact, selection_crops_);
+   live.capture_regions = {kPerformanceCrop};
+   live.model_source = controller::contracts::ModelSelectionSource::Custom;
+   live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
+   live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
+   live.request.resolution = 64;
+   live.enable_model = true;
+   const char* result = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT");
+   const auto root = result ? std::filesystem::path(result).parent_path() : working.path();
+   performance_model_ = configured_path("MMLTK_WAYLAND_MODEL", root / (selection_crops_ ? "selection-model.pt" : "model.pt"));
+   const auto& artifact = performance_model_;
+   if (!std::filesystem::is_regular_file(artifact)) {
+    if (std::getenv("MMLTK_WAYLAND_MODEL")) throw std::runtime_error("Supplied comparison model is missing: " + artifact.string());
+    if (selection_crops_)
+     testsupport::WorkflowWaylandInputs::WriteSelectionCheckpoint(artifact);  // The native checkpoint publisher owns staging and the final rename.
+    else {
+     const auto staged = artifact.string() + ".partial-" + std::to_string(::getpid());
+     std::filesystem::copy_file(inputs_->workflows(true).weights(), staged);
+     std::filesystem::rename(staged, artifact);
+    }
+   }
+   live.request.weights_path = artifact;
+   if (selection_crops_) admitted_selection_ = testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings, artifact, selection_crops_);
   }
   performance_placements_ = live.capture_regions;
   if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path) {
    live.source = backend::media::live::LiveSource::VideoDevice;
    live.video_device_path = path;
-   if (!std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT"))
-    live.rate_cap={backend::media::live::performance::capture_target_fps,1};
+   if (!std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) live.rate_cap = {backend::media::live::performance::capture_target_fps, 1};
   }
  }
  if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
+ if (profile_ == "live-screen-refused") {
+  initial_settings.workflows.live.capture_regions = signed_screen_placements(true);
+  initial_settings.workflows.live.enable_model = false;
+ }
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
  // The camera workflow exercises one centered region. Stitched screen coverage uses explicit disjoint regions.
  if (profile_ == "keypoints") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
@@ -1673,7 +1776,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
   auto& live = initial_settings.workflows.live;
-  if (profile_ == "live-screen") live.capture_regions = {{0,-100,{256,256}}, {-288,205,{256,256}}, {288,205,{256,256}}};
+  if (profile_ == "live-screen") live.capture_regions = signed_screen_placements(false);
   if (profile_ == "live-screen-dma") live.capture_regions = {{0, 0, {640, 640}}};
   const bool masks = profile_ == "live-screen-masks";
   if (masks) {
@@ -1702,8 +1805,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
     facts["requested_transport"] = "dma-buf";
     PerformanceAudit::unavailable(facts);
    }
-   if ((performance_ || std::getenv("MMLTK_QUALIFY_CAPTURE")) && !std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT"))
-    FAIL(facts.dump());
+   if ((performance_ || std::getenv("MMLTK_QUALIFY_CAPTURE")) && !std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) FAIL(facts.dump());
   };
   if (profile_ == "live-screen-permission") options.delay = fixture::PortalStep::Start;
   if (profile_ == "live-screen-dma") {
@@ -1730,13 +1832,13 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    monitor_.stationary = false;
    monitor_.sequence_marker = !benchmark_.resolution;
    monitor_.marker_size = 8;
-   if (profile_=="performance" && monitor_.rate.numerator==backend::media::live::performance::capture_target_fps && monitor_.rate.denominator==1) {
-    monitor_.width=1920;
-    monitor_.height=1080;
+   if (profile_ == "performance" && monitor_.rate.numerator == backend::media::live::performance::capture_target_fps && monitor_.rate.denominator == 1) {
+    monitor_.width = 1920;
+    monitor_.height = 1080;
    }
    if (benchmark_.resolution) {
-    REQUIRE(monitor_.rate.numerator==120);
-    REQUIRE(monitor_.rate.denominator==1);
+    REQUIRE(monitor_.rate.numerator == 120);
+    REQUIRE(monitor_.rate.denominator == 1);
    }
   }
   monitor_.review_pattern = profile_ == "live-screen-masks";
@@ -1893,7 +1995,7 @@ void WaylandSession::VerifyLiveSamples() const {
   REQUIRE(compiled.header().image_height == height);
   const auto slot = sample.ordinal - 1;
   REQUIRE(compiled.eligible(slot));
-  const auto row=compiled.annotations(slot);
+  const auto row = compiled.annotations(slot);
   const auto instances = row.labels;
   REQUIRE(instances.size() == lines.size());
   for (std::size_t i = 0; i < instances.size(); ++i) {
@@ -1928,7 +2030,7 @@ void WaylandSession::VerifyLiveSamples() const {
   REQUIRE(mask.has_mask());
   const auto runs = row.instance_rle(mask);
   std::vector<float> raw_pixels;
-  const auto rgb=compiled.cpu_pixels(slot,raw_pixels);
+  const auto rgb = compiled.cpu_pixels(slot, raw_pixels);
   REQUIRE_FALSE(runs.empty());
   const auto& capture = source.at("capture");
   const auto& roi = capture.at("sampled");
@@ -2057,6 +2159,11 @@ void WaylandSession::RunWorkflows() {
      REQUIRE(sample_reader_.get() >= 0);
     }
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
+   } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-refused") {
+    arm_timerfd(deadline.get(), kWaylandWorkDeadline, "signed saved crop controls");
+    inspect_signed_screen_crops(process, working.path(), acceptance_log, event->compiled_index);
+    arm_timerfd(deadline.get(), kWaylandInteractionDeadline, "signed crop native confirmation");
+    REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-dma") {
     REQUIRE(event->compiled_index == measured_screen_windows);
     const auto observed = screen_->observations();
@@ -2171,7 +2278,7 @@ void WaylandSession::RunWorkflows() {
   if (screen_) {
    REQUIRE(screen_->wait_for_close());
    const auto facts = screen_->observations();
-   const auto sessions = profile_ == "live-screen" ? 2U : 1U;
+   const auto sessions = profile_ == "live-screen" || profile_ == "live-screen-refused" ? 2U : 1U;
    REQUIRE(facts.calls == std::array<unsigned, 4>{sessions, sessions, sessions, profile_ == "live-screen-permission" ? 0U : sessions});
    REQUIRE(facts.monitor_selections == sessions);
    REQUIRE(facts.session_closes == sessions);
@@ -2333,7 +2440,7 @@ void WaylandSession::RunWorkflows() {
   CHECK(browser.training_sources_complete());
   mmltk::controller::contracts::GuiSettingsState persisted;
   REQUIRE(mmltk::controller::contracts::load_gui_settings_file((working.path() / ".mmltk-data" / "gui.json").string(), persisted));
-  CHECK(persisted.workflows.explore.source_transfer==backend::data::SourceTransfer::H2d);
+  CHECK(persisted.workflows.explore.source_transfer == backend::data::SourceTransfer::H2d);
   REQUIRE(persisted.workflows.train.request.device_ids.size() == 1U);
   CHECK(persisted.workflows.train.request.device_ids.front() == browser.workflow_gpu_selected.at("train")[0]);
   CHECK(persisted.workflows.validate.request.device_id == browser.workflow_gpu_selected.at("validate")[0]);
@@ -2491,12 +2598,12 @@ void WaylandSession::RunWorkflows() {
  CHECK_FALSE(native.worker_failed);
  CHECK_FALSE(browser_failed_);
  if (profile_.starts_with("live-screen")) {
-  if (pixel_probes && profile_=="live-screen-dma") {
+  if (pixel_probes && profile_ == "live-screen-dma") {
    INFO(pixel_audit.failure);
    REQUIRE(pixel_audit.failure.empty());
-   REQUIRE(pixel_audit.typed_joined>0);
+   REQUIRE(pixel_audit.typed_joined > 0);
   }
-  screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma" ? &monitor_ : nullptr);
+  screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma" || profile_ == "live-screen-refused" ? &monitor_ : nullptr);
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
 }
@@ -2537,7 +2644,7 @@ nlohmann::json performance_layout(const BrowserHostProcess& process, const std::
  return process.Inspect({"script", "--script", file.string()}, true, true);
 }
 }  // namespace
-void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::json& host_baseline) {
+void WaylandSession::RunPerformance(nlohmann::json& retained, const nlohmann::json& host_baseline) {
  using backend::media::capture::CaptureTransport;
  using backend::media::capture::DesktopTransport;
  using frameworks::reflection::enum_name;
@@ -2548,7 +2655,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
  const auto* desktop_name = std::getenv("MMLTK_DESKTOP_TRANSPORT");
  // Absence allows either effective route. An explicit invalid value still fails the observed-route check.
  const auto selected_desktop = desktop_name ? frameworks::reflection::try_enum_from_name<DesktopTransport>(desktop_name) : DesktopTransport::Auto;
- namespace perf=backend::media::live::performance;
+ namespace perf = backend::media::live::performance;
  const auto observations = [&] { return screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{}; };
  bool shutdown_requested = false;
  const auto shutdown = [&] {
@@ -2558,8 +2665,8 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
   arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "performance fixture shutdown");
   return await_shutdown(process, deadline.get());
  };
- const auto report_path=full ? configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {}) :
-   latest_wayland_artifact("capture-"+std::string(screen_ ? "desktop-" : "camera-")+std::to_string(::getpid())+"-"+std::to_string(started)+".json");
+ const auto report_path = full ? configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {})
+                               : latest_wayland_artifact("capture-" + std::string(screen_ ? "desktop-" : "camera-") + std::to_string(::getpid()) + "-" + std::to_string(started) + ".json");
  const auto write_report = [&](const nlohmann::json& report) {
   std::filesystem::create_directories(report_path.parent_path());
   std::ofstream file(report_path);
@@ -2607,7 +2714,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
   const auto cold_ready_ns = clock::steady_clock_now_ns() - started;
   const auto record = [&](nlohmann::json tree, bool expect_running) {
    nlohmann::json state;
-   auto issue = PerformanceAudit::observe_layout(tree, bool(screen_), profile_!="retained-reader", expect_running, state);
+   auto issue = PerformanceAudit::observe_layout(tree, bool(screen_), profile_ != "retained-reader", expect_running, state);
    if (!screen_) issue = WorkloadIssue::prefer(performance_->capture_failure(), std::move(issue));
    if (issue) {
     workload["terminal_layout"] = std::move(tree);
@@ -2632,7 +2739,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
   const auto run = [&](WorkloadStage stage) {
    measuring = stage;
    const auto required = requirements(stage);
-   const unsigned duration_ms=stage==WorkloadStage::Analysis ? 1000*perf::capture_analysis_seconds : full ? 5000 : 1100;
+   const unsigned duration_ms = stage == WorkloadStage::Analysis ? 1000 * perf::capture_analysis_seconds : full ? 5000 : 1100;
    const bool instrumented = required.instrumented();
    const auto card_before = timing_card(required.active_capture());
    const auto script = directory / "measure.js";
@@ -2646,7 +2753,8 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    if (window.__mmltkWindow) return {instrumentation_error:"Measurement still armed"};
    const instance=window.__mmltkWindow={epoch};
    instance.completion=(async () => {
-    const restored = [], intervals = new Float64Array()JS"+std::to_string(perf::analysis_inventory_capacity)+R"JS();
+    const restored = [], intervals = new Float64Array()JS" +
+                              std::to_string(perf::analysis_inventory_capacity) + R"JS();
     const cleanup=()=>{
      while (restored.length) restored.pop()();
      window.removeEventListener("MozAfterPaint",seenPaint);
@@ -2767,14 +2875,14 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    });
    auto browser_window = process.Inspect({"script", "--script", script.string()}, true, true);
    const auto [before, after] = monitor.get();
-   if (browser_window.value("armed",std::int64_t{})==epoch_ms) {
-    mmltk::testsupport::write_text_file(script,"const epoch="+std::to_string(epoch_ms)+R"JS(;
+   if (browser_window.value("armed", std::int64_t{}) == epoch_ms) {
+    mmltk::testsupport::write_text_file(script, "const epoch=" + std::to_string(epoch_ms) + R"JS(;
      const instance=window.__mmltkWindow;
      if (!instance || instance.epoch!==epoch) return {instrumentation_error:"Missing browser interval"};
      return Promise.race([instance.completion,new Promise(resolve=>setTimeout(()=>resolve({instrumentation_error:"WebGPU measurement timeout"}),6000))])
        .finally(()=>{ if (window.__mmltkWindow===instance) delete window.__mmltkWindow; });
     )JS");
-    browser_window=process.Inspect({"script","--script",script.string()},true,true);
+    browser_window = process.Inspect({"script", "--script", script.string()}, true, true);
    }
    const auto dispute = [&] {
     auto& disputed = workload["unexpected_window"];
@@ -2815,11 +2923,12 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    }
    measuring.reset();
   };
-  const bool companion=profile_=="retained-reader";
+  const bool companion = profile_ == "retained-reader";
   if (companion) {
-   const auto begin=clock::steady_clock_now_ns()+1'000'000ULL;
-   performance_->arm(WorkloadStage::RetainedReader,begin,begin+60'000'000'000ULL);
-  } else run(WorkloadStage::Static);
+   const auto begin = clock::steady_clock_now_ns() + 1'000'000ULL;
+   performance_->arm(WorkloadStage::RetainedReader, begin, begin + 60'000'000'000ULL);
+  } else
+   run(WorkloadStage::Static);
   const auto start_capture = clock::steady_clock_now_ns();
   record(click("live.primary.start"), false);
   const auto observe = [&] {
@@ -2839,7 +2948,9 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    throw WorkloadIssue{kind, endpoint};
   };
   while (!companion && last.at("model") != "Model ready") {
-   if (clock::steady_clock_now_ns() - start_capture >= (benchmark_.resolution ? 900'000'000'000ULL : 120'000'000'000ULL)) { throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Model ready endpoint did not appear"}; }
+   if (clock::steady_clock_now_ns() - start_capture >= (benchmark_.resolution ? 900'000'000'000ULL : 120'000'000'000ULL)) {
+    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Model ready endpoint did not appear"};
+   }
    std::this_thread::sleep_for(std::chrono::milliseconds(100));
    record(process.Inspect({"layout"}, true, true), ran);
   }
@@ -2852,18 +2963,17 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    const auto preview = observations();
    if (auto issue = PerformanceAudit::screen_issue(monitor_, preview, nullptr)) {
     workload["preview_admission"] = PerformanceAudit::screen_observation(preview);
-    const auto* selected=std::getenv("MMLTK_WAYLAND_SCREEN_DMA_RATE");
-    const bool explicit_rate=full || (selected && *selected) || std::getenv("MMLTK_QUALIFY_CAPTURE") ||
-      std::getenv("MMLTK_DESKTOP_TRANSPORT") || profile_!="performance";
-    if (PerformanceAudit::unsupported_faster_mode(monitor_,preview,explicit_rate,admitted_screen.has_value())) {
+    const auto* selected = std::getenv("MMLTK_WAYLAND_SCREEN_DMA_RATE");
+    const bool explicit_rate = full || (selected && *selected) || std::getenv("MMLTK_QUALIFY_CAPTURE") || std::getenv("MMLTK_DESKTOP_TRANSPORT") || profile_ != "performance";
+    if (PerformanceAudit::unsupported_faster_mode(monitor_, preview, explicit_rate, admitted_screen.has_value())) {
      // A lower granted rate is positive evidence. Missing facilities or
      // any failure after preview admission still follow the failure path.
-     auto status=shutdown();
-     if (!status) throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Optional-rate fixture failed to shut down"};
-     if (auto failure=PerformanceAudit::process_issue(*status,shutdown_requested)) throw *failure;
-     const auto unavailable="Optional DMA-BUF 240/1 unavailable at the granted source rate";
-     write_report({{"unavailable",unavailable},{"workload",workload}});
-     WARN(unavailable<<" "<<workload["preview_admission"].dump());
+     auto status = shutdown();
+     if (!status) throw WorkloadIssue{WorkloadIssueKind::capture_loss, "Optional-rate fixture failed to shut down"};
+     if (auto failure = PerformanceAudit::process_issue(*status, shutdown_requested)) throw *failure;
+     const auto unavailable = "Optional DMA-BUF 240/1 unavailable at the granted source rate";
+     write_report({{"unavailable", unavailable}, {"workload", workload}});
+     WARN(unavailable << " " << workload["preview_admission"].dump());
      return;
     }
     throw *issue;
@@ -2893,53 +3003,51 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    return nlohmann::json(nullptr);
   };
   if (companion) {
-   if (!click_crop("live.crop.apply").is_object()) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Manual reader could not apply its crop"};
-   const auto initial=capture;
-   auto previous=initial;
+   if (!click_crop("live.crop.apply").is_object()) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Manual reader could not apply its crop"};
+   const auto initial = capture;
+   auto previous = initial;
    unsigned advances{};
    await([&] {
-    const auto next=CanvasSubmission::from_words(last.at("submissions").at("last"));
-    if (last.at("editing")==false && initial.same_capture(next) && next.revision>previous.revision) {
-     previous=next;
+    const auto next = CanvasSubmission::from_words(last.at("submissions").at("last"));
+    if (last.at("editing") == false && initial.same_capture(next) && next.revision > previous.revision) {
+     previous = next;
      ++advances;
     }
-    return advances>=12;
-   },deadline_ns(),WorkloadIssueKind::endpoint_missing,"Retained manual products did not advance");
+    return advances >= 12;
+   }, deadline_ns(), WorkloadIssueKind::endpoint_missing, "Retained manual products did not advance");
    click("live.primary.stop");
-   const auto status=shutdown();
-   if (!status) throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Retained reader shutdown timed out"};
-   if (auto issue=PerformanceAudit::process_issue(*status,shutdown_requested)) throw *issue;
+   const auto status = shutdown();
+   if (!status) throw WorkloadIssue{WorkloadIssueKind::capture_loss, "Retained reader shutdown timed out"};
+   if (auto issue = PerformanceAudit::process_issue(*status, shutdown_requested)) throw *issue;
    if (!screen_ && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH")))
-    throw WorkloadIssue{WorkloadIssueKind::restoration_failure,"Camera driver did not return after the retained reader"};
+    throw WorkloadIssue{WorkloadIssueKind::restoration_failure, "Camera driver did not return after the retained reader"};
    ConsumeRecords(true);
-   retained=performance_->report(0).at(0);
-   if (screen_) retained["screen_source"]=workload.at("screen_source");
-   retained["pixel_error"]=pixel_audit.failure;
-   if (!retained.contains("native") || !retained.at("native").contains("source_to_display") ||
-       !retained.at("native").at("source_to_display").contains("operation_evidence"))
-    throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Retained reader has no physical publication evidence"};
-   auto& evidence=retained.at("native").at("source_to_display");
-   auto& verified=retained["verified_treatments"]=nlohmann::json::object();
-   for (auto& cost:evidence.at("operation_evidence")) {
-    const auto name=cost.at("route").get<std::string>();
-    const bool direct=name=="direct_sample";
+   retained = performance_->report(0).at(0);
+   if (screen_) retained["screen_source"] = workload.at("screen_source");
+   retained["pixel_error"] = pixel_audit.failure;
+   if (!retained.contains("native") || !retained.at("native").contains("source_to_display") || !retained.at("native").at("source_to_display").contains("operation_evidence"))
+    throw WorkloadIssue{WorkloadIssueKind::capture_loss, "Retained reader has no physical publication evidence"};
+   auto& evidence = retained.at("native").at("source_to_display");
+   auto& verified = retained["verified_treatments"] = nlohmann::json::object();
+   for (auto& cost : evidence.at("operation_evidence")) {
+    const auto name = cost.at("route").get<std::string>();
+    const bool direct = name == "direct_sample";
     unsigned matches{};
-    for (const auto& [key,pub]:pixel_audit.samples) {
-     if (!pub.complete() || key.second!=cost.at("publication") || pub.forwarded.empty() ||
-         pub.forwarded.at("content_sequence")!=cost.at("revision") || pub.forwarded.at("transfer_sequence")!=cost.at("transfer") ||
-         pub.forwarded.value("typed_source",false)!=(name!="final_output")) continue;
-     const auto& center=pub.receivers[2].values[6];
-     if (center && (direct || (center->x==191 && center->y==191 && center->rgba==0xffd36711U))) ++matches;
+    for (const auto& [key, pub] : pixel_audit.samples) {
+     if (!pub.complete() || key.second != cost.at("publication") || pub.forwarded.empty() || pub.forwarded.at("content_sequence") != cost.at("revision") ||
+         pub.forwarded.at("transfer_sequence") != cost.at("transfer") || pub.forwarded.value("typed_source", false) != (name != "final_output"))
+      continue;
+     const auto& center = pub.receivers[2].values[6];
+     if (center && (direct || (center->x == 191 && center->y == 191 && center->rgba == 0xffd36711U))) ++matches;
     }
-    const bool pixels=matches==1 && pixel_audit.failure.empty();
-    cost["pixels_verified"]=pixels;
-    if (pixels && cost.at("complete")==true) verified[name]=true;
+    const bool pixels = matches == 1 && pixel_audit.failure.empty();
+    cost["pixels_verified"] = pixels;
+    if (pixels && cost.at("complete") == true) verified[name] = true;
    }
-   retained["complete"]=!evidence.value("overflow",true) && !evidence.value("stale",1U) && !evidence.value("duplicates",1U) &&
-     !evidence.value("invalid_clocks",1U) && verified.value("direct_sample",false) &&
-     verified.value("final_output",false) && verified.value("exclusive_edit",false);
+   retained["complete"] = !evidence.value("overflow", true) && !evidence.value("stale", 1U) && !evidence.value("duplicates", 1U) && !evidence.value("invalid_clocks", 1U) &&
+                          verified.value("direct_sample", false) && verified.value("final_output", false) && verified.value("exclusive_edit", false);
    write_report(retained);
-   if (!full) REQUIRE(retained.at("complete")==true);
+   if (!full) REQUIRE(retained.at("complete") == true);
    return;
   }
   auto choices = click_crop("live.crop.select");
@@ -2952,32 +3060,6 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
   std::set<std::string> expected_choices;
   for (std::size_t i = 0; i < placements.size(); ++i) expected_choices.insert("live.crop.select." + std::to_string(i));
   if (choices.at("truncated") == true || regions != expected_choices) throw WorkloadIssue{WorkloadIssueKind::geometry_unverified, "The editor crop choices differ from the saved placements"};
-  const auto read_fields = [&](nlohmann::json& selection) {
-   for (const char* field : {"width", "height", "x", "y"}) {
-    const auto id = std::string("live.crop.") + field;
-    const auto present = std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("id") == id && node.at("kind") == "text_input"; });
-    if (!present) continue;
-    const auto focused = click_crop(id);
-    if (!focused.is_object()) continue;
-    if (!std::ranges::any_of(focused.at("nodes"), [&](const auto& node) { return node.at("id") == id && node.at("focused") == true; })) continue;
-    // A repeated value (two zero offsets, for example) still requires a fresh copy from this field.
-    const auto script = directory / "performance-clipboard.js";
-    inspect_script(process, script, "return navigator.clipboard.writeText('pending crop field').then(()=>true);");
-    copy_focused_selection(process, directory / "crop-field-actions.json");
-    const auto copied = inspect_script(process, script, R"JS(
-   return (async () => {
-    const end = performance.now() + 1000;
-    do {
-     const text = await navigator.clipboard.readText();
-     if (text !== "pending crop field") return text;
-     await new Promise(requestAnimationFrame);
-    } while (performance.now() < end);
-    return null;
-   })();
-  )JS");
-    if (copied.is_string()) selection["fields"][field] = copied;
-   }
-  };
   auto ordered = nlohmann::json::array();
   for (std::size_t i = 0; i < placements.size(); ++i) {
    if (i && !click_crop("live.crop.select").is_object()) throw WorkloadIssue{WorkloadIssueKind::geometry_unverified, "Could not reopen crop choices"};
@@ -2987,7 +3069,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    selected["regions"] = regions;
    selected["selected_region"] = i;
    selected["fields"] = nlohmann::json::object();
-   read_fields(selected);
+   selected["fields"] = read_crop_fields(process, directory, layout, click_crop);
    observe();
    auto applying = last;
    for (const auto* key : {"regions", "selected_region", "fields"}) applying[key] = selected.at(key);
@@ -3048,17 +3130,17 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
   const auto source_rate =
    admitted_screen ? nlohmann::json({admitted_screen->last_granted->format.rate.numerator, admitted_screen->last_granted->format.rate.denominator}) : policy.at("camera").at("rate");
   if (source_rate.size() != 2 || source_rate.at(0) == 0 || source_rate.at(1) == 0) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Negotiated delivery period unavailable"};
-  const auto warmed=performance_->completed()+perf::capture_warmup_operations;
+  const auto warmed = performance_->completed() + perf::capture_warmup_operations;
   if (performance_->attached())
-   await([&]{return performance_->completed()>=warmed;},deadline_ns(),WorkloadIssueKind::endpoint_missing,"Twenty physical analysis completions were not observed");
+   await([&] { return performance_->completed() >= warmed; }, deadline_ns(), WorkloadIssueKind::endpoint_missing, "Twenty physical analysis completions were not observed");
   else {
    // Uninstrumented historical packages support only advancing visible products.
-   for (unsigned i=0;i<perf::capture_warmup_operations;++i) verify_analysis("baseline_warmup");
+   for (unsigned i = 0; i < perf::capture_warmup_operations; ++i) verify_analysis("baseline_warmup");
   }
-  workload["warmup_completed"]=performance_->completed();
+  workload["warmup_completed"] = performance_->completed();
   run(WorkloadStage::AnalysisControl);
   verify_analysis("before_analysis");
-  for (unsigned i=0;i<perf::capture_window_count;++i) run(WorkloadStage::Analysis);
+  for (unsigned i = 0; i < perf::capture_window_count; ++i) run(WorkloadStage::Analysis);
   verify_analysis("after_analysis");
   const auto active_end = performance_->platform(process.pid());
   const auto& scheduling = platform.at("capture_scheduling");
@@ -3331,10 +3413,10 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
   if (!exit) throw WorkloadIssue{WorkloadIssueKind::capture_loss, "Packaged browser host did not exit within the shutdown deadline"};
   if (auto issue = PerformanceAudit::process_issue(*exit, shutdown_requested)) throw *issue;
   if (control_delay) {
-   auto& proof=workload.at("withheld_control");
+   auto& proof = workload.at("withheld_control");
    performance_->reconcile_control_reads(proof);
-   if (proof.at("physical_progress_verified")!=true)
-    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Exact native read retirement did not advance across each control phase",std::optional{proof}};
+   if (proof.at("physical_progress_verified") != true)
+    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Exact native read retirement did not advance across each control phase", std::optional{proof}};
   }
   if (direct && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH")))
    throw WorkloadIssue{WorkloadIssueKind::restoration_failure, "The selected camera video driver did not return after direct capture"};
@@ -3417,15 +3499,15 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
                                 {"restoration_verified", direct ? nlohmann::json(true) : nlohmann::json(nullptr)}}}
   };
   if (direct && policy.at("camera").at("transport") == enum_name(CaptureTransport::UsbVramDma)) {
-   comparison["hardware_path"]="scoped USB VRAM on Linux xHCI";
-   comparison["usb_request_completion"]="kernel bulk callback and successful exact batch retirement";
-   comparison["availability"]["usb_request_completion"]=comparison.at("usb_request_completion");
-   auto& observability=comparison["transport_observability"];
-   observability["usbfs_outstanding"]=nullptr;
-   observability["observed_request_to_complete_gpu"]="windows[].native.usb.first_participating_request_to_gpu_visible";
-   observability["first_wire_byte_to_request_completion"]=nullptr;
-   observability["card_buffering"]=nullptr;
-   observability["uncertainty"]="The first participating request completed after unknown card buffering and wire transfer. No correlated first-byte timestamp is available.";
+   comparison["hardware_path"] = "scoped USB VRAM on Linux xHCI";
+   comparison["usb_request_completion"] = "kernel bulk callback and successful exact batch retirement";
+   comparison["availability"]["usb_request_completion"] = comparison.at("usb_request_completion");
+   auto& observability = comparison["transport_observability"];
+   observability["usbfs_outstanding"] = nullptr;
+   observability["observed_request_to_complete_gpu"] = "windows[].native.usb.first_participating_request_to_gpu_visible";
+   observability["first_wire_byte_to_request_completion"] = nullptr;
+   observability["card_buffering"] = nullptr;
+   observability["uncertainty"] = "The first participating request completed after unknown card buffering and wire transfer. No correlated first-byte timestamp is available.";
   }
   if (selection_crops_ || benchmark_.resolution) {
    if (selection_crops_) comparison["fixture"]["admitted_model"] = admitted_selection_;
@@ -3434,226 +3516,227 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    comparison["fixture"]["processing"] = "Applied ordered crops with advancing drawn analysis";
   }
   if (benchmark_.resolution) {
-   using Entry=backend::media::live::LiveDispatchComparison;
-   auto& fixture=comparison["fixture"];
-   fixture["dispatch_request"]=enum_name(benchmark_.entry);
-   fixture["selection"]=selection_receipt_;
-   fixture["input_pattern"]="Static tiled pixels, advancing sequence and PTS, marker disabled";
-   std::array<char,256> device_name{};
-   REQUIRE(cuDeviceGetName(device_name.data(),static_cast<int>(device_name.size()),device)==CUDA_SUCCESS);
-   fixture["gpu_ordinal"]=performance_device_;
-   fixture["gpu_name"]=device_name.data();
-   if (benchmark_.crops==1 && fixture.at("gpu_name")=="NVIDIA GeForce RTX 3090 Ti")
-    fixture["single_crop_soft_reference_ns"]=perf::single_crop_reference_ns;
-   bool supported=true,qualified=true,failed_parity=false;
-   auto populations=nlohmann::json::array();
-   REQUIRE(fixture.at("model_sha256")==selection_receipt_.at("weights_sha256"));
-   REQUIRE(source_rate==nlohmann::json::array({120,1}));
-   REQUIRE(input_extent==nlohmann::json::array({1920,1080}));
-   for (const auto& window:comparison.at("windows")) {
-    if (window.at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
-    const auto& evidence=window.at("native").at("analysis");
-    const auto& gpu=evidence.at("gpu");
-    REQUIRE(evidence.at("crops").size()==benchmark_.crops);
-    REQUIRE(evidence.at("incomplete_frames")==0);
-    REQUIRE(evidence.at("mismatched_frames")==0);
-    REQUIRE(gpu.at("overflow")==false);
-    REQUIRE(gpu.at("count").get<std::uint64_t>()>0);
-    REQUIRE(gpu.at("count")==evidence.at("provider_frames"));
-    REQUIRE(gpu.at("nearest")==true);
-    REQUIRE(gpu.at("combined")==true);
-    REQUIRE(gpu.at("identity_match")==true);
-    REQUIRE(gpu.at("device_ordinal")==fixture.at("gpu_ordinal"));
-    REQUIRE(gpu.at("device_name")==fixture.at("gpu_name"));
-    REQUIRE(gpu.at("device_uuid")==fixture.at("gpu_uuid"));
-    REQUIRE(gpu.at("installations")==0);
-    REQUIRE(gpu.at("placement").at("writable_bytes")==0);
-    REQUIRE(gpu.at("placement").at("aligned_input_bytes")>=gpu.at("input_bytes"));
-    REQUIRE(gpu.at("placement").at("layout_changes")==0);
-    const auto issued=gpu.at("device_issued").get<std::uint64_t>();
-    const auto eligible=gpu.at("device_eligible").get<std::uint64_t>();
-    const auto total=gpu.at("count").get<std::uint64_t>();
-    REQUIRE(gpu.at("generated_at_source")==issued);
-    if (issued && gpu.at("placement").at("pool_read")==true) REQUIRE(gpu.at("placement").at("independently_charged")==true);
-    REQUIRE(gpu.at("device").at("count")==issued);
-    REQUIRE(gpu.at("host").at("count")==total-issued);
-    failed_parity|=gpu.at("failed_parity")!=0;
+   using Entry = backend::media::live::LiveDispatchComparison;
+   auto& fixture = comparison["fixture"];
+   fixture["dispatch_request"] = enum_name(benchmark_.entry);
+   fixture["selection"] = selection_receipt_;
+   fixture["input_pattern"] = "Static tiled pixels, advancing sequence and PTS, marker disabled";
+   std::array<char, 256> device_name{};
+   REQUIRE(cuDeviceGetName(device_name.data(), static_cast<int>(device_name.size()), device) == CUDA_SUCCESS);
+   fixture["gpu_ordinal"] = performance_device_;
+   fixture["gpu_name"] = device_name.data();
+   if (benchmark_.crops == 1 && fixture.at("gpu_name") == "NVIDIA GeForce RTX 3090 Ti") fixture["single_crop_soft_reference_ns"] = perf::single_crop_reference_ns;
+   bool supported = true, qualified = true, failed_parity = false;
+   auto populations = nlohmann::json::array();
+   REQUIRE(fixture.at("model_sha256") == selection_receipt_.at("weights_sha256"));
+   REQUIRE(source_rate == nlohmann::json::array({120, 1}));
+   REQUIRE(input_extent == nlohmann::json::array({1920, 1080}));
+   for (const auto& window : comparison.at("windows")) {
+    if (window.at("stage") != requirements(WorkloadStage::Analysis).name) continue;
+    const auto& evidence = window.at("native").at("analysis");
+    const auto& gpu = evidence.at("gpu");
+    REQUIRE(evidence.at("crops").size() == benchmark_.crops);
+    REQUIRE(evidence.at("incomplete_frames") == 0);
+    REQUIRE(evidence.at("mismatched_frames") == 0);
+    REQUIRE(gpu.at("overflow") == false);
+    REQUIRE(gpu.at("count").get<std::uint64_t>() > 0);
+    REQUIRE(gpu.at("count") == evidence.at("provider_frames"));
+    REQUIRE(gpu.at("nearest") == true);
+    REQUIRE(gpu.at("combined") == true);
+    REQUIRE(gpu.at("identity_match") == true);
+    REQUIRE(gpu.at("device_ordinal") == fixture.at("gpu_ordinal"));
+    REQUIRE(gpu.at("device_name") == fixture.at("gpu_name"));
+    REQUIRE(gpu.at("device_uuid") == fixture.at("gpu_uuid"));
+    REQUIRE(gpu.at("installations") == 0);
+    REQUIRE(gpu.at("placement").at("writable_bytes") == 0);
+    REQUIRE(gpu.at("placement").at("aligned_input_bytes") >= gpu.at("input_bytes"));
+    REQUIRE(gpu.at("placement").at("layout_changes") == 0);
+    const auto issued = gpu.at("device_issued").get<std::uint64_t>();
+    const auto eligible = gpu.at("device_eligible").get<std::uint64_t>();
+    const auto total = gpu.at("count").get<std::uint64_t>();
+    REQUIRE(gpu.at("generated_at_source") == issued);
+    if (issued && gpu.at("placement").at("pool_read") == true) REQUIRE(gpu.at("placement").at("independently_charged") == true);
+    REQUIRE(gpu.at("device").at("count") == issued);
+    REQUIRE(gpu.at("host").at("count") == total - issued);
+    failed_parity |= gpu.at("failed_parity") != 0;
     if (!eligible) {
      REQUIRE_FALSE(gpu.at("capability_detail").get<std::string>().empty());
-     REQUIRE(issued==0);
-     REQUIRE(gpu.at("unsupported").get<std::uint64_t>()+gpu.at("failed_parity").get<std::uint64_t>()==total);
-     supported=false;
-    } else if (benchmark_.entry==Entry::Device) {
-     REQUIRE(issued>0);
-     qualified&=gpu.at("comparison_qualified").get<bool>();
-    } else REQUIRE(issued==0);
-    for (const auto* key:{"host","device"}) {
-     const auto& route=gpu.at(key);
-     const auto count=route.at("count").get<std::uint64_t>();
+     REQUIRE(issued == 0);
+     REQUIRE(gpu.at("unsupported").get<std::uint64_t>() + gpu.at("failed_parity").get<std::uint64_t>() == total);
+     supported = false;
+    } else if (benchmark_.entry == Entry::Device) {
+     REQUIRE(issued > 0);
+     qualified &= gpu.at("comparison_qualified").get<bool>();
+    } else
+     REQUIRE(issued == 0);
+    for (const auto* key : {"host", "device"}) {
+     const auto& route = gpu.at(key);
+     const auto count = route.at("count").get<std::uint64_t>();
      if (!count) continue;
-     for (const auto* interval:{"gpu_visible_to_all_detections","gpu_ready_to_dispatch","dispatched_gpu_span","host_dispatch","physical_detector_span"})
-      REQUIRE(route.at(interval).at("count")==count);
-     for (const auto& crop:route.at("gpu_visible_to_crop")) REQUIRE(crop.at("count")==count);
-     const auto accounted=route.at("accounted_admissions").get<std::uint64_t>();
-     REQUIRE(route.at("result_reservation").at("count")==accounted);
-     REQUIRE(route.at("sample_credit_wait").at("count")==route.at("sample_requests"));
-     const auto& activity=route.at("resources");
-     REQUIRE(activity.at("input_allocations")==0);
-     REQUIRE(activity.at("input_binding_changes")==0);
-     REQUIRE(activity.at("result_allocations")==0);
-     REQUIRE(activity.at("compact_readback_replacements")==0);
-     REQUIRE(activity.at("graph_input_copy_bytes")==0);
-     REQUIRE(activity.at("input_writes")==accounted*benchmark_.crops);
-     REQUIRE(activity.at("prepared_bindings")==accounted*benchmark_.crops);
-     if (gpu.at("complete_graph")==true) {
-      for (auto metric:{"selection_pools","output_allocations","count_registrations","control_allocations","control_registrations"})
-       REQUIRE(activity.at(metric)==0);
+     for (const auto* interval : {"gpu_visible_to_all_detections", "gpu_ready_to_dispatch", "dispatched_gpu_span", "host_dispatch", "physical_detector_span"})
+      REQUIRE(route.at(interval).at("count") == count);
+     for (const auto& crop_timing : route.at("gpu_visible_to_crop")) REQUIRE(crop_timing.at("count") == count);
+     const auto accounted = route.at("accounted_admissions").get<std::uint64_t>();
+     REQUIRE(route.at("result_reservation").at("count") == accounted);
+     REQUIRE(route.at("sample_credit_wait").at("count") == route.at("sample_requests"));
+     const auto& activity = route.at("resources");
+     REQUIRE(activity.at("input_allocations") == 0);
+     REQUIRE(activity.at("input_binding_changes") == 0);
+     REQUIRE(activity.at("result_allocations") == 0);
+     REQUIRE(activity.at("compact_readback_replacements") == 0);
+     REQUIRE(activity.at("graph_input_copy_bytes") == 0);
+     REQUIRE(activity.at("input_writes") == accounted * benchmark_.crops);
+     REQUIRE(activity.at("prepared_bindings") == accounted * benchmark_.crops);
+     if (gpu.at("complete_graph") == true) {
+      for (auto metric : {"selection_pools", "output_allocations", "count_registrations", "control_allocations", "control_registrations"}) REQUIRE(activity.at(metric) == 0);
      }
     }
-    const auto& actual=gpu.at(benchmark_.entry==Entry::Device ? "device" : "host");
+    const auto& actual = gpu.at(benchmark_.entry == Entry::Device ? "device" : "host");
     if (eligible) {
-     REQUIRE(actual.at("accounted_admissions").get<std::uint64_t>()>0);
-     REQUIRE(actual.at("decision_evaluation").at("count").get<std::uint64_t>()>0);
+     REQUIRE(actual.at("accounted_admissions").get<std::uint64_t>() > 0);
+     REQUIRE(actual.at("decision_evaluation").at("count").get<std::uint64_t>() > 0);
     }
-    populations.push_back({{"native_interval_ns",window.at("native_interval_ns")},{"provider_frames",total},{"eligible",eligible},
-       {"actual",actual},{"fallback_frames",benchmark_.entry==Entry::Device ? total-issued : 0}});
+    populations.push_back(
+     {{"native_interval_ns", window.at("native_interval_ns")}, {"provider_frames", total}, {"eligible", eligible}, {"actual", actual},
+      {"fallback_frames", benchmark_.entry == Entry::Device ? total - issued : 0}});
     unsigned crop_index{};
-    for (const auto& crop:evidence.at("crops")) {
-     REQUIRE(crop.at("source")==ordered.at(crop_index++));
-     REQUIRE(crop.at("provider")==backend::models::rfdetr::inference_backend_spelling(backend::models::rfdetr::InferenceArtifactKind::TensorRt));
-     REQUIRE(crop.at("input_resolution")==benchmark_.resolution);
-     REQUIRE(crop.at("precision")=="Float16");
-     REQUIRE((crop.at("input_scalar")=="Half" || crop.at("input_scalar")=="Float"));
-     REQUIRE(crop.at("masks")==selection_receipt_.at("masks"));
-     REQUIRE(crop.at("keypoints")==selection_receipt_.at("keypoints"));
-     REQUIRE(crop.at("admitted_masks")==crop.at("masks"));
-     REQUIRE(crop.at("admitted_keypoints")==crop.at("keypoints"));
-     REQUIRE(crop.at("artifact_sha256").get<std::string>().size()==64);
-     REQUIRE(crop.at("artifact_sha256")!=selection_receipt_.at("weights_sha256"));
-     const nlohmann::json identity={{"resolution",benchmark_.resolution},{"gpu_uuid",fixture.at("gpu_uuid")},{"driver",driver},
-      {"engine_sha256",crop.at("artifact_sha256")},{"companion_sha256",crop.at("companion_sha256")},{"descriptor_sha256",crop.at("descriptor_sha256")},
-      {"input_scalar",crop.at("input_scalar")},{"score_scalar",crop.at("score_scalar")},{"precision",crop.at("precision")},{"masks",crop.at("masks")},
-      {"keypoints",crop.at("keypoints")},{"proposals",crop.at("proposals")},{"selected",crop.at("selected")},{"source",selection_receipt_}};
-     if (engine_receipt_.is_null()) engine_receipt_=identity;
-     REQUIRE(engine_receipt_==identity);
+    for (const auto& crop_evidence : evidence.at("crops")) {
+     REQUIRE(crop_evidence.at("source") == ordered.at(crop_index++));
+     REQUIRE(crop_evidence.at("provider") == backend::models::rfdetr::inference_backend_spelling(backend::models::rfdetr::InferenceArtifactKind::TensorRt));
+     REQUIRE(crop_evidence.at("input_resolution") == benchmark_.resolution);
+     REQUIRE(crop_evidence.at("precision") == "Float16");
+     REQUIRE((crop_evidence.at("input_scalar") == "Half" || crop_evidence.at("input_scalar") == "Float"));
+     REQUIRE(crop_evidence.at("masks") == selection_receipt_.at("masks"));
+     REQUIRE(crop_evidence.at("keypoints") == selection_receipt_.at("keypoints"));
+     REQUIRE(crop_evidence.at("admitted_masks") == crop_evidence.at("masks"));
+     REQUIRE(crop_evidence.at("admitted_keypoints") == crop_evidence.at("keypoints"));
+     REQUIRE(crop_evidence.at("artifact_sha256").get<std::string>().size() == 64);
+     REQUIRE(crop_evidence.at("artifact_sha256") != selection_receipt_.at("weights_sha256"));
+     const nlohmann::json identity = {
+      {"resolution", benchmark_.resolution}, {"gpu_uuid", fixture.at("gpu_uuid")}, {"driver", driver}, {"engine_sha256", crop_evidence.at("artifact_sha256")},
+      {"companion_sha256", crop_evidence.at("companion_sha256")}, {"descriptor_sha256", crop_evidence.at("descriptor_sha256")}, {"input_scalar", crop_evidence.at("input_scalar")},
+      {"score_scalar", crop_evidence.at("score_scalar")}, {"precision", crop_evidence.at("precision")}, {"masks", crop_evidence.at("masks")}, {"keypoints", crop_evidence.at("keypoints")},
+      {"proposals", crop_evidence.at("proposals")}, {"selected", crop_evidence.at("selected")}, {"source", selection_receipt_}
+     };
+     if (engine_receipt_.is_null()) engine_receipt_ = identity;
+     REQUIRE(engine_receipt_ == identity);
     }
    }
    REQUIRE_FALSE(engine_receipt_.is_null());
-   fixture["engine"]=engine_receipt_;
-   REQUIRE(populations.size()==perf::capture_window_count);
-   dispatch_receipt_={{"request",enum_name(benchmark_.entry)},{"engine",engine_receipt_},{"regions",ordered},
-     {"input",fixture.at("input_pattern")},{"supported",supported},{"failed_parity",failed_parity},
-     {"windows",std::move(populations)}};
-   if (benchmark_.entry==Entry::Device) {
-    for (auto key:{"engine","regions","input"}) REQUIRE(host_baseline.at(key)==dispatch_receipt_.at(key));
-    REQUIRE(host_baseline.at("request")==enum_name(Entry::Host));
-    REQUIRE(host_baseline.at("windows").size()==perf::capture_window_count);
-    qualified&=supported && !failed_parity && host_baseline.at("supported")==true && host_baseline.at("failed_parity")==false;
-    for (unsigned i=0;i<perf::capture_window_count;++i) {
-     auto& window=dispatch_receipt_["windows"].at(i);
-     const auto& host=host_baseline.at("windows").at(i);
-     REQUIRE(window.at("native_interval_ns")==host.at("native_interval_ns"));
-     REQUIRE(host.at("actual").at("count")==host.at("provider_frames"));
-     window["matched_host"]=host.at("actual");
+   fixture["engine"] = engine_receipt_;
+   REQUIRE(populations.size() == perf::capture_window_count);
+   dispatch_receipt_ = {
+    {"request", enum_name(benchmark_.entry)}, {"engine", engine_receipt_}, {"regions", ordered}, {"input", fixture.at("input_pattern")}, {"supported", supported}, {"failed_parity", failed_parity},
+    {"windows", std::move(populations)}
+   };
+   if (benchmark_.entry == Entry::Device) {
+    for (auto key : {"engine", "regions", "input"}) REQUIRE(host_baseline.at(key) == dispatch_receipt_.at(key));
+    REQUIRE(host_baseline.at("request") == enum_name(Entry::Host));
+    REQUIRE(host_baseline.at("windows").size() == perf::capture_window_count);
+    qualified &= supported && !failed_parity && host_baseline.at("supported") == true && host_baseline.at("failed_parity") == false;
+    for (unsigned i = 0; i < perf::capture_window_count; ++i) {
+     auto& window = dispatch_receipt_["windows"].at(i);
+     const auto& host = host_baseline.at("windows").at(i);
+     REQUIRE(window.at("native_interval_ns") == host.at("native_interval_ns"));
+     REQUIRE(host.at("actual").at("count") == host.at("provider_frames"));
+     window["matched_host"] = host.at("actual");
      if (qualified) {
-      const auto& reference=host.at("actual").at("gpu_visible_to_all_detections");
-      const auto& generated=window.at("actual").at("gpu_visible_to_all_detections");
-      for (const auto* percentile:{"p50_ns","p95_ns","p99_ns"}) {
+      const auto& reference = host.at("actual").at("gpu_visible_to_all_detections");
+      const auto& generated = window.at("actual").at("gpu_visible_to_all_detections");
+      for (const auto* percentile : {"p50_ns", "p95_ns", "p99_ns"}) {
        if (reference.contains(percentile) && generated.contains(percentile))
-        window["device_minus_host_ns"][percentile]=generated.at(percentile).get<std::int64_t>()-reference.at(percentile).get<std::int64_t>();
+        window["device_minus_host_ns"][percentile] = generated.at(percentile).get<std::int64_t>() - reference.at(percentile).get<std::int64_t>();
       }
      }
     }
-    dispatch_receipt_["comparison_qualified"]=qualified;
-    dispatch_receipt_["result"]=failed_parity ? "failed parity" : !supported ? "unsupported" : qualified ? "matched" : "partial dispatch";
+    dispatch_receipt_["comparison_qualified"] = qualified;
+    dispatch_receipt_["result"] = failed_parity ? "failed parity" : !supported ? "unsupported" : qualified ? "matched" : "partial dispatch";
    }
-   comparison["dispatch"]=dispatch_receipt_;
+   comparison["dispatch"] = dispatch_receipt_;
   }
   if (admitted_screen) comparison["fixture"]["screen_source"] = workload.at("screen_source");
   REQUIRE_FALSE(comparison.at("windows").empty());
-  comparison["capture_targets"]=PerformanceAudit::capture_targets(comparison.at("windows"),source_rate,policy.at("wayland_current_outputs"));
+  comparison["capture_targets"] = PerformanceAudit::capture_targets(comparison.at("windows"), source_rate, policy.at("wayland_current_outputs"));
   if (!screen_) {
-   const auto& active=policy.at("camera").at("active_input");
-   comparison["capture_targets"]["active_external_input"]=active;
-   if (active!=true) comparison["capture_targets"]["met"]=false;
+   const auto& active = policy.at("camera").at("active_input");
+   comparison["capture_targets"]["active_external_input"] = active;
+   if (active != true) comparison["capture_targets"]["met"] = false;
   }
-  for (const auto& window:comparison.at("windows")) {
-   if (window.at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
-   if (window.contains("capture_route") && window.at("capture_route").value("qualification_run",false))
-    comparison["capture_targets"]["qualification_attempt"]=true;
+  for (const auto& window : comparison.at("windows")) {
+   if (window.at("stage") != requirements(WorkloadStage::Analysis).name) continue;
+   if (window.contains("capture_route") && window.at("capture_route").value("qualification_run", false)) comparison["capture_targets"]["qualification_attempt"] = true;
   }
-  if (!retained.is_null()) comparison["retained_reader"]=retained;
+  if (!retained.is_null()) comparison["retained_reader"] = retained;
   write_report(comparison);
-  if (benchmark_.resolution) REQUIRE(dispatch_receipt_.at("failed_parity")==false);
-  if (!screen_ && policy.at("camera").at("active_input")!=true)
-   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"active external HDMI timing is unavailable"};
+  if (benchmark_.resolution) REQUIRE(dispatch_receipt_.at("failed_parity") == false);
+  if (!screen_ && policy.at("camera").at("active_input") != true) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "active external HDMI timing is unavailable"};
   if (!full) {
    REQUIRE(performance_->attached());
    const auto& windows = comparison.at("windows");
    unsigned matched{};
-   for (auto active=windows.begin();active!=windows.end();++active) {
-   if (active->at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
-   ++matched;
-   REQUIRE(active->at("capture_route").at("known")==true);
-   REQUIRE(active->at("capture_route").at("changed")==false);
-   REQUIRE(active->at("capture_route").at("width")>0);
-   REQUIRE(active->at("capture_route").at("height")>0);
-   REQUIRE(active->at("native_interval_ns")==std::uint64_t{perf::capture_analysis_seconds}*1'000'000'000);
-   REQUIRE(active->at("browser").at("interval_overflow")==false);
-   const auto& source=active->at("native").at("analysis").at("source_to_display");
-   if ((screen_ && active->at("capture_route").at("desktop") == enum_name(DesktopTransport::DesktopVramDma)) ||
-       (!screen_ && active->at("capture_route").at("camera") == enum_name(CaptureTransport::UsbVramDma))) {
-    const auto& routes=source.at("physical_routes");
-    REQUIRE_FALSE(routes.empty());
-    REQUIRE_FALSE(routes.contains("rgba"));
+   for (auto active = windows.begin(); active != windows.end(); ++active) {
+    if (active->at("stage") != requirements(WorkloadStage::Analysis).name) continue;
+    ++matched;
+    REQUIRE(active->at("capture_route").at("known") == true);
+    REQUIRE(active->at("capture_route").at("changed") == false);
+    REQUIRE(active->at("capture_route").at("width") > 0);
+    REQUIRE(active->at("capture_route").at("height") > 0);
+    REQUIRE(active->at("native_interval_ns") == std::uint64_t{perf::capture_analysis_seconds} * 1'000'000'000);
+    REQUIRE(active->at("browser").at("interval_overflow") == false);
+    const auto& source = active->at("native").at("analysis").at("source_to_display");
+    if ((screen_ && active->at("capture_route").at("desktop") == enum_name(DesktopTransport::DesktopVramDma)) ||
+        (!screen_ && active->at("capture_route").at("camera") == enum_name(CaptureTransport::UsbVramDma))) {
+     const auto& routes = source.at("physical_routes");
+     REQUIRE_FALSE(routes.empty());
+     REQUIRE_FALSE(routes.contains("rgba"));
+    }
+    REQUIRE(source.at("unique_sources") > 0);
+    REQUIRE(source.at("overflow") == false);
+    REQUIRE(source.at("first_ingress_to_confirmed").is_object());
+    REQUIRE(source.at("distinct_confirmed_in_window") > 0);
+    REQUIRE(source.at("unpaired_confirmations") == 0);
+    REQUIRE(source.at("duplicates") == 0);
+    REQUIRE(source.at("stale") == 0);
+    REQUIRE(source.at("invalid_clocks") == 0);
+    REQUIRE(source.at("coverage_complete") == true);
+    REQUIRE(source.at("analysis_fps") > 0);
+    REQUIRE(source.at("confirmed_fps") > 0);
+    if (active->at("capture_route").at("width") == 1920 && active->at("capture_route").at("height") == 1080 && source_rate == nlohmann::json::array({perf::capture_target_fps, 1})) {
+     REQUIRE(source.at("capture_fps") >= perf::capture_target_fps);
+     REQUIRE(source.at("budget_pass") == true);
+    }
+    const auto& actual = active->at("capture_route").at("camera");
+    const bool usb = !screen_ && actual != enum_name(CaptureTransport::V4l2) && actual != enum_name(CaptureTransport::Auto);
+    if (usb) {
+     const auto& requests = active->at("native").at("usb");
+     REQUIRE(requests.at("request_timing_complete") == true);
+     REQUIRE(requests.at("matched_sources") == source.at("unique_sources"));
+     REQUIRE(source.at("unique_origin_stamps") == 0);
+    } else
+     REQUIRE(source.at("unique_origin_stamps") == source.at("unique_sources"));
+    if (screen_) {
+     const auto& route = active->at("capture_route").at("desktop");
+     REQUIRE(route != enum_name(DesktopTransport::Auto));
+     REQUIRE(selected_desktop.has_value());
+     if (*selected_desktop != DesktopTransport::Auto) REQUIRE(route == enum_name(*selected_desktop));
+    } else if (direct)
+     REQUIRE(active->at("capture_route").at("camera") == policy.at("camera").at("transport"));
+    if (usb)
+     REQUIRE(active->at("native").at("usb").at("final_request_to_ready").at("count").get<unsigned>() > 0);
+    else
+     REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>() > 0);
+    REQUIRE(active->at("native").at("physical_detector_span").at("count").get<unsigned>() > 0);
+    REQUIRE(active->at("display_evidence").is_object());
+    REQUIRE(active->at("display_evidence").at("coverage_complete") == true);
+    REQUIRE(active->at("display_evidence").at("observed") == true);
    }
-   REQUIRE(source.at("unique_sources")>0);
-   REQUIRE(source.at("overflow")==false);
-   REQUIRE(source.at("first_ingress_to_confirmed").is_object());
-   REQUIRE(source.at("distinct_confirmed_in_window")>0);
-   REQUIRE(source.at("unpaired_confirmations")==0);
-   REQUIRE(source.at("duplicates")==0);
-   REQUIRE(source.at("stale")==0);
-   REQUIRE(source.at("invalid_clocks")==0);
-   REQUIRE(source.at("coverage_complete")==true);
-   REQUIRE(source.at("analysis_fps")>0);
-   REQUIRE(source.at("confirmed_fps")>0);
-   if (active->at("capture_route").at("width")==1920 && active->at("capture_route").at("height")==1080 &&
-       source_rate==nlohmann::json::array({perf::capture_target_fps,1})) {
-    REQUIRE(source.at("capture_fps")>=perf::capture_target_fps);
-    REQUIRE(source.at("budget_pass")==true);
-   }
-   const auto& actual=active->at("capture_route").at("camera");
-   const bool usb=!screen_ && actual!=enum_name(CaptureTransport::V4l2) && actual!=enum_name(CaptureTransport::Auto);
-   if (usb) {
-    const auto& requests=active->at("native").at("usb");
-    REQUIRE(requests.at("request_timing_complete")==true);
-    REQUIRE(requests.at("matched_sources")==source.at("unique_sources"));
-    REQUIRE(source.at("unique_origin_stamps")==0);
-   } else REQUIRE(source.at("unique_origin_stamps")==source.at("unique_sources"));
-   if (screen_) {
-    const auto& route = active->at("capture_route").at("desktop");
-    REQUIRE(route != enum_name(DesktopTransport::Auto));
-    REQUIRE(selected_desktop.has_value());
-    if (*selected_desktop != DesktopTransport::Auto) REQUIRE(route == enum_name(*selected_desktop));
-   } else if (direct) REQUIRE(active->at("capture_route").at("camera")==policy.at("camera").at("transport"));
-   if (usb)
-    REQUIRE(active->at("native").at("usb").at("final_request_to_ready").at("count").get<unsigned>() > 0);
-   else
-    REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>() > 0);
-   REQUIRE(active->at("native").at("physical_detector_span").at("count").get<unsigned>() > 0);
-   REQUIRE(active->at("display_evidence").is_object());
-   REQUIRE(active->at("display_evidence").at("coverage_complete") == true);
-   REQUIRE(active->at("display_evidence").at("observed") == true);
-   }
-   REQUIRE(matched==perf::capture_window_count);
-   REQUIRE(comparison.at("capture_targets").at("windows").size()==matched);
-   if (!screen_ || (monitor_.rate.numerator==perf::capture_target_fps && monitor_.rate.denominator==1))
-    REQUIRE(comparison.at("capture_targets").at("met")==true);
+   REQUIRE(matched == perf::capture_window_count);
+   REQUIRE(comparison.at("capture_targets").at("windows").size() == matched);
+   if (!screen_ || (monitor_.rate.numerator == perf::capture_target_fps && monitor_.rate.denominator == 1)) REQUIRE(comparison.at("capture_targets").at("met") == true);
   }
  } catch (const WorkloadIssue& issue) {
   nlohmann::json partial{{"last_observed", last}, {"workload", workload}};
-  if (!retained.is_null()) partial["retained_reader"]=retained;
+  if (!retained.is_null()) partial["retained_reader"] = retained;
   std::optional<WorkloadIssue> selected = issue;
   const auto consider = [&](const char* source, std::optional<WorkloadIssue> candidate) {
    if (!candidate) return;
@@ -3696,10 +3779,10 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    write_report(failure);
    if (!full) FAIL(failure.dump());
   }
-  if (profile_=="retained-reader") {
-   retained=partial;
-   retained["complete"]=false;
-   if (selected->kind==WorkloadIssueKind::restoration_failure) FAIL(partial.dump());
+  if (profile_ == "retained-reader") {
+   retained = partial;
+   retained["complete"] = false;
+   if (selected->kind == WorkloadIssueKind::restoration_failure) FAIL(partial.dump());
   }
   if (!full) FAIL(partial.dump());
  }

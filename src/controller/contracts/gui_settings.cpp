@@ -136,7 +136,7 @@ constexpr auto record_limits = [] {
  if constexpr (std::same_as<T, LiveViewState>)
   return kLiveSettingsPersistenceLimits;
  else if constexpr (std::same_as<T, rfdetr::DeploymentBuild> || std::same_as<T, rfdetr::TrainRecipeSettings> || std::same_as<T, rfdetr::TrainLaneConfiguration> ||
-                    std::same_as<T, rfdetr::TrainDataPolicy> || std::same_as<T,std::vector<rfdetr::TrainingWorker>>)
+                    std::same_as<T, rfdetr::TrainDataPolicy> || std::same_as<T, std::vector<rfdetr::TrainingWorker>>)
   return Limits{.max_bytes = rfdetr::kMaximumTrainRequestJsonBytes, .max_items = 4096, .max_depth = 32};
  else
   return Limits{.max_bytes = 0};
@@ -216,9 +216,11 @@ struct JsonFieldReader {
    const auto found = json.find(key);
    if (found != json.end()) {
     auto candidate = persisted_record(value);
-    if constexpr (std::same_as<T,std::vector<rfdetr::TrainingWorker>>) candidate=*found;
-    else apply_known_json_fields<T>(candidate, *found);
-    if constexpr (std::same_as<T, LiveViewState> || std::same_as<T,rfdetr::DeploymentBuild>) {
+    if constexpr (std::same_as<T, std::vector<rfdetr::TrainingWorker>>)
+     candidate = *found;
+    else
+     apply_known_json_fields<T>(candidate, *found);
+    if constexpr (std::same_as<T, LiveViewState> || std::same_as<T, rfdetr::DeploymentBuild>) {
      std::vector<std::byte> scratch(record_limits<T>.max_bytes);
      frameworks::serialization::complete_reflected_json(candidate, value, scratch, record_limits<T>);
     }
@@ -236,27 +238,27 @@ struct JsonFieldReader {
    get_optional(json, key, value);
   }
  }
- template<class T> requires (std::same_as<T, rfdetr::TrainingTransport> || std::same_as<T,rfdetr::TrainingNormalization>)
- void operator()(const char* key,T& value) const {
-  if (const auto found=json.find(key);found!=json.end()) {
-   using Index=std::underlying_type_t<T>;
-   const auto selection=static_cast<T>(frameworks::serialization::decode_json_integer_exact<Index>(*found));
+ template <class T>
+  requires(std::same_as<T, rfdetr::TrainingTransport> || std::same_as<T, rfdetr::TrainingNormalization>)
+ void operator()(const char* key, T& value) const {
+  if (const auto found = json.find(key); found != json.end()) {
+   using Index = std::underlying_type_t<T>;
+   const auto selection = static_cast<T>(frameworks::serialization::decode_json_integer_exact<Index>(*found));
    if (!frameworks::reflection::enum_contains(selection)) throw std::invalid_argument("invalid training execution setting");
-   value=selection;
+   value = selection;
   }
  }
  void operator()(const char* key, mmltk::backend::data::SourceTransfer& value) const {
-  using Transfer=mmltk::backend::data::SourceTransfer;
-  if (const auto found=json.find(key);found!=json.end()) {
-   const auto selection=static_cast<Transfer>(mmltk::frameworks::serialization::decode_json_integer_exact<std::uint8_t>(*found));
-   if (!mmltk::frameworks::reflection::enum_contains(selection) ||
-       (std::string_view(key)=="legacy_preference" && selection!=Transfer::H2d && selection!=Transfer::GdrCopy))
+  using Transfer = mmltk::backend::data::SourceTransfer;
+  if (const auto found = json.find(key); found != json.end()) {
+   const auto selection = static_cast<Transfer>(mmltk::frameworks::serialization::decode_json_integer_exact<std::uint8_t>(*found));
+   if (!mmltk::frameworks::reflection::enum_contains(selection) || (std::string_view(key) == "legacy_preference" && selection != Transfer::H2d && selection != Transfer::GdrCopy))
     throw std::invalid_argument("invalid source transfer selection");
-   value=selection;
-  } else if (std::string_view(key)=="legacy_preference") {
-   if (auto old=json.find("h2d_dataloader");old!=json.end()) {
+   value = selection;
+  } else if (std::string_view(key) == "legacy_preference") {
+   if (auto old = json.find("h2d_dataloader"); old != json.end()) {
     if (!old->is_boolean()) throw std::invalid_argument("invalid legacy source preference");
-    value=mmltk::backend::data::legacy_transfer(old->get<bool>());
+    value = mmltk::backend::data::legacy_transfer(old->get<bool>());
    }
   }
  }
@@ -457,7 +459,7 @@ constexpr auto train_training_fields = [](auto& state, const auto& visit) {
  visit("worker_devices", request.worker_devices);
  visit("worker_plan", request.worker_plan);
  visit("transport", request.transport);
- visit_record_fields<rfdetr::TrainingBatchPolicy>(request,visit);
+ visit_record_fields<rfdetr::TrainingBatchPolicy>(request, visit);
  visit.nested("training_supervision", request.training_supervision, [](auto& supervision, const auto& nested) {
   nested("assignment", supervision.assignment);
   nested.nested("match_free", supervision.match_free, [](auto& match_free, const auto& field) {

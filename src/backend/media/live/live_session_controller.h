@@ -49,7 +49,7 @@ struct LiveDataPlaneConfig final {
  std::shared_ptr<LiveSampleCollector> samples;
  LiveDetectionCallback detection_completed;
  void* history_reader{};
- void (*history_inserted)(void*,LiveFrameId,LiveGeometryIdentity) noexcept{};
+ void (*history_inserted)(void*, LiveFrameId, LiveGeometryIdentity) noexcept {};
  [[nodiscard]] std::size_t result_slot_count() const {
   const auto total = std::uint64_t{analysis_slots} + composite_slots + retained_analysis_slots;
   return common::math::checked_cast<std::size_t>(total, "Live result slot capacity overflow");

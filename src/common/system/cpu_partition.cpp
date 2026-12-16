@@ -125,15 +125,15 @@ const std::string* CaptureHostSettings::set(const fs::path& path, std::string de
  const auto pinned = fs::path("/proc/self/fd") / std::to_string(identity.get());
  // Container sysfs is read-only. Resolve only the already pinned policy
  // file through the existing host view, and retain its descriptor for undo.
- const auto canonical=fs::canonical(pinned);
+ const auto canonical = fs::canonical(pinned);
  if (canonical.string().starts_with("/sys/devices/") && fs::exists("/host/sys/devices")) {
-  const auto host=fs::path("/host")/canonical.relative_path();
-  io::ScopedFd writable_view(::open(host.c_str(),O_PATH|O_CLOEXEC|O_NOFOLLOW));
-  syscall_check(writable_view.get()>=0,"pin host policy "+host.string());
-  check(fs::equivalent(pinned,fs::path("/proc/self/fd")/std::to_string(writable_view.get())),"host policy identity changed");
-  identity=std::move(writable_view);
+  const auto host = fs::path("/host") / canonical.relative_path();
+  io::ScopedFd writable_view(::open(host.c_str(), O_PATH | O_CLOEXEC | O_NOFOLLOW));
+  syscall_check(writable_view.get() >= 0, "pin host policy " + host.string());
+  check(fs::equivalent(pinned, fs::path("/proc/self/fd") / std::to_string(writable_view.get())), "host policy identity changed");
+  identity = std::move(writable_view);
  }
- const auto target=fs::path("/proc/self/fd")/std::to_string(identity.get());
+ const auto target = fs::path("/proc/self/fd") / std::to_string(identity.get());
  auto previous = read_kernel_value(target);
  if (verify_identity) verify_identity();
  if (previous == desired) return nullptr;

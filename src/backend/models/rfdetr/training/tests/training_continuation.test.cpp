@@ -92,10 +92,10 @@ torch::serialize::InputArchive weights_only_fixture() {
  mmltk::backend::ml::serialization::write_string(weights, "source_kind", "weights-only");
  return r::testsupport::checkpoint_input(weights);
 }
-TEST_CASE("BatchNorm publication separates worker and card views of a checked packet","[rfdetr][training][dma_bn][dma_distributed]") {
- using Rows=r::detail::HierarchicalMomentRows;
- using Operation=r::detail::TrainingCollective;
- auto packet=torch::zeros({4,7},torch::kDouble);
+TEST_CASE("BatchNorm publication separates worker and card views of a checked packet", "[rfdetr][training][dma_bn][dma_distributed]") {
+ using Rows = r::detail::HierarchicalMomentRows;
+ using Operation = r::detail::TrainingCollective;
+ auto packet = torch::zeros({4, 7}, torch::kDouble);
  Rows::require(packet);
  Rows::workers(packet).fill_(2.);
  Rows::cards(packet)[Operation::moments(1).card()].fill_(3.);
@@ -103,132 +103,132 @@ TEST_CASE("BatchNorm publication separates worker and card views of a checked pa
  CHECK(packet[1].eq(2.).all().item<bool>());
  CHECK(packet[2].eq(0.).all().item<bool>());
  CHECK(packet[3].eq(3.).all().item<bool>());
- CHECK_THROWS(Rows::require(packet.narrow(0,0,3)));
- CHECK_THROWS(Rows::require(packet.narrow(1,0,6)));
+ CHECK_THROWS(Rows::require(packet.narrow(0, 0, 3)));
+ CHECK_THROWS(Rows::require(packet.narrow(1, 0, 6)));
  CHECK_THROWS(Operation::moments(-1));
  CHECK_THROWS(Operation::moments(2));
  CHECK_THROWS(Operation::card_sum().card());
 }
-TEST_CASE("Normalization continuation retains every card bank, absolute scope and grant","[rfdetr][training][normalization][dma_bn]") {
- auto request=saved_request();
- request.device_ids={2,0};
- request.worker_devices={2,2,0,0};
- request.transport=r::TrainingTransport::CudaStore;
- request.normalization=r::TrainingNormalization::AlternateCardGlobal;
- request.automatic_batches=true;
- request.rank_batches={1,0,0,0};
- auto values=r::testsupport::continuation_values(request,{.training_attempt_id="attempt"});
- values.batch_grant.card_peak_bytes={4000000000,5000000000};
- values.batch_grant.card_baseline_bytes={2000000000,2500000000};
- values.batch_grant.rank_workers={6,5,4,3};
- auto& banks=values.normalization;
- banks.members=request.worker_devices;
- banks.card_scope=true;
- banks.layers={{"branch.bn",2}};
- banks.batches={9,19,27};
- banks.moments={1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,11.,12.};
- auto archive=continuation_fixture(request,values);
- const auto decoded=r::detail::read_training_continuation(archive);
+TEST_CASE("Normalization continuation retains every card bank, absolute scope and grant", "[rfdetr][training][normalization][dma_bn]") {
+ auto request = saved_request();
+ request.device_ids = {2, 0};
+ request.worker_devices = {2, 2, 0, 0};
+ request.transport = r::TrainingTransport::CudaStore;
+ request.normalization = r::TrainingNormalization::AlternateCardGlobal;
+ request.automatic_batches = true;
+ request.rank_batches = {1, 0, 0, 0};
+ auto values = r::testsupport::continuation_values(request, {.training_attempt_id = "attempt"});
+ values.batch_grant.card_peak_bytes = {4000000000, 5000000000};
+ values.batch_grant.card_baseline_bytes = {2000000000, 2500000000};
+ values.batch_grant.rank_workers = {6, 5, 4, 3};
+ auto& banks = values.normalization;
+ banks.members = request.worker_devices;
+ banks.card_scope = true;
+ banks.layers = {{"branch.bn", 2}};
+ banks.batches = {9, 19, 27};
+ banks.moments = {1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12.};
+ auto archive = continuation_fixture(request, values);
+ const auto decoded = r::detail::read_training_continuation(archive);
  REQUIRE(decoded);
- CHECK(decoded->values.normalization==banks);
- const auto reject_bank=[&](auto change) {
-  auto candidate=values;
+ CHECK(decoded->values.normalization == banks);
+ const auto reject_bank = [&](auto change) {
+  auto candidate = values;
   change(candidate.normalization);
-  CHECK_THROWS(continuation_fixture(request,candidate));
+  CHECK_THROWS(continuation_fixture(request, candidate));
  };
- reject_bank([](auto& state){state.moments.pop_back();});
- reject_bank([](auto& state){state.batches.pop_back();});
- reject_bank([](auto& state){state.batches.back()=std::int64_t{1}<<53;});
- reject_bank([](auto& state){state.batches.back()=-1;});
- reject_bank([](auto& state){state.moments.front()=std::numeric_limits<double>::infinity();});
- reject_bank([](auto& state){state.layers.front().channels=std::numeric_limits<std::int64_t>::max();});
- reject_bank([](auto& state){state.epoch+=2;});
+ reject_bank([](auto& state) { state.moments.pop_back(); });
+ reject_bank([](auto& state) { state.batches.pop_back(); });
+ reject_bank([](auto& state) { state.batches.back() = std::int64_t{1} << 53; });
+ reject_bank([](auto& state) { state.batches.back() = -1; });
+ reject_bank([](auto& state) { state.moments.front() = std::numeric_limits<double>::infinity(); });
+ reject_bank([](auto& state) { state.layers.front().channels = std::numeric_limits<std::int64_t>::max(); });
+ reject_bank([](auto& state) { state.epoch += 2; });
  // Forge a well-formed CBOR record outside the writer's admission path.
  torch::serialize::OutputArchive malformed;
- r::testsupport::copy_checkpoint_archive(archive,malformed,"normalization");
- auto incomplete=banks;
+ r::testsupport::copy_checkpoint_archive(archive, malformed, "normalization");
+ auto incomplete = banks;
  incomplete.moments.pop_back();
- mmltk::backend::ml::serialization::write_cbor_record(malformed,"normalization",incomplete,{4096,32},"normalization fixture");
- auto truncated=r::testsupport::checkpoint_input(malformed);
+ mmltk::backend::ml::serialization::write_cbor_record(malformed, "normalization", incomplete, {4096, 32}, "normalization fixture");
+ auto truncated = r::testsupport::checkpoint_input(malformed);
  CHECK_THROWS(r::detail::read_training_continuation(truncated));
- CHECK(decoded->values.batch_grant==values.batch_grant);
- CHECK(decoded->configuration.rank_batches==request.rank_batches);
- auto grant=values.batch_grant;
- auto active=request;
- active.output_dir="another-run";
+ CHECK(decoded->values.batch_grant == values.batch_grant);
+ CHECK(decoded->configuration.rank_batches == request.rank_batches);
+ auto grant = values.batch_grant;
+ auto active = request;
+ active.output_dir = "another-run";
  ++active.epochs;
  const r::TrainingBatchPartition partition(active);
  SECTION("Interleaved unequal widths seed once and retain separate global and card state") {
   r::detail::NormalizationContinuation state;
-  state.layers={{"first",1},{"second",2}};
-  state.members=request.worker_devices;
-  const r::detail::NormalizationBankLayout layout(request.normalization,partition.role(),state.layers);
-  REQUIRE(layout.row_width()==8);
-  layout.capture(state,std::array{1.,2.,3.,4.,5.,6.,7.,8.});
-  CHECK(state.batches==std::vector<std::int64_t>{3,8,3,8,3,8});
-  CHECK(state.moments==std::vector<double>{1.,2.,4.,5.,6.,7.,1.,2.,4.,5.,6.,7.,1.,2.,4.,5.,6.,7.});
-  state.card_scope=layout.card_scope(0);
+  state.layers = {{"first", 1}, {"second", 2}};
+  state.members = request.worker_devices;
+  const r::detail::NormalizationBankLayout layout(request.normalization, partition.role(), state.layers);
+  REQUIRE(layout.row_width() == 8);
+  layout.capture(state, std::array{1., 2., 3., 4., 5., 6., 7., 8.});
+  CHECK(state.batches == std::vector<std::int64_t>{3, 8, 3, 8, 3, 8});
+  CHECK(state.moments == std::vector<double>{1., 2., 4., 5., 6., 7., 1., 2., 4., 5., 6., 7., 1., 2., 4., 5., 6., 7.});
+  state.card_scope = layout.card_scope(0);
   REQUIRE(state.card_scope);
-  auto cards=std::array{9.,10.,11.,12.,13.,14.,15.,16.,17.,18.,19.,20.,21.,22.,23.,24.};
-  layout.capture(state,cards);
-  CHECK(state.batches==std::vector<std::int64_t>{3,8,11,16,19,24});
-  CHECK(state.moments==std::vector<double>{1.,2.,4.,5.,6.,7.,9.,10.,12.,13.,14.,15.,17.,18.,20.,21.,22.,23.});
-  const auto saved=state;
-  cards.front()=-2.;
-  cards.back()=1.5;
-  CHECK_THROWS(layout.capture(state,cards));
-  CHECK(state==saved);
-  state.card_scope=layout.card_scope(++state.epoch);
+  auto cards = std::array{9., 10., 11., 12., 13., 14., 15., 16., 17., 18., 19., 20., 21., 22., 23., 24.};
+  layout.capture(state, cards);
+  CHECK(state.batches == std::vector<std::int64_t>{3, 8, 11, 16, 19, 24});
+  CHECK(state.moments == std::vector<double>{1., 2., 4., 5., 6., 7., 9., 10., 12., 13., 14., 15., 17., 18., 20., 21., 22., 23.});
+  const auto saved = state;
+  cards.front() = -2.;
+  cards.back() = 1.5;
+  CHECK_THROWS(layout.capture(state, cards));
+  CHECK(state == saved);
+  state.card_scope = layout.card_scope(++state.epoch);
   REQUIRE_FALSE(state.card_scope);
-  layout.capture(state,std::array{-1.,1.,2.,-2.,3.,4.,5.,9007199254740991.});
-  CHECK(state.batches==std::vector<std::int64_t>{2,(std::int64_t{1}<<53)-1,11,16,19,24});
-  CHECK_NOTHROW(layout.validate(state,request.worker_devices,1));
+  layout.capture(state, std::array{-1., 1., 2., -2., 3., 4., 5., 9007199254740991.});
+  CHECK(state.batches == std::vector<std::int64_t>{2, (std::int64_t{1} << 53) - 1, 11, 16, 19, 24});
+  CHECK_NOTHROW(layout.validate(state, request.worker_devices, 1));
   CHECK(layout.card_scope(2));
  }
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*decoded,active,partition));
- CHECK(std::ranges::equal(partition.card_totals(),std::array{1,0}));
- auto shifted=active;
- shifted.rank_batches={0,1,0,0};
- CHECK_THROWS(r::detail::require_active_training_continuation(*decoded,shifted,r::TrainingBatchPartition(shifted)));
- CHECK_NOTHROW(r::detail::require_training_capacity(grant,1,5,{}));
- CHECK_NOTHROW(r::detail::require_training_capacity(grant,1,4,{}));
- CHECK_THROWS(r::detail::require_training_capacity(grant,1,6,{}));
- active.test_compiled_path=active.val_compiled_path;
- CHECK_THROWS(r::detail::require_active_training_continuation(*decoded,active,partition));
- CHECK_THROWS(continuation_fixture(active,values));
- const auto identity=std::string(64,'a');
- values.batch_grant.test_identity=identity;
- auto covered=continuation_fixture(active,values);
- const auto admitted=r::detail::read_training_continuation(covered);
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*decoded, active, partition));
+ CHECK(std::ranges::equal(partition.card_totals(), std::array{1, 0}));
+ auto shifted = active;
+ shifted.rank_batches = {0, 1, 0, 0};
+ CHECK_THROWS(r::detail::require_active_training_continuation(*decoded, shifted, r::TrainingBatchPartition(shifted)));
+ CHECK_NOTHROW(r::detail::require_training_capacity(grant, 1, 5, {}));
+ CHECK_NOTHROW(r::detail::require_training_capacity(grant, 1, 4, {}));
+ CHECK_THROWS(r::detail::require_training_capacity(grant, 1, 6, {}));
+ active.test_compiled_path = active.val_compiled_path;
+ CHECK_THROWS(r::detail::require_active_training_continuation(*decoded, active, partition));
+ CHECK_THROWS(continuation_fixture(active, values));
+ const auto identity = std::string(64, 'a');
+ values.batch_grant.test_identity = identity;
+ auto covered = continuation_fixture(active, values);
+ const auto admitted = r::detail::read_training_continuation(covered);
  REQUIRE(admitted);
- active.test_compiled_path="relocated/val.bin";
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*admitted,active,partition));
- CHECK_NOTHROW(r::detail::require_training_capacity(admitted->values.batch_grant,0,6,identity));
- CHECK_THROWS(r::detail::require_training_capacity(admitted->values.batch_grant,0,6,std::string(64,'b')));
+ active.test_compiled_path = "relocated/val.bin";
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*admitted, active, partition));
+ CHECK_NOTHROW(r::detail::require_training_capacity(admitted->values.batch_grant, 0, 6, identity));
+ CHECK_THROWS(r::detail::require_training_capacity(admitted->values.batch_grant, 0, 6, std::string(64, 'b')));
  ++active.prefetch_factor;
- CHECK_THROWS(r::detail::require_active_training_continuation(*admitted,active,partition));
- values.batch_grant.test_identity="invalid";
- CHECK_THROWS(continuation_fixture(request,values));
- values.batch_grant=grant;
+ CHECK_THROWS(r::detail::require_active_training_continuation(*admitted, active, partition));
+ values.batch_grant.test_identity = "invalid";
+ CHECK_THROWS(continuation_fixture(request, values));
+ values.batch_grant = grant;
  values.batch_grant.rank_workers.pop_back();
- CHECK_THROWS(continuation_fixture(request,values));
- values.batch_grant={};
- CHECK_THROWS(continuation_fixture(request,values));
- values.batch_grant=grant;
- values.batch_grant.card_baseline_bytes[0]=grant.card_peak_bytes[0];
- CHECK_THROWS(continuation_fixture(request,values));
- values.batch_grant=grant;
- banks.card_scope=false;
- CHECK_THROWS(continuation_fixture(request,values));
- banks.card_scope=true;
- banks.moments.back()=-1.;
- CHECK_THROWS(continuation_fixture(request,values));
- banks.moments.back()=1.;
- banks.members[0]=0;
- CHECK_THROWS(continuation_fixture(request,values));
- banks.members=request.worker_devices;
+ CHECK_THROWS(continuation_fixture(request, values));
+ values.batch_grant = {};
+ CHECK_THROWS(continuation_fixture(request, values));
+ values.batch_grant = grant;
+ values.batch_grant.card_baseline_bytes[0] = grant.card_peak_bytes[0];
+ CHECK_THROWS(continuation_fixture(request, values));
+ values.batch_grant = grant;
+ banks.card_scope = false;
+ CHECK_THROWS(continuation_fixture(request, values));
+ banks.card_scope = true;
+ banks.moments.back() = -1.;
+ CHECK_THROWS(continuation_fixture(request, values));
+ banks.moments.back() = 1.;
+ banks.members[0] = 0;
+ CHECK_THROWS(continuation_fixture(request, values));
+ banks.members = request.worker_devices;
  banks.version++;
- CHECK_THROWS(continuation_fixture(request,values));
+ CHECK_THROWS(continuation_fixture(request, values));
 }
 void test_current_continuation_required_fields() {
  auto source = continuation_fixture(saved_request());
@@ -279,45 +279,43 @@ auto corrupted_continuation(const std::string& key, Value value) {
  output.write(key, std::move(value));
  return r::testsupport::checkpoint_input(output);
 }
-TEST_CASE("Physical checkpoint fields migrate together and legacy sessions retain the ordinary route","[training][continuation][dma_balance]") {
- auto request=saved_request();
- auto document=nlohmann::json::parse(r::encode_train_request_json(request));
- auto original=continuation_fixture(request);
+TEST_CASE("Physical checkpoint fields migrate together and legacy sessions retain the ordinary route", "[training][continuation][dma_balance]") {
+ auto request = saved_request();
+ auto document = nlohmann::json::parse(r::encode_train_request_json(request));
+ auto original = continuation_fixture(request);
  torch::serialize::OutputArchive excluded;
- r::testsupport::copy_checkpoint_archive(original,excluded,"normalization");
- auto without_norm=r::testsupport::checkpoint_input(excluded);
+ r::testsupport::copy_checkpoint_archive(original, excluded, "normalization");
+ auto without_norm = r::testsupport::checkpoint_input(excluded);
  torch::serialize::OutputArchive no_grant;
- r::testsupport::copy_checkpoint_archive(without_norm,no_grant,"batch_grant");
- auto without_banks=r::testsupport::checkpoint_input(no_grant);
- const auto read=[&](torch::serialize::InputArchive& from) {
+ r::testsupport::copy_checkpoint_archive(without_norm, no_grant, "batch_grant");
+ auto without_banks = r::testsupport::checkpoint_input(no_grant);
+ const auto read = [&](torch::serialize::InputArchive& from) {
   torch::serialize::OutputArchive copy;
-  r::testsupport::copy_checkpoint_archive(from,copy,"training_configuration_cbor");
-  copy.write("training_configuration_cbor",saved_request_bytes(document));
-  auto input=r::testsupport::checkpoint_input(copy);
+  r::testsupport::copy_checkpoint_archive(from, copy, "training_configuration_cbor");
+  copy.write("training_configuration_cbor", saved_request_bytes(document));
+  auto input = r::testsupport::checkpoint_input(copy);
   return r::detail::read_training_continuation(input);
  };
- const auto complete=document;
+ const auto complete = document;
  mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
-  document=complete;
-  REQUIRE(document.erase(std::string(field.member_name))==1);
+  document = complete;
+  REQUIRE(document.erase(std::string(field.member_name)) == 1);
   CHECK_THROWS(read(without_banks));
   CHECK_THROWS(read(original));
  });
- document=complete;
- mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
-  document.erase(std::string(field.member_name));
- });
+ document = complete;
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) { document.erase(std::string(field.member_name)); });
  CHECK_THROWS(read(original));
- const auto legacy=read(without_banks);
+ const auto legacy = read(without_banks);
  REQUIRE(legacy);
- CHECK(legacy->configuration==request);
+ CHECK(legacy->configuration == request);
  const r::TrainingBatchPartition partition(request);
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request,partition));
- request.test_compiled_path=request.val_compiled_path;
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request,partition));
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy, request, partition));
+ request.test_compiled_path = request.val_compiled_path;
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy, request, partition));
  request.test_compiled_path.clear();
- request.rank_batches={static_cast<int>(request.batch_size)};
- CHECK_THROWS(r::detail::require_active_training_continuation(*legacy,request,r::TrainingBatchPartition(request)));
+ request.rank_batches = {static_cast<int>(request.batch_size)};
+ CHECK_THROWS(r::detail::require_active_training_continuation(*legacy, request, r::TrainingBatchPartition(request)));
 }
 void test_current_continuation_scalar_boundaries() {
  const auto invalid = std::to_array<std::pair<std::string, c10::IValue>>(
@@ -988,30 +986,30 @@ void require_session_trajectory_equal(const r::TrainingSessionAdmission& actual,
  }
 }
 }  // namespace
-TEST_CASE("Continuation signatures identify immutable members and membership independently of row equality","[rfdetr][training][continuation][dma_format]") {
- namespace data=mmltk::backend::data;
- namespace fs=std::filesystem;
+TEST_CASE("Continuation signatures identify immutable members and membership independently of row equality", "[rfdetr][training][continuation][dma_format]") {
+ namespace data = mmltk::backend::data;
+ namespace fs = std::filesystem;
  mmltk::testsupport::ScopedTempDir root("tensor-continuation");
- data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.num_images=4,.background_images=1};
- data::testsupport::create_compiled_fixture(spec,false);
- const auto output=root.path()/"output",volume=root.path()/"volume",validation=root.path()/"copy.bin";
+ data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string(), .num_images = 4, .background_images = 1};
+ data::testsupport::create_compiled_fixture(spec, false);
+ const auto output = root.path() / "output", volume = root.path() / "volume", validation = root.path() / "copy.bin";
  fs::create_directory(volume);
- const fs::path original=data::testsupport::compiled_bin_path(spec);
- fs::copy_file(original,validation);
- const std::array inputs{data::CompiledSplitSource{"train",original},data::CompiledSplitSource{"val",validation}};
- const data::CompileOutputOptions config{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
- (void)data::migrate_compiled_dataset(inputs,output,config);
+ const fs::path original = data::testsupport::compiled_bin_path(spec);
+ fs::copy_file(original, validation);
+ const std::array inputs{data::CompiledSplitSource{"train", original}, data::CompiledSplitSource{"val", validation}};
+ const data::CompileOutputOptions config{.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ (void)data::migrate_compiled_dataset(inputs, output, config);
  const auto retained_identity = [](const data::CompiledDataset& dataset) {
   return r::training_dataset_identity(dataset.source_header(), dataset.object()->snapshot(), "ordinary", dataset.source_metadata_bytes());
  };
- const auto identity=[&](const char* name) {
-  const auto dataset=data::CompiledDataset::open(output/name);
+ const auto identity = [&](const char* name) {
+  const auto dataset = data::CompiledDataset::open(output / name);
   dataset.object()->require_unchanged();
   return retained_identity(dataset);
  };
- const auto first=identity("train.bin");
- CHECK(first==identity("train.bin"));
- CHECK(first!=identity("val.bin"));
+ const auto first = identity("train.bin");
+ CHECK(first == identity("train.bin"));
+ CHECK(first != identity("val.bin"));
  data::CompiledSources sources;
  const auto training = data::CompiledDataset::open(sources.select(output / "train.bin"));
  const auto evaluation = data::CompiledDataset::open(sources.select(output / "val.bin"));
@@ -1020,14 +1018,14 @@ TEST_CASE("Continuation signatures identify immutable members and membership ind
  CHECK(retained_identity(training) == first);
  CHECK(retained_identity(evaluation) == identity("val.bin"));
  CHECK(retained_identity(training) != retained_identity(evaluation));
- (void)data::migrate_compiled_dataset(inputs,output,config);
- CHECK(first!=identity("train.bin"));
+ (void)data::migrate_compiled_dataset(inputs, output, config);
+ CHECK(first != identity("train.bin"));
  CHECK_THROWS(sources.select(output / "val.bin"));
  CHECK(retained_identity(training) == first);
- const auto pinned=data::tensor::Object::open(output/"train.bin");
- const auto file=pinned->manifest().paths.front();
- fs::rename(file,volume/"prior");
- fs::copy_file(volume/"prior",file);
+ const auto pinned = data::tensor::Object::open(output / "train.bin");
+ const auto file = pinned->manifest().paths.front();
+ fs::rename(file, volume / "prior");
+ fs::copy_file(volume / "prior", file);
  CHECK_THROWS(pinned->require_unchanged());
  CHECK_THROWS(identity("train.bin"));
 }
@@ -1148,11 +1146,11 @@ TEST_CASE("Historical sessions retain their candidates and reject incompatible c
  CHECK(r::training_dataset_identity(rebuilt.source_header(), io::FileSnapshot::Read(rebuilt_path), signature) != original_manifest.at("configuration").get<std::string>());
  request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = rebuilt_path;
  REQUIRE_THROWS(r::run_training(request));
- const auto tensor_root=output.path()/"tensor", volume=output.path()/"volume";
+ const auto tensor_root = output.path() / "tensor", volume = output.path() / "volume";
  std::filesystem::create_directory(volume);
- const std::array sources{data::CompiledSplitSource{"train",rebuilt_path}};
- (void)data::migrate_compiled_dataset(sources,tensor_root,{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}});
- request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = tensor_root/"train.bin";
+ const std::array sources{data::CompiledSplitSource{"train", rebuilt_path}};
+ (void)data::migrate_compiled_dataset(sources, tensor_root, {.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}});
+ request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = tensor_root / "train.bin";
  REQUIRE_THROWS(r::run_training(request));
  verify_files();
  saved.require_unchanged();
@@ -1171,10 +1169,10 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
  for (const auto preset : {"rf-detr-femto", "rf-detr-xlarge", "rf-detr-keypoint-preview"}) DYNAMIC_SECTION(preset) {
    CAPTURE(preset);
    const mmltk::testsupport::ScopedTempDir root("family-session");
-   const auto [config,family]=r::testsupport::prepare_training_family(root.path(),preset);
+   const auto [config, family] = r::testsupport::prepare_training_family(root.path(), preset);
    for (const auto mode : {r::TrainLaneMode::SharedGradients, r::TrainLaneMode::Independent, r::TrainLaneMode::PeriodicAveraging}) DYNAMIC_SECTION("mode=" << static_cast<int>(mode)) {
      CAPTURE(mode);
-     auto request=family;
+     auto request = family;
      request.output_dir = root.path() / std::to_string(static_cast<int>(mode)) / "initial";
      request.lanes = 2;
      if (mode != r::TrainLaneMode::SharedGradients && std::string_view(preset) == "rf-detr-femto") {

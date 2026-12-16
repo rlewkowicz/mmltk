@@ -23,8 +23,12 @@ namespace mmltk::common::concurrency {
 class WorkerPool;
 }
 namespace mmltk::backend::data {
-namespace tensor { class Object; }
-namespace detail { struct MigrationInput; }
+namespace tensor {
+class Object;
+}
+namespace detail {
+struct MigrationInput;
+}
 class CompiledFile;
 struct CompiledDatasetOpenOptions {
  // Compiler-published metadata is trusted by every reader. Opening copies the

@@ -132,8 +132,8 @@ struct LiveAnalysisFixture final {
  }
  // Controller tests retain the clean image in their receiver. Pair its source
  // identity with the same immutable candidate and policy reads as a GPU result.
- static void BindControllerDecisions(LiveAnalysisProduct& product, const LiveFrameGeometry& geometry, capture::SourceArrival arrival, std::uint64_t generation,
-  LivePolicyCompiler& compiler, std::shared_ptr<const LivePolicyRead> request, const ml::runtime::AnalysisCatalog& catalog) {
+ static void BindControllerDecisions(LiveAnalysisProduct& product, const LiveFrameGeometry& geometry, capture::SourceArrival arrival, std::uint64_t generation, LivePolicyCompiler& compiler,
+  std::shared_ptr<const LivePolicyRead> request, const ml::runtime::AnalysisCatalog& catalog) {
   auto decisions = std::make_shared<LiveFrameDecisions>();
   decisions->frame = product.frame();
   decisions->model = generation;
@@ -170,8 +170,7 @@ struct LiveAnalysisFixture final {
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream, const gpu::DeviceExecution& execution,
   std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy, std::uint64_t generation = 0, ml::runtime::AnalysisCatalog source_catalog = {},
-  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}, bool decide = true,
-  capture::SourceArrival arrival={}) {
+  std::span<const RuntimeAnnotation> annotations = {}, std::uint64_t produced_ns = 0, std::optional<std::uint64_t> capture_sequence = {}, bool decide = true, capture::SourceArrival arrival = {}) {
   struct Pixels {
    LiveRetainedCudaStorage storage;
    DeviceFrameView frame;
@@ -192,7 +191,7 @@ struct LiveAnalysisFixture final {
   auto& view = storage->frame;
   view.frame = frame;
   view.produced_ns = produced_ns;
-  view.arrival=arrival;
+  view.arrival = arrival;
   view.capture_identity = {frame.session, 1};
   view.capture_sequence = capture_sequence.value_or(frame.sequence);
   view.capture = {LiveSource::VideoDevice, {frame.session, 1}, extent, {0, 0, w, h}, false};

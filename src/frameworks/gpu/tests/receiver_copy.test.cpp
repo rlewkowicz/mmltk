@@ -58,7 +58,7 @@ TEST_CASE("Native image handoffs preserve both planes between every visible GPU 
    for (const std::uint32_t width : {7U, 13U, 7U}) {
     source->BeginWork();
     source->Publish(width, 5U, [width](const auto clean, const auto semantic, const auto stream) {
-     for (const auto plane : {clean, semantic}) {
+     for (const auto& plane : {clean, semantic}) {
       const auto fill = static_cast<unsigned char>(width + (plane.descriptor.kind == ImagePlaneKind::Clean ? 17U : 83U));
       REQUIRE(cuMemsetD2D8Async(plane.data, plane.descriptor.pitch_bytes, fill, plane.descriptor.row_bytes(), plane.descriptor.height, reinterpret_cast<CUstream>(stream)) == CUDA_SUCCESS);
      }

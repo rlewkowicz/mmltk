@@ -32,9 +32,9 @@ struct DetectorExecution final {
  // A settled GPU clock sample and a host sample immediately following
  // it put device intervals on the same steady timeline. Project both
  // boundaries with one offset so callback latency never changes duration.
- [[nodiscard]] static DetectorExecution Correlate(std::uint64_t start,std::uint64_t finish,std::uint64_t device,std::uint64_t host) noexcept {
-  if (!start || finish<start || device<finish || host<=device-start) return {};
-  return {host-(device-start), host-(device-finish), start, finish};
+ [[nodiscard]] static DetectorExecution Correlate(std::uint64_t start, std::uint64_t finish, std::uint64_t device, std::uint64_t host) noexcept {
+  if (!start || finish < start || device < finish || host <= device - start) return {};
+  return {host - (device - start), host - (device - finish), start, finish};
  }
  // Stream-ordered host-clock observations. The lane owns storage until physical settlement.
  static void Stamp(std::uintptr_t stream, std::uint64_t& destination) noexcept;

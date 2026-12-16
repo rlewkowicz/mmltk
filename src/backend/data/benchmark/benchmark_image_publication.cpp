@@ -184,8 +184,7 @@ void BenchmarkImagePublication::read(const Input& input, const BenchmarkArchive:
   reader_.suspend(parent_);
   // Physical suspension returned the promised descriptor to this input.
   // Drawing from the same lineage also works with an exclusive arena.
-  auto output = execution_->execution().try_reserve(
-   CompileResources::handles(BenchmarkEncodedImage::publication_descriptors - input->output.descriptors()), input->allowance);
+  auto output = execution_->execution().try_reserve(CompileResources::handles(BenchmarkEncodedImage::publication_descriptors - input->output.descriptors()), input->allowance);
   if (!output) throw std::logic_error("archive decoder did not return its publication continuation");
   input->restored_output = std::move(*output);
  }

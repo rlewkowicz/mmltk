@@ -114,7 +114,7 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
  // after the CPU/file grant is returned and preserve custody until physical exit.
  const auto complete = [&](ImageWork& image, ReadyState& state, CompileTaskKind kind, std::exception_ptr error) noexcept {
   try {
-   if (!error && !(storage.planning() && kind==CompileTaskKind::Pixels)) observe(config, kind, image.index, true);
+   if (!error && !(storage.planning() && kind == CompileTaskKind::Pixels)) observe(config, kind, image.index, true);
   } catch (...) { error = std::current_exception(); }
   const std::lock_guard lock(mutex);
   if (error) reject(error);
@@ -210,14 +210,14 @@ LabelBlocks compile_directory_images(const std::filesystem::path& split, std::ui
      auto task =
       execution.try_submit({.kind = CompileTaskKind::Pixels, .resources = demand, .work = [&image, &storage, &config, &pixels, pixel_progress](std::size_t lane, const CompileAllowance& allowance) {
       if (!storage.planning()) observe(config, CompileTaskKind::Pixels, image.index, false);
-      ProgressBatch progress(storage.planning()?nullptr:pixel_progress);
+      ProgressBatch progress(storage.planning() ? nullptr : pixel_progress);
       auto memory = allowance.workspace();
       auto encoded = std::span(reinterpret_cast<std::uint8_t*>(memory.data()), image.encoded.size());
       // The opened immutable source remains sufficient custody while this one
       // envelope waits for exceptional admission; no normal input lease is held.
       std::memcpy(encoded.data(), image.encoded.data(), encoded.size());
       if (storage.planning()) {
-       storage.record_source(image.index,directory::asset_path(std::filesystem::path(config.source_dir)/config.split,image.index,directory::Asset::Image),encoded,*image.plan);
+       storage.record_source(image.index, directory::asset_path(std::filesystem::path(config.source_dir) / config.split, image.index, directory::Asset::Image), encoded, *image.plan);
        return;
       }
       auto destination = storage.pixels(image.index);

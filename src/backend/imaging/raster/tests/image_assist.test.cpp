@@ -1232,48 +1232,52 @@ TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody
   CHECK(small.device_capacity_bytes() <= budget);
  }
 }
-TEST_CASE("Completed typed clean assist retains a nested crop through its last padded BGR pixel","[dma_edits][cuda]") {
+TEST_CASE("Completed typed clean assist retains a nested crop through its last padded BGR pixel", "[dma_edits][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  gpu::DeviceDmaSession devices;
- auto* pool=devices.Find(0);
+ auto* pool = devices.Find(0);
  REQUIRE(pool);
- auto context=pool->context();
+ auto context = pool->context();
  context.Bind();
- const gpu::DmaRequest request{.key={.generation=1,.useful_bytes=124},
-  .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,4,8,16},0,124},
-  .padded_bytes=4096,.producer=gpu::DmaProducer::Cuda};
- auto write=pool->Reserve(request);
+ const gpu::DmaRequest request{
+  .key = {.generation = 1, .useful_bytes = 124},
+  .view = {{gpu::SourceLayout::Packed, gpu::SourceChannels::Bgr, gpu::SourceElement::U8, 4, 8, 16}, 0, 124},
+  .padded_bytes = 4096,
+  .producer = gpu::DmaProducer::Cuda
+ };
+ auto write = pool->Reserve(request);
  REQUIRE(write);
- const auto access=write.Submit();
- std::array<std::uint8_t,124> bytes{};
- bytes[121]=255;
- REQUIRE(cuMemcpyHtoD(access.address,bytes.data(),bytes.size())==CUDA_SUCCESS);
+ const auto access = write.Submit();
+ std::array<std::uint8_t, 124> bytes{};
+ bytes[121] = 255;
+ REQUIRE(cuMemcpyHtoD(access.address, bytes.data(), bytes.size()) == CUDA_SUCCESS);
  gpu::ImageSourceBinding source{
-  .read=std::make_shared<gpu::DmaImageRead>(pool,write.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),access.address),
-  .view=request.view.crop({1,1,3,7},124)->crop({1,1,2,6},124).value(),
-  .convert=[](gpu::ImagePlaneView,gpu::ImagePlaneView,std::uintptr_t) {throw std::logic_error("assist requested a conversion");}};
+  .read = std::make_shared<gpu::DmaImageRead>(pool, write.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), access.address),
+  .view = request.view.crop({1, 1, 3, 7}, 124)->crop({1, 1, 2, 6}, 124).value(),
+  .convert = [](gpu::ImagePlaneView, gpu::ImagePlaneView, std::uintptr_t) { throw std::logic_error("assist requested a conversion"); }
+ };
  REQUIRE(source.valid());
  gpu::ImageStream stream(context);
- gpu::ImageProductPool products(context,gpu::ImageProductLayout::CleanAndSemantic,2);
- auto candidate=products.Acquire();
+ gpu::ImageProductPool products(context, gpu::ImageProductLayout::CleanAndSemantic, 2);
+ auto candidate = products.Acquire();
  candidate.BindSource(std::move(source));
- products.PublishRetained(stream,candidate,2,6,1,[&](auto,auto layer,auto){stream.ClearPlane(layer);});
- auto product=products.Commit(std::move(candidate));
- gpu::ImageProductBuffer receiver(context,gpu::ImageProductLayout::CleanAndSemantic);
- const auto paths=receiver.CopyFrom(stream,product.Borrow());
- REQUIRE(paths[0]==gpu::ImageCopyPath::Retained);
- REQUIRE(paths[1]!=gpu::ImageCopyPath::Retained);
- auto borrowed=receiver.Borrow();
- REQUIRE(borrowed.plane(0).plane().data==access.address+38);
- auto image=raster::AssistImage::FromCompletedClean(std::move(borrowed));
- CHECK(image.format==raster::AssistPixelFormat::Bgr8);
- CHECK(image.pitch_bytes==16);
- CHECK(image.allocation_bytes==86);
- CHECK(image.pixels==reinterpret_cast<const std::uint8_t*>(access.address+38));
- raster::ImageAssistWorkspace workspace(context,1U<<20);
- const auto frame=workspace.Bind(std::move(image));
- const img::AnnotationColor expected{240,1,1};
- CHECK(workspace.Pick(frame,1,5)==expected);
+ products.PublishRetained(stream, candidate, 2, 6, 1, [&](auto, auto layer, auto) { stream.ClearPlane(layer); });
+ auto product = products.Commit(std::move(candidate));
+ gpu::ImageProductBuffer receiver(context, gpu::ImageProductLayout::CleanAndSemantic);
+ const auto paths = receiver.CopyFrom(stream, product.Borrow());
+ REQUIRE(paths[0] == gpu::ImageCopyPath::Retained);
+ REQUIRE(paths[1] != gpu::ImageCopyPath::Retained);
+ auto borrowed = receiver.Borrow();
+ REQUIRE(borrowed.plane(0).plane().data == access.address + 38);
+ auto image = raster::AssistImage::FromCompletedClean(std::move(borrowed));
+ CHECK(image.format == raster::AssistPixelFormat::Bgr8);
+ CHECK(image.pitch_bytes == 16);
+ CHECK(image.allocation_bytes == 86);
+ CHECK(image.pixels == reinterpret_cast<const std::uint8_t*>(access.address + 38));
+ raster::ImageAssistWorkspace workspace(context, 1U << 20);
+ const auto frame = workspace.Bind(std::move(image));
+ const img::AnnotationColor expected{240, 1, 1};
+ CHECK(workspace.Pick(frame, 1, 5) == expected);
 }
 namespace {
 struct ReadFacts {

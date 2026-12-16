@@ -336,7 +336,7 @@ Status CaptureSession::Impl::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lea
  }
  auto status = capture_internal::MakeCudaStatus(failure, transport_ == CaptureTransport::V4l2 ? "unconfirmed camera H2D" : "unconfirmed USB device-frame read");
  const auto identity = lease.identity();
- if (auto source=lease.take_source();source.lease) source.lease.Quarantine(failure);
+ if (auto source = lease.take_source(); source.lease) source.lease.Quarantine(failure);
  QuarantinePixels(slot->index(), failure);
  CaptureSession::ConsumeFilledSlotLease(lease);
  auto delivered = report_failure(identity, std::move(status));

@@ -751,44 +751,42 @@ void write_benchmark_fixture(const benchmark_internal::BenchmarkWriteRequest& re
  writer.finish(request);
 }
 }  // namespace mmltk::backend::data::testsupport
-
 namespace mmltk::backend::data::testsupport {
-PhysicalTargets::PhysicalTargets(bool raw,const std::filesystem::path& root) {
-  if (const auto* reason=std::getenv(raw?"MMLTK_DMA_RAW_UNAVAILABLE":"MMLTK_DMA_FILE_UNAVAILABLE"))
-   throw std::runtime_error(std::string("unmet physical storage prerequisite: ")+reason);
-  if (raw) {
-   layout.backend=CompileBackend::RawRegion;
-   const auto* env=std::getenv("MMLTK_DMA_RAW_TARGETS");
-   if (!env || !*env) throw std::runtime_error("unmet physical raw case: no explicitly admitted dedicated partition for append-only test generations");
-   std::istringstream targets(env);
-   for (std::string path;std::getline(targets,path,':');) layout.destinations.push_back(path);
-  } else {
-   const auto* env=std::getenv("MMLTK_DMA_TEST_VOLUMES");
-   if (!env) throw std::runtime_error("unmet physical file case: a verified trial and the four UUID-checked mounts are required");
-   const auto profile=nlohmann::json::parse(env);
-   REQUIRE(profile.size()==4);
-   for (const auto& volume:profile) {
-    const std::filesystem::path path=volume.at("directory").get<std::string>();
-    REQUIRE(std::filesystem::is_directory(path));
-    const auto& fixture=fixtures.emplace_back(std::make_unique<common::io::StagingDirectory>(path/"dma",".","-XXXXXX","reserve DMA fixture"));
-    layout.destinations.push_back(fixture->path().string());
-   }
-   const tensor::Destinations admitted(layout);
-   const auto volumes=admitted.targets();
-   REQUIRE(volumes.size()==profile.size());
-   for (std::size_t i=0;i<volumes.size();++i) {
-    REQUIRE(tensor::uuid_text(volumes[i].filesystem)==profile.at(i).at("uuid"));
-    CHECK(admitted.journal(i+volumes.size(),root/"train.bin",-1).path.parent_path()==volumes[i].path);
-   }
+PhysicalTargets::PhysicalTargets(bool raw, const std::filesystem::path& root) {
+ if (const auto* reason = std::getenv(raw ? "MMLTK_DMA_RAW_UNAVAILABLE" : "MMLTK_DMA_FILE_UNAVAILABLE")) throw std::runtime_error(std::string("unmet physical storage prerequisite: ") + reason);
+ if (raw) {
+  layout.backend = CompileBackend::RawRegion;
+  const auto* env = std::getenv("MMLTK_DMA_RAW_TARGETS");
+  if (!env || !*env) throw std::runtime_error("unmet physical raw case: no explicitly admitted dedicated partition for append-only test generations");
+  std::istringstream targets(env);
+  for (std::string path; std::getline(targets, path, ':');) layout.destinations.push_back(path);
+ } else {
+  const auto* env = std::getenv("MMLTK_DMA_TEST_VOLUMES");
+  if (!env) throw std::runtime_error("unmet physical file case: a verified trial and the four UUID-checked mounts are required");
+  const auto profile = nlohmann::json::parse(env);
+  REQUIRE(profile.size() == 4);
+  for (const auto& volume : profile) {
+   const std::filesystem::path path = volume.at("directory").get<std::string>();
+   REQUIRE(std::filesystem::is_directory(path));
+   const auto& fixture = fixtures.emplace_back(std::make_unique<common::io::StagingDirectory>(path / "dma", ".", "-XXXXXX", "reserve DMA fixture"));
+   layout.destinations.push_back(fixture->path().string());
   }
-  layout.shards=layout.destinations.size();
-  REQUIRE(valid_compile_output(layout));
-
+  const tensor::Destinations admitted(layout);
+  const auto volumes = admitted.targets();
+  REQUIRE(volumes.size() == profile.size());
+  for (std::size_t i = 0; i < volumes.size(); ++i) {
+   REQUIRE(profile.at(i).at("uuid") == tensor::uuid_text(volumes[i].filesystem));
+   CHECK(admitted.journal(i + volumes.size(), root / "train.bin", -1).path.parent_path() == volumes[i].path);
+  }
+ }
+ REQUIRE(layout.destinations.size() <= kMaxTensorShards);
+ layout.shards = static_cast<std::uint32_t>(layout.destinations.size());
+ REQUIRE(valid_compile_output(layout));
 }
-std::filesystem::path PhysicalTargets::publish(const std::filesystem::path& legacy,const std::filesystem::path& directory) const {
- const std::array sources{CompiledSplitSource{"train",legacy}};
- const auto result=migrate_compiled_dataset(sources,directory,layout);
- REQUIRE(result.images==CompiledDataset::open(legacy).header().num_images);
- return directory/"train.bin";
+std::filesystem::path PhysicalTargets::publish(const std::filesystem::path& legacy, const std::filesystem::path& directory) const {
+ const std::array sources{CompiledSplitSource{"train", legacy}};
+ const auto result = migrate_compiled_dataset(sources, directory, layout);
+ REQUIRE(result.images == CompiledDataset::open(legacy).header().num_images);
+ return directory / "train.bin";
 }
 }  // namespace mmltk::backend::data::testsupport

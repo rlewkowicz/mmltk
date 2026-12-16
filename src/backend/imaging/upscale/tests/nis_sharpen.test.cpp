@@ -79,26 +79,25 @@ TEST_CASE("Basic selected sharpening matches independent dual-direction arithmet
   using Format = mmltk::frameworks::gpu::ImageFormat;
   for (auto format : {Format::Rgb8, Format::Bgr8, Format::PlanarRgb, Format::PlanarBgr}) {
    auto typed = config;
-   const auto plane = format == Format::PlanarRgb || format == Format::PlanarBgr ? source_pitch*config.source_height : 0U;
-   std::vector<std::uint8_t> encoded(2*plane+source.size(),0xCD);
-   typed.input = {.format=format,.width=config.source_width,.height=config.source_height,.pitch_bytes=source_pitch,
-                  .plane_bytes=plane,.available_bytes=encoded.size()};
-   for (unsigned y=0; y<config.source_height; ++y)
-    for (unsigned x=0; x<config.source_width; ++x)
-     for (unsigned c=0; c<3; ++c) {
-      const auto i = format==Format::Bgr8 || format==Format::PlanarBgr ? 2U-c : c;
-      encoded[y*source_pitch+(plane ? x+plane*i : 3*x+i)] = source[y*source_pitch+4*x+c];
+   const auto plane = format == Format::PlanarRgb || format == Format::PlanarBgr ? source_pitch * config.source_height : 0U;
+   std::vector<std::uint8_t> encoded(2 * plane + source.size(), 0xCD);
+   typed.input = {.format = format, .width = config.source_width, .height = config.source_height, .pitch_bytes = source_pitch, .plane_bytes = plane, .available_bytes = encoded.size()};
+   for (unsigned y = 0; y < config.source_height; ++y)
+    for (unsigned x = 0; x < config.source_width; ++x)
+     for (unsigned c = 0; c < 3; ++c) {
+      const auto i = format == Format::Bgr8 || format == Format::PlanarBgr ? 2U - c : c;
+      encoded[y * source_pitch + (plane ? x + plane * i : 3 * x + i)] = source[y * source_pitch + 4 * x + c];
      }
    auto pixels = allocate(encoded.size());
-   REQUIRE(cudaMemcpy(pixels.get(),encoded.data(),encoded.size(),cudaMemcpyHostToDevice)==cudaSuccess);
-   REQUIRE(nis::launch_scale(pixels.get(),source_pitch,horizontal.get(),scaled.get(),typed,stream.get())==cudaSuccess);
-   REQUIRE(nis::launch_sharpen(pixels.get(),source_pitch,scaled.get(),static_cast<std::uint8_t*>(actual_device.get()),target_pitch,typed,stream.get())==cudaSuccess);
-   REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+   REQUIRE(cudaMemcpy(pixels.get(), encoded.data(), encoded.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+   REQUIRE(nis::launch_scale(pixels.get(), source_pitch, horizontal.get(), scaled.get(), typed, stream.get()) == cudaSuccess);
+   REQUIRE(nis::launch_sharpen(pixels.get(), source_pitch, scaled.get(), static_cast<std::uint8_t*>(actual_device.get()), target_pitch, typed, stream.get()) == cudaSuccess);
+   REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
    std::vector<std::uint8_t> result(bytes);
-   REQUIRE(cudaMemcpy(result.data(),actual_device.get(),bytes,cudaMemcpyDeviceToHost)==cudaSuccess);
-   for (unsigned y=0; y<output_height; ++y)
-    for (unsigned x=0; x<output_width; ++x) expected[y*target_pitch+x*4+3]=255;
-   CHECK(result==expected);
+   REQUIRE(cudaMemcpy(result.data(), actual_device.get(), bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
+   for (unsigned y = 0; y < output_height; ++y)
+    for (unsigned x = 0; x < output_width; ++x) expected[y * target_pitch + x * 4 + 3] = 255;
+   CHECK(result == expected);
   }
  }
  for (std::uint32_t y = 0U; y < output_height; ++y) {

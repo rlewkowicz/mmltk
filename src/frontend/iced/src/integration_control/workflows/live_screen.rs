@@ -119,6 +119,11 @@ pub(crate) enum Stage {
     Rate(bool),
     Start,
     Initial,
+    RefusalApplied,
+    SignedChanged,
+    SignedEditing,
+    SignedCancelDraft,
+    SignedCancelled,
     FullApplied,
     FullReopened,
     SeedDraft,
@@ -154,6 +159,7 @@ pub(crate) enum Stage {
     RetainedQuiet,
     RestoreCompact,
     LoadProfile,
+    ProfileSaved,
     ProfileLoaded,
     ProfileLayer,
     ProfileClose,
@@ -184,6 +190,7 @@ pub(in crate::integration_control) struct State {
     refresh_after: u64,
     after_measurement: Option<Stage>,
     original_crop: Option<LiveCaptureFacts>,
+    saved_regions: Vec<LiveCropPlacement>,
     retries: u8,
     expected_open: Option<AnnotationOpen>,
     profile_layer: u32,
@@ -213,6 +220,7 @@ impl State {
     ) -> Task<RootMessage> {
         // CLEANUP-ON
         let full = driver.viewer_scenario == "live-screen";
+        let refused = driver.viewer_scenario == "live-screen-refused";
         let masks = driver.viewer_scenario == "live-screen-masks";
         let dma = driver.viewer_scenario == "live-screen-dma";
         let analysis = full
@@ -438,12 +446,118 @@ impl State {
             Stage::Initial if permission && model.live_stop_available() => {
                 next(driver, Stage::AwaitFixture(0))
             }
+            Stage::Initial if refused && model.live_preview_matches() => {
+                let capture = &live.unwrap().capture;
+                if self.restarted {
+                    self.after_measurement = Some(Stage::Reveal(Check::Restarted));
+                    return next(driver, Stage::AwaitFixture(4));
+                }
+                let placements = &capture.rejectedplacements;
+                if capture.croprefusal.is_none()
+                    || model.live_cancel_available()
+                    || model.live_undo_available()
+                    || placements
+                        .iter()
+                        .map(|p| (p.x, p.y, p.extent.width, p.extent.height))
+                        .collect::<Vec<_>>()
+                        != [
+                            (i32::MIN, -100, 256, 256),
+                            (-288, 205, 256, 256),
+                            (i32::MAX, 205, 256, 256),
+                        ]
+                {
+                    driver.fail("Saved signed crop refusal lost its exact placements or admitted invalid history");
+                    return Task::none();
+                }
+                self.saved_regions = placements.clone();
+                self.saved_regions[0].x = 0;
+                self.saved_regions[2].x = 288;
+                self.original_crop = Some(capture.clone());
+                self.after_measurement = Some(Stage::RefusalApplied);
+                next(driver, Stage::AwaitFixture(0))
+            }
+            Stage::RefusalApplied if model.live_crop_available(LiveCaptureMode::Processing) => {
+                let capture = &live.unwrap().capture;
+                let expected: Vec<_> = self
+                    .saved_regions
+                    .iter()
+                    .map(|p| VisualRegion {
+                        x: (((capture.sourceextent.width - p.extent.width) / 2) as i64
+                            + i64::from(p.x)) as u32,
+                        y: (((capture.sourceextent.height - p.extent.height) / 2) as i64
+                            + i64::from(p.y)) as u32,
+                        width: p.extent.width,
+                        height: p.extent.height,
+                    })
+                    .collect();
+                if capture.identity != self.original_crop.as_ref().unwrap().identity
+                    || capture.croprefusal.is_some()
+                    || !capture.rejectedplacements.is_empty()
+                    || capture.fullsource
+                    || capture.regions != expected
+                    || capture.previouscrop.is_some()
+                    || !capture.previousregions.is_empty()
+                {
+                    driver.fail("Corrected signed crops changed identity, order or retained an invalid Undo layout");
+                    return Task::none();
+                }
+                self.expected = region(&capture.regions[0]).map(|v| v as f32);
+                self.original_crop = Some(capture.clone());
+                next(driver, Stage::Reveal(Check::Center))
+            }
+            Stage::SignedChanged if model.live_undo_available() => {
+                let original = self.original_crop.as_ref().unwrap();
+                let capture = &live.unwrap().capture;
+                let mut expected = original.regions.clone();
+                expected[0].x += 64;
+                if capture.identity != original.identity
+                    || capture.regions != expected
+                    || capture.previousregions != original.regions
+                    || capture.previouscrop.as_ref() != Some(&original.committed)
+                {
+                    driver.fail(
+                        "Second valid layout did not retain the corrected ordered crops for Undo",
+                    );
+                    return Task::none();
+                }
+                next(driver, Stage::Reveal(Check::Applied))
+            }
+            Stage::SignedEditing | Stage::SignedCancelled
+                if model.live_crop_available(LiveCaptureMode::Processing) =>
+            {
+                let original = self.original_crop.as_ref().unwrap();
+                let capture = &live.unwrap().capture;
+                if capture.previouscrop.is_some() {
+                    return Task::none();
+                }
+                if capture.identity != original.identity
+                    || capture.regions != original.regions
+                    || capture.committed != original.committed
+                    || capture.croprefusal.is_some()
+                    || !capture.rejectedplacements.is_empty()
+                {
+                    driver.fail("Undo or Cancel did not preserve the corrected signed crop layout");
+                    return Task::none();
+                }
+                if stage == Stage::SignedEditing {
+                    control(widgets, driver, "live.crop.begin")
+                } else {
+                    next(driver, Stage::Reveal(Check::Cancelled))
+                }
+            }
+            Stage::SignedCancelDraft if model.live_preview_matches() => {
+                self.after_measurement = Some(Stage::SignedCancelled);
+                next(driver, Stage::AwaitFixture(2))
+            }
             Stage::Initial if masks && model.live_preview_matches() => {
                 let capture = &live.unwrap().capture;
-                if !capture.fullsource || capture.croprefusal.is_some() || !capture.defaultregions.is_empty()
+                if !capture.fullsource
+                    || capture.croprefusal.is_some()
+                    || !capture.defaultregions.is_empty()
                     || !capture.rejectedplacements.is_empty()
                     || capture.regions.as_slice() != std::slice::from_ref(&capture.committed)
-                    || region(&capture.committed) != [0, 0, 1024, 768] {
+                    || region(&capture.committed) != [0, 0, 1024, 768]
+                {
                     driver.fail("Unset Live crops did not select the entire monitor");
                     return Task::none();
                 }
@@ -454,13 +568,22 @@ impl State {
                 let Some((_, content)) = requested.and_then(surface::drawable_prediction) else {
                     return Task::none();
                 };
-                let Some(image) = content.live_metadata() else { return Task::none() };
-                if image.capture.preview || !image.analyzed { return Task::none() }
-                if !capture.fullsource || capture.croprefusal.is_some() || image.capture.identity != capture.identity
+                let Some(image) = content.live_metadata() else {
+                    return Task::none();
+                };
+                if image.capture.preview || !image.analyzed {
+                    return Task::none();
+                }
+                if !capture.fullsource
+                    || capture.croprefusal.is_some()
+                    || image.capture.identity != capture.identity
                     || image.capture.sampled != capture.committed
                     || image.capture.cropregions != capture.regions
-                    || region(&image.capture.sampled) != [0, 0, 1024, 768] {
-                    driver.fail("Empty Apply did not publish full-source detections with the monitor");
+                    || region(&image.capture.sampled) != [0, 0, 1024, 768]
+                {
+                    driver.fail(
+                        "Empty Apply did not publish full-source detections with the monitor",
+                    );
                     return Task::none();
                 }
                 control(widgets, driver, "live.crop.begin")
@@ -473,8 +596,11 @@ impl State {
             }
             Stage::SeedApplied if model.live_crop_available(LiveCaptureMode::Processing) => {
                 let capture = &live.unwrap().capture;
-                if capture.fullsource || capture.croprefusal.is_some() || capture.committed != capture.defaultcrop
-                    || capture.regions.as_slice() != std::slice::from_ref(&capture.defaultcrop) {
+                if capture.fullsource
+                    || capture.croprefusal.is_some()
+                    || capture.committed != capture.defaultcrop
+                    || capture.regions.as_slice() != std::slice::from_ref(&capture.defaultcrop)
+                {
                     driver.fail("The centered edit seed did not replace full-source processing");
                     return Task::none();
                 }
@@ -651,7 +777,9 @@ impl State {
                     if matches!(check, Check::Initial | Check::Restarted) {
                         self.refresh_after = image.frame.revision + 16;
                     }
-                    if state.capture.croprefusal.is_some() || !state.capture.rejectedplacements.is_empty() {
+                    if state.capture.croprefusal.is_some()
+                        || !state.capture.rejectedplacements.is_empty()
+                    {
                         driver.fail("Screen fixture layout was refused during crop editing");
                         return Task::none();
                     }
@@ -846,15 +974,17 @@ impl State {
                             let width = w.min(640).min(state.capture.maximumcrop.width);
                             let height = h.min(640).min(state.capture.maximumcrop.height);
                             if !full
+                                && !refused
                                 && (default != [(w - width) / 2, (h - height) / 2, width, height]
                                     || (!host && [width, height] != [640, 640]))
                             {
                                 driver.fail("Initial monitor crop is not the centered default");
                                 return Task::none();
                             }
-                            if full {
+                            if full || refused {
                                 let regions = &state.capture.regions;
-                                if state.capture.fullsource || regions.len() != 3
+                                if state.capture.fullsource
+                                    || regions.len() != 3
                                     || regions.iter().any(|r| r.width != 256 || r.height != 256)
                                     || regions[0].x != (w - 256) / 2
                                     || regions[0].y + 100 != (h - 256) / 2
@@ -1141,6 +1271,22 @@ impl State {
                 );
                 if masks {
                     next(driver, Stage::LoadProfile)
+                } else if refused && !self.restarted {
+                    if !settled || model.native_settings_unsettled() {
+                        return Task::none();
+                    }
+                    if settings
+                        .draft
+                        .as_ref()
+                        .is_none_or(|s| s.workflows.live.captureregions != self.saved_regions)
+                    {
+                        driver.fail(
+                            "Corrected signed crop order was not persisted before profile save",
+                        );
+                        return Task::none();
+                    }
+                    self.after_measurement = Some(Stage::ProfileSaved);
+                    next(driver, Stage::AwaitFixture(3))
                 } else if full && !self.restarted {
                     self.restarted = true;
                     self.session = 0;
@@ -1153,6 +1299,32 @@ impl State {
             }
             Stage::LoadProfile if settled && !model.native_settings_unsettled() => {
                 control(widgets, driver, "live.profile.load")
+            }
+            Stage::ProfileSaved
+                if refused
+                    && settled
+                    && !model.native_settings_unsettled()
+                    && model.settings_snapshot.as_ref().is_some_and(|s| {
+                        s.liveprofiles.iter().any(|p| p.name == "Signed crops")
+                    }) =>
+            {
+                control(widgets, driver, "live.profile.load")
+            }
+            Stage::ProfileLoaded if refused && settled && !model.native_settings_unsettled() => {
+                let Some(restored) = settings.draft.as_ref().map(|s| &s.workflows.live) else {
+                    return Task::none();
+                };
+                if !restored.reusespatialbindings {
+                    return Task::none();
+                }
+                if restored.captureregions != self.saved_regions {
+                    driver
+                        .fail("Profile reload changed corrected signed offsets, extents or order");
+                    return Task::none();
+                }
+                self.restarted = true;
+                self.session = 0;
+                next(driver, Stage::Start)
             }
             Stage::ProfileLoaded
                 if settled
@@ -1302,6 +1474,7 @@ impl State {
                 }
             }
             Stage::Start => Stage::Initial,
+            Stage::SignedEditing => Stage::SignedCancelDraft,
             Stage::Initial => Stage::FullApplied,
             Stage::FullApplied => Stage::FullReopened,
             Stage::FullReopened => Stage::SeedDraft,
@@ -1461,7 +1634,7 @@ impl State {
             }
             Stage::RestoreCompact => Stage::Reveal(Check::Retained),
             Stage::Stop => Stage::Stopped,
-            Stage::LoadProfile => Stage::ProfileLoaded,
+            Stage::LoadProfile | Stage::ProfileSaved => Stage::ProfileLoaded,
             Stage::ProfileLoaded => Stage::ProfileLayer,
             Stage::ProfileLayer => Stage::ProfileClose,
             Stage::ProfileClose => Stage::ProfileReopen,
@@ -1557,6 +1730,12 @@ impl State {
             self.generation = self.sampling_generation;
         }
         let full = driver.viewer_scenario == "live-screen";
+        let refused = driver.viewer_scenario == "live-screen-refused";
+        if refused && check == Check::Reopened {
+            self.after_measurement = Some(Stage::SignedChanged);
+            driver.phase = phase(Stage::AwaitFixture(1));
+            return;
+        }
         if driver.viewer_scenario == "live-screen-dma" {
             let measurement = match check {
                 Check::Initial => Some((0, Stage::CropMenu(Check::Center))),
@@ -1601,7 +1780,8 @@ impl State {
                 Stage::ToggleMasks(false)
             }
             Check::MaskOff => Stage::Stop,
-            Check::Applied if full => Stage::Undo,
+            Check::Applied if full || refused => Stage::Undo,
+            Check::Undone if refused => Stage::SignedEditing,
             Check::Undone => Stage::Engine(Check::Native),
             Check::Applied if driver.viewer_scenario == "live-screen-host" => {
                 Stage::Engine(Check::Native)
@@ -1618,9 +1798,11 @@ impl State {
             Check::EditingApplied => Stage::AwaitFixture(2),
             Check::Resized => Stage::Reset(Check::ChangedDraft),
             Check::ChangedDraft => Stage::CropMenu(Check::Cancelled),
+            Check::Cancelled if refused => Stage::Stop,
             Check::Cancelled => Stage::Begin(Check::Leaving),
             Check::Leaving => Stage::Leave,
             Check::Navigated => Stage::Stop,
+            Check::Restarted if refused => Stage::Apply,
             Check::Restarted => Stage::Reveal(Check::RestartedRefreshed),
             Check::RestartedRefreshed => Stage::Apply,
             Check::RestartedApplied => Stage::Stop,

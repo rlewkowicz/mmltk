@@ -31,7 +31,7 @@ public:
  // refuses before submission. finish provides explicit bounded backpressure.
  // Workspace admission is bounded to 256 MiB (512 MiB during replacement).
  void downscale(RgbConstImageView source, RgbMutableImageView destination, cudaStream_t stream, std::shared_ptr<const void> source_custody, std::shared_ptr<const void> destination_custody,
-                const frameworks::gpu::SourceFragments* fragments=nullptr);
+  const frameworks::gpu::SourceFragments* fragments = nullptr);
  // Settlement stays available after the shared authority closes admission.
  void finish();
 

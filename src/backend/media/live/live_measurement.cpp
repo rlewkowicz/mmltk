@@ -4,6 +4,7 @@
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/common/io/scoped_fd.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <memory>
@@ -49,26 +50,23 @@ M* extension_mapping(const char* suffix) noexcept {
  return instance;
 }
 // These views are indexed only by windows returned by the primary mapping.
-template<class M>
+template <class M>
 typename M::Window* extension_window(const LiveMeasurement::Window* window) noexcept {
  static_assert(std::tuple_size_v<decltype(M::windows)> == std::tuple_size_v<decltype(LiveMeasurement::windows)>);
- auto* mapping=window ? M::configured() : nullptr;
+ auto* mapping = window ? M::configured() : nullptr;
  return mapping ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
 }
 }  // namespace
 const std::size_t GpuMeasurement::source_metadata_bytes = sizeof(detail::DeviceFrameGeneration);
 const std::size_t GpuMeasurement::ingress_metadata_bytes = sizeof(detail::DeviceFrameAdmission);
 SourceMeasurement* SourceMeasurement::configured() noexcept { return extension_mapping<SourceMeasurement>(".source"); }
-void SourceMeasurement::record(capture::SourceArrival arrival,SourceDisposition disposition) noexcept {
- auto* probe=LiveMeasurement::configured();
+void SourceMeasurement::record(capture::SourceArrival arrival, SourceDisposition disposition) noexcept {
+ auto* probe = LiveMeasurement::configured();
  if (!probe) return;
- if (auto* rows=extension_window<SourceMeasurement>(probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns)))
-  rows->add({arrival,disposition});
+ if (auto* rows = extension_window<SourceMeasurement>(probe->at(arrival.ingress_ns ? arrival.ingress_ns : arrival.monotonic_ns))) rows->add({arrival, disposition});
 }
 GpuMeasurement* GpuMeasurement::configured() noexcept { return extension_mapping<GpuMeasurement>(".gpu"); }
-GpuMeasurement::Window* GpuMeasurement::at(const LiveMeasurement::Window* window) noexcept {
- return extension_window<GpuMeasurement>(window);
-}
+GpuMeasurement::Window* GpuMeasurement::at(const LiveMeasurement::Window* window) noexcept { return extension_window<GpuMeasurement>(window); }
 AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
  static auto* const mapping = [] {
   auto* analysis = extension_mapping<AnalysisMeasurement>(".analysis");
@@ -80,27 +78,25 @@ AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
  }();
  return mapping;
 }
-AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Window* window) noexcept {
- return extension_window<AnalysisMeasurement>(window);
-}
+AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Window* window) noexcept { return extension_window<AnalysisMeasurement>(window); }
 void AnalysisMeasurement::arrived(capture::SourceArrival arrival) noexcept {
- auto* probe=LiveMeasurement::configured();
+ auto* probe = LiveMeasurement::configured();
  if (!probe) return;
- auto* primary=probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns);
- if (auto* sample=at(primary)) sample->arrivals.add(arrival);
+ auto* primary = probe->at(arrival.ingress_ns ? arrival.ingress_ns : arrival.monotonic_ns);
+ if (auto* sample = at(primary)) sample->arrivals.add(arrival);
  // Keep a bounded tail of validated arrivals even after the inspector
  // disarms collection. The last observed source bounds known drain time.
- for (auto i=probe->published_count();i>0;--i) {
-  const auto& window=probe->windows[i-1];
-  if (window.end_ns>arrival.monotonic_ns) continue;
-  if (arrival.monotonic_ns-window.end_ns>1'000'000'000ULL) break;
-  if (&window!=primary && window.instrumented)
-   if (auto* sample=at(&window)) sample->trailing.add(arrival);
+ for (auto i = probe->published_count(); i > 0; --i) {
+  const auto& window = probe->windows[i - 1];
+  if (window.end_ns > arrival.monotonic_ns) continue;
+  if (arrival.monotonic_ns - window.end_ns > 1'000'000'000ULL) break;
+  if (&window != primary && window.instrumented)
+   if (auto* sample = at(&window)) sample->trailing.add(arrival);
  }
 }
 AnalysisMeasurement::Window* AnalysisMeasurement::source(capture::SourceArrival arrival) noexcept {
- auto* probe=LiveMeasurement::configured();
- return probe ? at(probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns)) : nullptr;
+ auto* probe = LiveMeasurement::configured();
+ return probe ? at(probe->at(arrival.ingress_ns ? arrival.ingress_ns : arrival.monotonic_ns)) : nullptr;
 }
 frameworks::gpu::ImageReadObserver AnalysisMeasurement::read_observer(capture::SourceArrival arrival, std::uint64_t model, const frameworks::gpu::ImageSourceBinding& binding) noexcept {
  if (!source(arrival)) return {};
@@ -113,7 +109,7 @@ frameworks::gpu::ImageReadObserver AnalysisMeasurement::read_observer(capture::S
   record.useful = grant.request.key.useful_bytes;
   record.padded = grant.request.padded_bytes;
   record.initialized = grant.initialized_bytes;
-  record.source_aliases = binding.read.use_count();
+  record.source_aliases = static_cast<std::uint32_t>(std::min<long>(binding.read.use_count(), UINT32_MAX));
   record.independent = binding.read->lease.independently_charged();
   record.callbacks = binding.pool()->available_callbacks();
   record.pool_resident = binding.pool()->backing().resident_bytes;
@@ -131,13 +127,15 @@ frameworks::gpu::ImageReadObserver AnalysisMeasurement::read_observer(capture::S
  }
 }
 void AnalysisMeasurement::Window::observe_read(Release record, const frameworks::gpu::ImageReadReceipt& receipt, std::uint64_t stamp) noexcept {
- template for (constexpr auto mapping : receipt_fields) {
-  constexpr auto field = mapping.first;
-  constexpr auto target = mapping.second;
-  using Value = typename[:std::meta::type_of(field):];
-  static_assert(std::is_arithmetic_v<Value> && std::is_same_v<Value, typename[:std::meta::type_of(target):]>, "incompatible mapped GPU read receipt field");
-  record.[:target:] = receipt.[:field:];
- }
+ [&]<class Receipt>(const Receipt& observed) {
+  template for (constexpr auto mapping : receipt_fields) {
+   constexpr auto field = mapping.first;
+   constexpr auto target = mapping.second;
+   using Value = typename[:std::meta::type_of(field):];
+   static_assert(std::is_arithmetic_v<Value> && std::is_same_v<Value, typename[:std::meta::type_of(target):]>, "incompatible mapped GPU read receipt field");
+   record.[:target:] = observed.[:field:];
+  }
+ }(receipt);
  record.edited = receipt.sampled && receipt.edited;
  record.settled = stamp;
  (receipt.submission ? submissions : releases).add(record);
@@ -169,12 +167,12 @@ bool AnalysisMeasurement::Crop::record_ranking(const ml::runtime::AnalysisRankin
   return required_names && complete;
  }(work);
 }
-void AnalysisMeasurement::Window::observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept {
+void AnalysisMeasurement::Window::observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t completed, bool complete) noexcept {
  if (!provider_frames)
   treatment = next;
  else if (treatment != next)
   ++mismatched_frames;
- if (provider_frames < providers.size()) providers[provider_frames] = {{arrival, next.model, detector_end}, settled};
+ if (provider_frames < providers.size()) providers[provider_frames] = {{arrival, next.model, detector_end}, completed};
  ++provider_frames;
  if (!complete) ++incomplete_frames;
 }
@@ -236,14 +234,15 @@ void UsbCaptureMeasurement::admit(const capture::CaptureFormatInfo& f) noexcept 
   .depth = f.usb_request_depth,
   .persistent = f.usb_dma_mapping,
   .registered = f.usb_cuda_registered,
-  .active_hdmi=f.active_hdmi,.qualification_run=f.qualification_run
+  .active_hdmi = f.active_hdmi,
+  .qualification_run = f.qualification_run
  };
  f.link.usb_path.copy(m.port.data(), m.port.size() - 1);
  published.store(i + 1, std::memory_order_release);
 }
 void UsbCaptureMeasurement::failed(const capture::Status& status, bool admitted, bool restored) noexcept {
  if (status.ok() || failure.load(std::memory_order_acquire) != Failure::None) return;
- const bool unavailable = status.code==capture::StatusCode::kNoDevice && status.absence!=capture::PhysicalAbsence::Unknown;
+ const bool unavailable = status.code == capture::StatusCode::kNoDevice && status.absence != capture::PhysicalAbsence::Unknown;
  status.message.copy(failure_reason.data(), failure_reason.size() - 1);
  failure.store(!restored ? Failure::Restoration : !admitted && unavailable ? Failure::Unavailable : Failure::Capture, std::memory_order_release);
 }
@@ -268,9 +267,12 @@ void UsbCaptureMeasurement::observe(const capture::UsbFrameObservation& observat
  windows[w - probe->windows.data()].record(o, w->begin_ns);
 }
 void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o, std::uint64_t window_begin) noexcept {
- const auto index=clock_count.fetch_add(1,std::memory_order_relaxed);
- if (index<clocks.size()) clocks[index]={o.arrival,o.ready_ns,o.last_request_ns,o.device_pts.value_or(0),o.device_scr.value_or(0),o.discarded,
-   o.device_sof,o.device_pts.has_value(),o.device_scr.has_value(),o.corrupt,o.dropped,o.batches,o.rounds,o.peak_queued,o.first_chunk_ns,o.dispatched_bytes};
+ const auto index = clock_count.fetch_add(1, std::memory_order_relaxed);
+ if (index < clocks.size())
+  clocks[index] = {
+   o.arrival, o.ready_ns, o.last_request_ns, o.device_pts.value_or(0), o.device_scr.value_or(0), o.discarded, o.device_sof, o.device_pts.has_value(), o.device_scr.has_value(), o.corrupt, o.dropped,
+   o.batches, o.rounds, o.peak_queued, o.first_chunk_ns, o.dispatched_bytes
+  };
  if (o.batches) {
   timing[UsbDuration::queue_empty_after_reap].add(o.queue_gap_ns);
   timing[UsbDuration::reap].add(o.reap_ns);
@@ -278,7 +280,7 @@ void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o
   timing[UsbDuration::assembly_wall].add(o.assembly_ns);
   if (o.assembly_timed) timing[UsbDuration::assembly_gpu].add(o.assembly_gpu_ns);
  }
- corrupt.fetch_add(std::uint64_t{o.discarded}+o.corrupt,std::memory_order_relaxed);
+ corrupt.fetch_add(std::uint64_t{o.discarded} + o.corrupt, std::memory_order_relaxed);
  if (o.dropped) {
   ++drops;
   return;

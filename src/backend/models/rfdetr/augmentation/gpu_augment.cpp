@@ -278,13 +278,13 @@ struct GpuAugmentationExecutor::Impl final {
  std::vector<std::size_t> view_reductions;
  std::array<std::array<std::shared_ptr<const void>, 3>, kStagingSlots> custody;
  bool prepare_reductions(const GpuAugmentationBatchView& batch, const GpuAugmentationDonorBatchView& donors, const float* input, std::shared_ptr<const void> input_owner, cudaStream_t stream,
-  std::size_t slot, GpuAugmentationExecutor& owner,GpuAugmentationPair* pair=nullptr) {
+  std::size_t slot, GpuAugmentationExecutor& owner, GpuAugmentationPair* pair = nullptr) {
   if (!config.perceptual_downscale || !remap) return false;
   const auto image_width = static_cast<float>(width);
   const auto image_height = static_cast<float>(height);
   const auto minifies = [&](float scale) { return scale < 1.0F && (std::ceil(image_width * scale) < image_width || std::ceil(image_height * scale) < image_height); };
-  const auto begin=pair?static_cast<std::size_t>(pair->row):0;
-  const auto end=pair?begin+1:plan.active_size;
+  const auto begin = pair ? static_cast<std::size_t>(pair->row) : 0;
+  const auto end = pair ? begin + 1 : plan.active_size;
   bool selected = false;
   for (std::size_t image = begin; image != end; ++image) {
    const auto& planned = plan.images[image];
@@ -332,13 +332,13 @@ struct GpuAugmentationExecutor::Impl final {
    const int reduced_width = std::clamp(static_cast<int>(std::ceil(image_width * scale)), 1, width);
    const int reduced_height = std::clamp(static_cast<int>(std::ceil(image_height * scale)), 1, height);
    if (reduced_width == width && reduced_height == height) return;
-   const frameworks::gpu::SourceFragments* fragments=nullptr;
+   const frameworks::gpu::SourceFragments* fragments = nullptr;
    if (!pixels) {
-    require(pair!=nullptr,"missing perceptual image");
-    const auto& slice=index%2?pair->donor:pair->source;
-    require(slice.bytes==image_bytes && slice.bytes>frameworks::gpu::kDmaSlotBytes,"invalid perceptual source extent");
-    fragments=&slice.fragments;
-    pixels=reinterpret_cast<const float*>((*fragments)[0]);
+    require(pair != nullptr, "missing perceptual image");
+    const auto& slice = index % 2 ? pair->donor : pair->source;
+    require(slice.bytes == image_bytes && slice.bytes > frameworks::gpu::kDmaSlotBytes, "invalid perceptual source extent");
+    fragments = &slice.fragments;
+    pixels = reinterpret_cast<const float*>((*fragments)[0]);
    }
    const ReductionKey key{pixels, reduced_width, reduced_height};
    auto bucket = ReductionHash{}(key) % reduction_keys.size();
@@ -347,14 +347,14 @@ struct GpuAugmentationExecutor::Impl final {
     reduction_keys[bucket] = key;
     reduction_indices[bucket] = reductions.size();
     occupied_reductions.push_back(bucket);
-    reductions.push_back({pixels, reduced_width, reduced_height, total, source_owner,fragments});
+    reductions.push_back({pixels, reduced_width, reduced_height, total, source_owner, fragments});
     total += std::size_t(reduced_width) * std::size_t(reduced_height) * 3U;
    }
    view_reductions[index] = reduction_indices[bucket];
   };
   for (std::size_t image = begin; image != end; ++image) {
    const auto& image_plan = plan.images[image];
-   add(image * 2U,pair?pair->source.contiguous():batch.input_slots.empty() ? input + image * image_values : batch.input_slots[image], std::sqrt(image_plan.area_scale), input_owner);
+   add(image * 2U, pair ? pair->source.contiguous() : batch.input_slots.empty() ? input + image * image_values : batch.input_slots[image], std::sqrt(image_plan.area_scale), input_owner);
    views[image * 2U + 1U] = {};
    view_reductions[image * 2U + 1U] = std::numeric_limits<std::size_t>::max();
    if (image_plan.paste_donor_slot < 0) continue;
@@ -363,7 +363,11 @@ struct GpuAugmentationExecutor::Impl final {
    require(donors.image_capacity_bytes >= image_bytes * (donors.image_slots.empty() ? donor + 1U : 1U), "augmentation donor logical extent is too small");
    const auto& inverse = image_plan.paste_inverse;
    const float determinant = std::abs(inverse[0] * inverse[4] - inverse[1] * inverse[3]);
-   add(image * 2U + 1U,pair?pair->donor.contiguous():donors.image_slots.empty() ? donors.images + donor * image_values : donors.image_slots[donor], 1.0F / std::sqrt(determinant), donors.image_custody);
+   add(image * 2U + 1U,
+    pair                         ? pair->donor.contiguous()
+    : donors.image_slots.empty() ? donors.images + donor * image_values
+                                 : donors.image_slots[donor],
+    1.0F / std::sqrt(determinant), donors.image_custody);
   }
   // Growth is rare and bounded by two active-batch image families. Settle
   // once before replacing their common allocation, never once per image.
@@ -371,7 +375,7 @@ struct GpuAugmentationExecutor::Impl final {
    if (execution_pending) owner.CheckSettlement(owner.event_wait_(execution_complete), "augmentation prepared storage growth");
    downscaler->finish();
    // A later bounded row cannot grow over an outstanding reduction.
-   prepared->pixels.ensure(pair?2U*image_values:total);
+   prepared->pixels.ensure(pair ? 2U * image_values : total);
   }
   const mmltk::backend::imaging::resample::RgbImageLayout source_layout{
    std::uint32_t(width), std::uint32_t(height), std::size_t(width) * sizeof(float), std::size_t(width) * std::size_t(height) * sizeof(float), image_bytes,
@@ -383,16 +387,16 @@ struct GpuAugmentationExecutor::Impl final {
     std::uint32_t(reduction.width), std::uint32_t(reduction.height), std::size_t(reduction.width) * sizeof(float), values * sizeof(float), values * 3U * sizeof(float),
     mmltk::backend::imaging::resample::RgbPixelFormat::PlanarUnitSrgbF32
    };
-   downscaler->downscale({reduction.source, source_layout}, {prepared->pixels.data() + reduction.offset, destination_layout}, stream, reduction.custody, prepared,reduction.fragments);
+   downscaler->downscale({reduction.source, source_layout}, {prepared->pixels.data() + reduction.offset, destination_layout}, stream, reduction.custody, prepared, reduction.fragments);
   }
-  for (std::size_t image = begin*2; image != end*2; ++image) {
+  for (std::size_t image = begin * 2; image != end * 2; ++image) {
    if (view_reductions[image] == std::numeric_limits<std::size_t>::max()) continue;
    const auto& reduction = reductions[view_reductions[image]];
    views[image] = {prepared->pixels.data() + reduction.offset, reduction.width, reduction.height, reduction.width, std::int64_t(reduction.width) * reduction.height};
   }
   if (pair) {
-   pair->views[0]=views[begin*2];
-   pair->views[1]=views[begin*2+1];
+   pair->views[0] = views[begin * 2];
+   pair->views[1] = views[begin * 2 + 1];
    return true;
   }
   ensure_cuda_ok(cudaMemcpyAsync(prepared->views.data(), views, count * 2U * sizeof(*views), cudaMemcpyHostToDevice, stream), "augmentation prepared view upload");
@@ -408,7 +412,7 @@ struct GpuAugmentationExecutor::Impl final {
  bool copy_paste = false;
  AugmentationBatchPlan plan;
  std::vector<std::uint64_t> training_keys;
- std::vector<std::uint32_t> planned_images,donor_images;
+ std::vector<std::uint32_t> planned_images, donor_images;
  GpuAugmentationDonorSelection planned_selection = GpuAugmentationDonorSelection::Aligned;
  CachedAugmentationDonorIndex donor_index;
  DeviceAllocation<float> converted_input;
@@ -562,7 +566,7 @@ const AugmentationBatchPlan& GpuAugmentationExecutor::PrepareImpl(const GpuAugme
  impl_->planned_slot = staging_slot;
  impl_->planned_donors = donors.size();
  impl_->donor_images.clear();
- for (const auto& donor:donors) impl_->donor_images.push_back(donor.dataset_index);
+ for (const auto& donor : donors) impl_->donor_images.push_back(donor.dataset_index);
  impl_->explicit_keys = explicit_keys;
  impl_->seed = seed;
  impl_->epoch = epoch;
@@ -583,8 +587,8 @@ void GpuAugmentationExecutor::RunPrepared(const GpuAugmentationBatchView& batch,
  require(batch.input_format == GpuAugmentationInputFormat::PlanarFloat32 || batch.input_format == GpuAugmentationInputFormat::Rgba8, "GPU augmentation input format is invalid");
  require(batch.output_domain == GpuAugmentationOutputDomain::ModelNormalized || batch.output_domain == GpuAugmentationOutputDomain::UnitRgb, "GPU augmentation output domain is invalid");
  // A null handle is CUDA's valid default stream, including Torch's current default stream.
- require(
-  batch.image_indices.empty() || ((batch.ranges || batch.input != nullptr || batch.input_slots.size() == batch.image_indices.size()) && batch.output != nullptr), "GPU augmentation requires input and output storage");
+ require(batch.image_indices.empty() || ((batch.ranges || batch.input != nullptr || batch.input_slots.size() == batch.image_indices.size()) && batch.output != nullptr),
+  "GPU augmentation requires input and output storage");
  require(
   donor_batch.image_slots.empty() || (donor_batch.image_slots.size() == impl_->planned_donors && donor_batch.image_slots.size() <= impl_->capacity), "augmentation donor slots have invalid shape");
  for (const auto* input : donor_batch.image_slots) require(input != nullptr, "augmentation donor slot is null");
@@ -660,55 +664,61 @@ void GpuAugmentationExecutor::RunPrepared(const GpuAugmentationBatchView& batch,
     static_cast<const std::uint8_t*>(batch.input), impl_->converted_input.data(), static_cast<std::int64_t>(batch.image_indices.size()), impl_->height, impl_->width, stream);
    augmentation_input = impl_->converted_input.data();
   }
-  const auto execute=[&](GpuAugmentationPair* range) {
-   const bool has_prepared=impl_->prepare_reductions(batch,donor_batch,augmentation_input,
-    batch.input_format==GpuAugmentationInputFormat::Rgba8?std::shared_ptr<const void>(impl_):batch.input_custody,stream,staging_slot,*this,range);
-   const auto* prepared=has_prepared && !range?impl_->prepared->views.data():nullptr;
-   const auto count=range?1:static_cast<std::int64_t>(batch.image_indices.size());
-   const auto* paste=impl_->copy_paste?impl_->paste_parameters.data():nullptr;
-   const auto* donors=has_paste?donor_batch.images:nullptr;
-   const auto* masks=needs_donor_masks?donor_batch.masks:nullptr;
-   const auto* boxes=needs_donor_boxes?donor_batch.boxes:nullptr;
-   const auto words=needs_donor_masks?donor_batch.mask_words:0;
-   const auto pair=range?*range:GpuAugmentationPair{};
+  const auto execute = [&](GpuAugmentationPair* range) {
+   const bool has_prepared = impl_->prepare_reductions(
+    batch, donor_batch, augmentation_input, batch.input_format == GpuAugmentationInputFormat::Rgba8 ? std::shared_ptr<const void>(impl_) : batch.input_custody, stream, staging_slot, *this, range);
+   const auto* prepared = has_prepared && !range ? impl_->prepared->views.data() : nullptr;
+   const auto count = range ? 1 : static_cast<std::int64_t>(batch.image_indices.size());
+   const auto* paste = impl_->copy_paste ? impl_->paste_parameters.data() : nullptr;
+   const auto* donors = has_paste ? donor_batch.images : nullptr;
+   const auto* masks = needs_donor_masks ? donor_batch.masks : nullptr;
+   const auto* boxes = needs_donor_boxes ? donor_batch.boxes : nullptr;
+   const auto words = needs_donor_masks ? donor_batch.mask_words : 0;
+   const auto pair = range ? *range : GpuAugmentationPair{};
    if (explicit_keys)
-    launch_gpu_augmentation_images_explicit(augmentation_input,batch.output,impl_->parameters.data(),paste,donors,masks,boxes,words,impl_->keys.data(),
-     count,impl_->height,impl_->width,launch,impl_->remap,batch.output_domain,stream,input_slots,donor_slots,prepared,pair);
+    launch_gpu_augmentation_images_explicit(augmentation_input, batch.output, impl_->parameters.data(), paste, donors, masks, boxes, words, impl_->keys.data(), count, impl_->height, impl_->width,
+     launch, impl_->remap, batch.output_domain, stream, input_slots, donor_slots, prepared, pair);
    else
-    launch_gpu_augmentation_images(augmentation_input,batch.output,impl_->parameters.data(),paste,donors,masks,boxes,words,count,impl_->height,
-     impl_->width,launch,seed,epoch,rank,sequence,impl_->remap,batch.output_domain,stream,input_slots,donor_slots,prepared,pair);
+    launch_gpu_augmentation_images(augmentation_input, batch.output, impl_->parameters.data(), paste, donors, masks, boxes, words, count, impl_->height, impl_->width, launch, seed, epoch, rank,
+     sequence, impl_->remap, batch.output_domain, stream, input_slots, donor_slots, prepared, pair);
   };
   if (batch.ranges || (has_paste && donor_batch.ranges)) {
-   auto& source=*(batch.ranges?batch.ranges:donor_batch.ranges);
-   const auto plane=static_cast<std::int64_t>(batch.width)*batch.height;
-   const auto row=[&](std::size_t image,const data::CompiledSlice& pixels,const data::CompiledSlice& donor) {
-    GpuAugmentationPair pair{static_cast<std::int64_t>(image),pixels,donor};
-    pair.views[0]={pixels.contiguous(),batch.width,batch.height,batch.width,plane};
-    pair.views[1]={donor.contiguous(),batch.width,batch.height,batch.width,plane};
+   auto& source = *(batch.ranges ? batch.ranges : donor_batch.ranges);
+   const auto plane = static_cast<std::int64_t>(batch.width) * batch.height;
+   const auto row = [&](std::size_t image, const data::CompiledSlice& pixels, const data::CompiledSlice& donor) {
+    GpuAugmentationPair pair{static_cast<std::int64_t>(image), pixels, donor};
+    pair.views[0] = {pixels.contiguous(), batch.width, batch.height, batch.width, plane};
+    pair.views[1] = {donor.contiguous(), batch.width, batch.height, batch.width, plane};
     execute(&pair);
    };
-   if (!has_paste) source.images(batch.image_indices,stream,[&](std::size_t i,const auto& pixels){row(i,pixels,{});},batch.stop);
-   else for (std::size_t i=0;i<batch.image_indices.size();++i) {
-    const auto donor=impl_->plan.images[i].paste_donor_slot;
-    std::array<data::TensorDraw,2> requests{};
-    unsigned count{};
-    if (batch.ranges) requests[count++]={batch.image_indices[i],data::tensor::Payload::Image};
-    if (donor>=0) requests[count++]={impl_->donor_images.at(donor),data::tensor::Payload::Image};
-    const auto consume=[&](std::span<const data::CompiledSlice> slices) {
-     data::CompiledSlice pixels{};
-     if (batch.ranges) pixels=slices.front();
-     else {
-      pixels.fragments[0]=reinterpret_cast<const std::uint8_t*>(augmentation_input+i*plane*3);
-      pixels.bytes=static_cast<unsigned>(plane*3*sizeof(float));
-     }
-     row(i,pixels,donor<0?data::CompiledSlice{}:slices.back());
-    };
-    if (count) source.together(std::span(requests).first(count),stream,consume,batch.stop);
-    else consume({});
-   }
-  } else execute(nullptr);
-  ensure_cuda_ok(staging_record_(impl_->staging_complete[staging_slot],stream),"cudaEventRecord for augmentation staging consumption");
-  impl_->staging_pending[staging_slot]=true;
+   if (!has_paste)
+    source.images(batch.image_indices, stream, [&](std::size_t i, const auto& pixels) { row(i, pixels, {}); }, batch.stop);
+   else
+    for (std::size_t i = 0; i < batch.image_indices.size(); ++i) {
+     const auto donor = impl_->plan.images[i].paste_donor_slot;
+     std::array<data::TensorDraw, 2> requests{};
+     unsigned count{};
+     if (batch.ranges) requests[count++] = {batch.image_indices[i], data::tensor::Payload::Image};
+     if (donor >= 0) requests[count++] = {impl_->donor_images.at(donor), data::tensor::Payload::Image};
+     const auto consume = [&](std::span<const data::CompiledSlice> slices) {
+      data::CompiledSlice pixels{};
+      if (batch.ranges)
+       pixels = slices.front();
+      else {
+       pixels.fragments[0] = reinterpret_cast<const std::uint8_t*>(augmentation_input + i * plane * 3);
+       pixels.bytes = static_cast<unsigned>(plane * 3 * sizeof(float));
+      }
+      row(i, pixels, donor < 0 ? data::CompiledSlice{} : slices.back());
+     };
+     if (count)
+      source.together(std::span(requests).first(count), stream, consume, batch.stop);
+     else
+      consume({});
+    }
+  } else
+   execute(nullptr);
+  ensure_cuda_ok(staging_record_(impl_->staging_complete[staging_slot], stream), "cudaEventRecord for augmentation staging consumption");
+  impl_->staging_pending[staging_slot] = true;
   ensure_cuda_ok(cudaEventRecord(impl_->consumer_complete[staging_slot], stream), "augmentation GPU consumer completion");
   impl_->consumer_pending[staging_slot] = true;
   ensure_cuda_ok(cudaEventRecord(impl_->execution_complete, stream), "cudaEventRecord for augmentation execution");
@@ -798,9 +808,9 @@ std::size_t GpuAugmentationExecutor::pinned_capacity_bytes() const {
  return impl_->staged_slots.bytes() + impl_->staged_keys.bytes() + impl_->staged_paste.bytes() + impl_->staged_parameters.bytes() + (impl_->prepared ? impl_->prepared->staged.bytes() : 0U);
 }
 void normalize_gpu_batch(const float* input, void* output, const std::int64_t active_batch_size, const std::int64_t output_batch_size, const int height, const int width,
- const GpuPreprocessOutputType output_type, cudaStream_t stream,data::CompiledSlice slice) {
- if (slice.bytes && (input || active_batch_size!=1 || slice.row_stride!=width*sizeof(float) || slice.plane_stride!=slice.row_stride*height || slice.bytes!=slice.plane_stride*3U))
+ const GpuPreprocessOutputType output_type, cudaStream_t stream, data::CompiledSlice slice) {
+ if (slice.bytes && (input || active_batch_size != 1 || slice.row_stride != width * sizeof(float) || slice.plane_stride != slice.row_stride * height || slice.bytes != slice.plane_stride * 3U))
   throw std::invalid_argument("normalization source range differs from the model geometry");
- launch_gpu_batch_normalization(input, output, active_batch_size, output_batch_size, height, width, output_type, stream,slice);
+ launch_gpu_batch_normalization(input, output, active_batch_size, output_batch_size, height, width, output_type, stream, slice);
 }
 }  // namespace mmltk::backend::models::rfdetr

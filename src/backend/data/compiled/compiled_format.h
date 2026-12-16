@@ -101,7 +101,7 @@ struct SemanticLayout final {
 #ifdef __CUDACC__
  __host__ __device__
 #endif
- constexpr std::uint64_t class_offset(std::uint32_t index) const noexcept {
+  constexpr std::uint64_t class_offset(std::uint32_t index) const noexcept {
   return prefix + std::uint64_t{index} * class_stride;
  }
 };

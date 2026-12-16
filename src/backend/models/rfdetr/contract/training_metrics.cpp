@@ -6,18 +6,18 @@
 namespace mmltk::backend::models::rfdetr {
 namespace {
 void migrate_training_execution(nlohmann::json& parent) {
- auto entry=parent.find("execution");
- if (entry==parent.end() || !entry->is_object()) return;
+ auto entry = parent.find("execution");
+ if (entry == parent.end() || !entry->is_object()) return;
  using frameworks::reflection::materialized_member_name;
- const auto complete=[&]<auto Field>(auto value) {
-  constexpr auto key=materialized_member_name<Field>();
-  if (!entry->contains(key)) (*entry)[key]=std::move(value);
+ const auto complete = [&]<auto Field>(auto value) {
+  constexpr auto key = materialized_member_name<Field>();
+  if (!entry->contains(key)) (*entry)[key] = std::move(value);
  };
  complete.operator()<&TrainingExecutionFacts::worker_plan>(nlohmann::json::array());
  complete.operator()<&TrainingExecutionFacts::rank_batches>(nlohmann::json::array());
  complete.operator()<&TrainingExecutionFacts::card_batches>(nlohmann::json::array());
  const TrainingBatchGrant empty_grant;
- frameworks::reflection::visit_materialized_members<TrainingBatchGrant>([&]<class Field>(const auto&){complete.operator()<Field::pointer>(empty_grant.*Field::pointer);});
+ frameworks::reflection::visit_materialized_members<TrainingBatchGrant>([&]<class Field>(const auto&) { complete.operator()<Field::pointer>(empty_grant.*Field::pointer); });
  complete.operator()<&TrainingExecutionFacts::active_batch_norm>(0U);
  complete.operator()<&TrainingExecutionFacts::normalization>(frameworks::reflection::enum_name(TrainingExecutionFacts{}.normalization));
 }

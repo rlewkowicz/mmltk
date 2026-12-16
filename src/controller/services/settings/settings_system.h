@@ -80,10 +80,10 @@ public:
   std::string_view path;
   backend::models::rfdetr::CalibrationSource expected;
  };
- using event_type = std::variant<SettingsChanged,SetupChanged>;
+ using event_type = std::variant<SettingsChanged, SetupChanged>;
  using settings_surface = SettingsSurface<&contracts::SettingsUiState::settings_state, &contracts::default_gui_settings_state>;
- explicit SettingsSystem(SystemEventSink<event_type> events = {}, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices = {},
-   const frameworks::gpu::DeviceDmaSession* memory = nullptr,std::function<frameworks::gpu::CaptureGraphics()> graphics = {});
+ explicit SettingsSystem(SystemEventSink<event_type> events = {}, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices = {}, const frameworks::gpu::DeviceDmaSession* memory = nullptr,
+  std::function<frameworks::gpu::CaptureGraphics()> graphics = {});
  ~SettingsSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SystemInfo Setup(contracts::SetupRequest);
  void StopSetup() noexcept;
@@ -141,10 +141,10 @@ private:
  std::condition_variable_any setup_ready_;
  contracts::SystemInfo info_;
  std::shared_ptr<frameworks::gpu::CaptureQualification> qualification_;
- std::optional<frameworks::gpu::CaptureReceipt> usb_,desktop_;
+ std::optional<frameworks::gpu::CaptureReceipt> usb_, desktop_;
  bool armed_{};
  std::stop_source cancel_setup_;
- bool setup_pending_{},setup_busy_{},setup_closed_{};
+ bool setup_pending_{}, setup_busy_{}, setup_closed_{};
  std::jthread setup_thread_;
 };
 MMLTK_REFLECT_FIELDS(SettingsChanged)

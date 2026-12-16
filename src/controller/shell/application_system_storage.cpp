@@ -46,22 +46,22 @@ ApplicationSystemStorage::ApplicationSystemStorage(
  const auto source_changed = [this](const PresentationSourceIdentity source) {
   if (auto* presentation = presentation_notifications_.load(std::memory_order_acquire)) presentation->SourceChanged(source);
  };
- configuration.live.graphics_session=[this]() -> frameworks::gpu::CaptureGraphics {
-  const auto* owner=presentation_notifications_.load(std::memory_order_acquire);
+ configuration.live.graphics_session = [this]() -> frameworks::gpu::CaptureGraphics {
+  const auto* owner = presentation_notifications_.load(std::memory_order_acquire);
   if (!owner) return {};
-  const auto snapshot=owner->snapshot();
-  const auto& surface=snapshot.capability;
+  const auto snapshot = owner->snapshot();
+  const auto& surface = snapshot.capability;
   if (!surface.valid()) return {};
-  return {std::format("{:016x}{:016x}/{}",surface.surface_high,surface.surface_low,surface.generation),snapshot.withdrawn};
+  return {std::format("{:016x}{:016x}/{}", surface.surface_high, surface.surface_low, surface.generation), snapshot.withdrawn};
  };
  settings_ = std::make_unique<SettingsSystem>([this, publisher = browser::ApplicationEventPublisher<&ApplicationSystems::settings>(events_, continuity_)](SettingsSystem::event_type event) noexcept {
-  const bool persisted=std::holds_alternative<SettingsChanged>(event);
+  const bool persisted = std::holds_alternative<SettingsChanged>(event);
   publisher(std::move(event));
   if (!persisted) return;
   if (live_) live_->SettingsChanged();
   if (explore_) explore_->ExecutionSettingsChanged();
   if (validation_) validation_->DisplaySettingsChanged();
- }, mmltk::frameworks::gpu::discover_cuda_devices(),configuration.source_memory,configuration.live.graphics_session);
+ }, mmltk::frameworks::gpu::discover_cuda_devices(), configuration.source_memory, configuration.live.graphics_session);
  const auto initial_settings = settings_->Load(configuration.settings_location, configuration.source_transfer);
  if (!initial_settings.applied()) throw std::runtime_error(initial_settings.detail.empty() ? "initial settings load was not applied" : initial_settings.detail);
  file_dialog_ =
@@ -79,8 +79,8 @@ ApplicationSystemStorage::ApplicationSystemStorage(
   .target_nice = -10,
   .storage_worker = true,
  };
- training_ = std::make_unique<TrainingSystem>(
-  *settings_, *dataset_, *model_, inspection_policy, [provider = configuration.provider, executable = std::move(configuration.training_executable), diagnostics = configuration.runtime_diagnostics, source_memory = configuration.source_memory] {
+ training_ = std::make_unique<TrainingSystem>(*settings_, *dataset_, *model_, inspection_policy,
+  [provider = configuration.provider, executable = std::move(configuration.training_executable), diagnostics = configuration.runtime_diagnostics, source_memory = configuration.source_memory] {
   return std::make_unique<NativeTrainingRuntime>(NativeTrainingConfiguration{
    .provider = provider,
    .training_executable = executable,

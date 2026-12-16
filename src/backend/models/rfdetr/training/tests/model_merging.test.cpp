@@ -177,74 +177,74 @@ TEST_CASE("merge clocks preserve nonzero resumed rounds and retire zero and part
  epoch.retire_interval();
  CHECK(epoch.state().merge == 1);
 }
-TEST_CASE("Native averaging isolates owned running fields and validates every ingredient","[rfdetr][training][merge][dma_bn]") {
+TEST_CASE("Native averaging isolates owned running fields and validates every ingredient", "[rfdetr][training][merge][dma_bn]") {
  r::detail::SynchronizedBatchNorm layer(1);
- std::array layers{r::detail::BatchNormLayer{"stage.bn",layer.get()}};
- const auto make_state=[](float value,std::int64_t age) {
+ std::array layers{r::detail::BatchNormLayer{"stage.bn", layer.get()}};
+ const auto make_state = [](float value, std::int64_t age) {
   return std::vector<r::NormalizedModelStateEntry>{
-   {"stage.bn.running_mean",torch::tensor({-value})},{"stage.bn.running_var",torch::tensor({value})},
-   {"stage.bn.num_batches_tracked",torch::tensor(age,torch::kInt64)},{"stage.bn.extra.running_mean",torch::tensor({value})},
-   {"stage.bn.extra.num_batches_tracked",torch::tensor(4,torch::kInt64)}};
+   {"stage.bn.running_mean", torch::tensor({-value})}, {"stage.bn.running_var", torch::tensor({value})}, {"stage.bn.num_batches_tracked", torch::tensor(age, torch::kInt64)},
+   {"stage.bn.extra.running_mean", torch::tensor({value})}, {"stage.bn.extra.num_batches_tracked", torch::tensor(4, torch::kInt64)}
+  };
  };
- auto a=make_state(2.F,3);
- auto b=make_state(6.F,7);
- const std::array inputs{&a,&b};
+ auto a = make_state(2.F, 3);
+ auto b = make_state(6.F, 7);
+ const std::array inputs{&a, &b};
  r::NativeModelAverage average;
- const auto prepare=[&]{average.prepare(inputs,std::array{1.,1.},layers);};
+ const auto prepare = [&] { average.prepare(inputs, std::array{1., 1.}, layers); };
  prepare();
- const auto& values=average.values();
- REQUIRE(values.size()==5);
- CHECK(values[0].tensor.item<float>()==-2.F);
- CHECK(values[1].tensor.item<float>()==2.F);
- CHECK(values[2].tensor.item<std::int64_t>()==3);
- CHECK(values[3].tensor.item<float>()==4.F);
- for (const auto i:{1,2,4}) {
-  b[i].tensor.fill_(i==4?5:-1);
+ const auto& values = average.values();
+ REQUIRE(values.size() == 5);
+ CHECK(values[0].tensor.item<float>() == -2.F);
+ CHECK(values[1].tensor.item<float>() == 2.F);
+ CHECK(values[2].tensor.item<std::int64_t>() == 3);
+ CHECK(values[3].tensor.item<float>() == 4.F);
+ for (const auto i : {1, 2, 4}) {
+  b[i].tensor.fill_(i == 4 ? 5 : -1);
   CHECK_THROWS(prepare());
-  b=make_state(6.F,7);
+  b = make_state(6.F, 7);
  }
 }
-TEST_CASE("Selection recalibrates unequal running ages before validating the immutable trial","[rfdetr][training][merge][dma_bn]") {
+TEST_CASE("Selection recalibrates unequal running ages before validating the immutable trial", "[rfdetr][training][merge][dma_bn]") {
  mmltk::testsupport::ScopedTempDir temp("selection-banks");
- std::array candidates{ingredient(temp.path(),4,1,.8),ingredient(temp.path(),9,5,.7)};
+ std::array candidates{ingredient(temp.path(), 4, 1, .8), ingredient(temp.path(), 9, 5, .7)};
  r::detail::SynchronizedBatchNorm layer(1);
- std::array layers{r::detail::BatchNormLayer{"branch",layer.get()}};
- for (auto& candidate:candidates) {
-  auto& artifact=candidate.artifact;
+ std::array layers{r::detail::BatchNormLayer{"branch", layer.get()}};
+ for (auto& candidate : candidates) {
+  auto& artifact = candidate.artifact;
   r::DecodedNativeModelState state;
-  state.metadata=r::testsupport::synthetic_training_metadata();
-  state.replace_entries({{"value",torch::tensor({static_cast<float>(artifact.model_id)})},
-   {"branch.running_var",torch::tensor({static_cast<float>(artifact.model_id)})},
-   {"branch.num_batches_tracked",torch::tensor(static_cast<int64_t>(artifact.model_id),torch::kInt64)}});
-  r::save_native_checkpoint(artifact.path,state);
-  artifact.sha256=io::sha256_hex(io::sha256_file(artifact.path));
-  artifact.content=r::native_state_fingerprint(state.entries());
+  state.metadata = r::testsupport::synthetic_training_metadata();
+  state.replace_entries(
+   {{"value", torch::tensor({static_cast<float>(artifact.model_id)})}, {"branch.running_var", torch::tensor({static_cast<float>(artifact.model_id)})},
+    {"branch.num_batches_tracked", torch::tensor(static_cast<int64_t>(artifact.model_id), torch::kInt64)}});
+  r::save_native_checkpoint(artifact.path, state);
+  artifact.sha256 = io::sha256_hex(io::sha256_file(artifact.path));
+  artifact.content = r::native_state_fingerprint(state.entries());
  }
- bool fail=true;
- const r::SelectionNormalization policy{layers,[&](std::vector<r::NormalizedModelStateEntry>& values) {
+ bool fail = true;
+ const r::SelectionNormalization policy{layers, [&](std::vector<r::NormalizedModelStateEntry>& values) {
   if (fail) throw std::runtime_error("failed recalibration");
-  for (auto& entry:values) {
-   if (entry.name=="branch.running_var") entry.tensor.fill_(21.);
-   if (entry.name=="branch.num_batches_tracked") entry.tensor.fill_(1);
+  for (auto& entry : values) {
+   if (entry.name == "branch.running_var") entry.tensor.fill_(21.);
+   if (entry.name == "branch.num_batches_tracked") entry.tensor.fill_(1);
   }
  }};
- const auto select=[&] {
-  return r::select_training_artifact(candidates,r::TrainFinalPolicy::Uniform,r::ModelTask::Detection,temp.path(),[](const auto& path) {
-   const auto state=r::decode_native_model_state(path);
-   for (const auto& entry:state.entries()) {
-    if (entry.name=="branch.running_var") CHECK(entry.tensor.template item<float>()==21.F);
-    if (entry.name=="branch.num_batches_tracked") CHECK(entry.tensor.template item<int64_t>()==1);
+ const auto select = [&] {
+  return r::select_training_artifact(candidates, r::TrainFinalPolicy::Uniform, r::ModelTask::Detection, temp.path(), [](const auto& path) {
+   const auto state = r::decode_native_model_state(path);
+   for (const auto& entry : state.entries()) {
+    if (entry.name == "branch.running_var") CHECK(entry.tensor.template item<float>() == 21.F);
+    if (entry.name == "branch.num_batches_tracked") CHECK(entry.tensor.template item<int64_t>() == 1);
    }
    return evaluation(.75);
-  },policy);
+  }, policy);
  };
  REQUIRE_THROWS(select());
- REQUIRE_FALSE(std::filesystem::exists(temp.path()/"selected.json"));
- for (const auto& candidate:candidates) CHECK(io::sha256_hex(io::sha256_file(candidate.artifact.path))==candidate.artifact.sha256);
- fail=false;
- const auto result=select();
- REQUIRE(result.artifact.weights==r::EvaluatedWeights::Soup);
- REQUIRE(r::read_training_selection(temp.path()/"selected.json")==result);
+ REQUIRE_FALSE(std::filesystem::exists(temp.path() / "selected.json"));
+ for (const auto& candidate : candidates) CHECK(io::sha256_hex(io::sha256_file(candidate.artifact.path)) == candidate.artifact.sha256);
+ fail = false;
+ const auto result = select();
+ REQUIRE(result.artifact.weights == r::EvaluatedWeights::Soup);
+ REQUIRE(r::read_training_selection(temp.path() / "selected.json") == result);
 }
 TEST_CASE("final selection keeps explicit and uniform outcomes even when validation worsens", "[model][rfdetr][training][merge]") {
  mmltk::testsupport::ScopedTempDir temp("native-selection");

@@ -54,7 +54,7 @@ struct PreparedBenchmarkSplit {
 struct BenchmarkSealedSplit final {
  detail::StagedArtifact artifact;
  CompiledDatasetInfo info;
- detail::TensorPixelSources pixels;
+ detail::TensorPixelSources pixels{};
 };
 struct BenchmarkWriteProgressEvent final {
  void* context = nullptr;
@@ -86,7 +86,7 @@ struct BenchmarkWriteRequest {
  // Effect-only physical preparation observation, outside source/facts locks.
  BenchmarkImageReadObserver extent_preparing{};
  BenchmarkTraceSink trace{};
- tensor::Destinations::Journal journal;
+ tensor::Destinations::Journal journal{};
 };
 // Physical slots are stable across sparse growth. Calls on different
 // slots may overlap; execution lends an exclusive pixel context and arena.

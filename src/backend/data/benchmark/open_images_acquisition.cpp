@@ -221,7 +221,7 @@ private:
  [[nodiscard]] Result process(OpenImagesInput input) {
   // The bucket grant ends with the physical write, before retained image
   // backing can pass to a consumer or return to the reusable slot pool.
-  auto publication=std::move(input.publication);
+  auto publication = std::move(input.publication);
   Result result{std::move(input)};
   try {
    throw_if_benchmark_cancelled(cancellation_);
@@ -865,9 +865,9 @@ class OpenImagesAcquisition final {
    // Admit the remaining parent custody before removing work from the queue.
    CompileAllowance publication{};
    if (execution) {
-    auto grant=execution->execution().try_reserve(CompileResources::handles(BenchmarkEncodedImage::publication_descriptors-1),buffer->allowance);
+    auto grant = execution->execution().try_reserve(CompileResources::handles(BenchmarkEncodedImage::publication_descriptors - 1), buffer->allowance);
     if (!grant) break;
-    publication=std::move(*grant);
+    publication = std::move(*grant);
    }
    Pending task;
    if (due && (retry_turn || fresh.empty())) {
@@ -880,7 +880,7 @@ class OpenImagesAcquisition final {
     retry_turn = true;
    }
    OpenImagesInput work{ids[task.position], task.position, task.attempt, std::move(buffer)};
-   work.publication=std::move(publication);
+   work.publication = std::move(publication);
    auto transfer = std::make_unique<OpenImagesTransfer>(std::move(work), cancellation, image_url ? image_url(ids[task.position]) : open_images_train_image_url(ids[task.position]));
    auto input = transfer->input.buffer->allowance;
    active.add(std::move(transfer), false, std::move(input));

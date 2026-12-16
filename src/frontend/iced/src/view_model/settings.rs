@@ -8,7 +8,9 @@ impl crate::generated::SettingsApplicationProjection<UiError> for ApplicationMod
 
     fn project_settings_event(&mut self, event: ApplicationEvent) {
         let result = match event {
-            ApplicationEvent::SettingsSettingsChanged(value) => self.install_settings_snapshot(value.snapshot),
+            ApplicationEvent::SettingsSettingsChanged(value) => {
+                self.install_settings_snapshot(value.snapshot)
+            }
             ApplicationEvent::SettingsSetupChanged(value) => self.install_system_info(value.info),
             _ => unreachable!("generated Settings dispatch supplied another system event"),
         };
@@ -55,8 +57,16 @@ pub(crate) fn settings_constraint_bounds(
 }
 
 impl ApplicationModel {
-    fn install_system_info(&mut self, info: crate::generated::SystemInfo) -> Result<super::reduction::Observation, UiError> {
-        super::reduction::merge_observation(&mut self.system_info, info, |value| value.revision, "System Info")
+    fn install_system_info(
+        &mut self,
+        info: crate::generated::SystemInfo,
+    ) -> Result<super::reduction::Observation, UiError> {
+        super::reduction::merge_observation(
+            &mut self.system_info,
+            info,
+            |value| value.revision,
+            "System Info",
+        )
     }
 
     pub(super) fn observe_settings_notices(&mut self) {

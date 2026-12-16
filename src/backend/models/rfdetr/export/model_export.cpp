@@ -179,7 +179,7 @@ void export_model_onnx(NativeRfDetrModel& model, const ExportOnnxRequest& reques
  common::io::StagingDirectory trace(std::filesystem::temp_directory_path() / "model.onnx", ".", ".trace-XXXXXX", "stage native RF-DETR trace");
  const auto baseline = trace.path() / "model.onnx";
  trace_model_onnx(model, baseline, request.opset_version, request.deployment.batch_size, request.simplify, stop, readback);
- DeploymentGraph source(baseline, {}, request.deployment, stop, {.trace_source = std::move(weights),.calibration_device=request.device_id,.calibration_stream=stream});
+ DeploymentGraph source(baseline, {}, request.deployment, stop, {.trace_source = std::move(weights), .calibration_device = request.device_id, .calibration_stream = stream});
  source.RequireDestinations(std::array{request.output_path}, {}, inputs);
  source.Publish(request.output_path, request.device_id, stream, stop, {}, std::move(observed));
 }
@@ -274,7 +274,8 @@ void ExportOnnxSession::State::Run(const ExportOnnxRequest& request, const runti
  if (!request.onnx_path.empty()) {
   if (!selected) selected = std::make_shared<ClassArtifactAdmission>(request.onnx_path, request.class_layout_path, nullptr, stop);
   if (!selected->Matches(request.onnx_path, request.class_layout_path, stop)) throw std::invalid_argument("ONNX export input differs from admitted model");
-  DeploymentGraph source(request.onnx_path, {std::move(selected)}, request.deployment, stop, {.simplify = request.simplify,.calibration_device=request.device_id,.calibration_stream=execution_stream});
+  DeploymentGraph source(
+   request.onnx_path, {std::move(selected)}, request.deployment, stop, {.simplify = request.simplify, .calibration_device = request.device_id, .calibration_stream = execution_stream});
   source.Publish(request.output_path, request.device_id, execution_stream, stop, {}, std::move(observed));
   if (published) published(request.output_path);
   return;

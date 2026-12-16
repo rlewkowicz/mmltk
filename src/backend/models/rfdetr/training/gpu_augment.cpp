@@ -2,6 +2,7 @@
 #include "src/backend/data/loading/compiled_source_reader.h"
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/backend/data/mask_run.h"
+#include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include <cstddef>
@@ -86,7 +87,7 @@ void GpuBatchAugmenter::ensure_copy_paste_resources() {
   resources_->donor_boxes_gpu_ = torch::empty({batch_capacity_, 4}, float_options);
   resources_->replacement_indices_cpu_ = mmltk::backend::ml::cuda::numa_empty({batch_capacity_}, torch::kInt64, device_id_);
   resources_->replacement_indices_gpu_ = torch::empty({batch_capacity_}, int64_options);
-  mask_words_ = packed_mask_words_for_shape(height_, width_);
+  mask_words_ = common::math::checked_cast<unsigned>(packed_mask_words_for_shape(height_, width_), "donor mask extent overflow");
   resources_->donor_masks_ = torch::empty({batch_capacity_, mask_words_}, int64_options);
   resources_->donor_masks_cpu_ = mmltk::backend::ml::cuda::numa_empty({batch_capacity_, mask_words_}, torch::kInt64, device_id_);
   int least_priority = 0;
@@ -179,11 +180,11 @@ void GpuBatchAugmenter::materialize_donors(const mmltk::backend::data::DatasetLo
    donor_support_[slot].assign(support.begin(), support.end());
    donor_joints_[slot].assign(planned_joints_[slot].begin(), planned_joints_[slot].end());
    if (descriptor.valid) {
-    auto& reader=source.reader();
-    if (reader.actual()==data::SourceTransfer::DmaRequired) {
-     reader.annotations(descriptor.image_index,{},false,stream,[&](const data::AnnotationSlices& inputs) {
-      ensure_cuda_ok(prepare_compiled_donor(inputs.source,descriptor.annotation_index,width_,height_,
-       resources_->donor_masks_.data_ptr<std::int64_t>()+slot*mask_words_,mask_words_,resources_->donor_boxes_gpu_.data_ptr<float>()+slot*4,stream),
+    auto& reader = source.reader();
+    if (reader.actual() == data::SourceTransfer::DmaRequired) {
+     reader.annotations(descriptor.image_index, {}, false, stream, [&](const data::AnnotationSlices& inputs) {
+      ensure_cuda_ok(prepare_compiled_donor(inputs.source, descriptor.annotation_index, width_, height_, resources_->donor_masks_.data_ptr<std::int64_t>() + slot * mask_words_, mask_words_,
+                      resources_->donor_boxes_gpu_.data_ptr<float>() + slot * 4, stream),
        "project compiled donor support");
      });
     } else if (donor_metadata_[slot].has_mask) {
@@ -224,8 +225,8 @@ GpuAugmentationBatchView GpuBatchAugmenter::batch_view(const mmltk::backend::dat
   .output_custody = resources_,
   .input_capacity_bytes = batch.image_capacity_bytes,
   .output_capacity_bytes = tensor_bytes(resources_->output_),
-  .ranges=batch.ranges,
-  .stop=batch.stop,
+  .ranges = batch.ranges,
+  .stop = batch.stop,
  };
 }
 torch::Tensor GpuBatchAugmenter::run(const mmltk::backend::data::Batch& batch, const std::uint64_t seed, const int epoch, const int rank, const std::uint64_t sequence,
@@ -251,7 +252,7 @@ void GpuBatchAugmenter::prepare(const mmltk::backend::data::Batch& batch, const 
   require(source->image_width() == static_cast<std::uint32_t>(width_) && source->image_height() == static_cast<std::uint32_t>(height_), "logical donor source geometry differs");
   for (std::size_t slot = 0; slot < supplied_donors.size(); ++slot) {
    const auto donor = resolve_training_donor(*source, supplied_donors[slot]);
-   donor_custody_[slot]=donor.custody;
+   donor_custody_[slot] = donor.custody;
    planned_donor_metadata_[slot] = donor.metadata;
    planned_support_[slot] = donor.support;
    planned_joints_[slot] = donor.joints;
@@ -296,8 +297,7 @@ torch::Tensor GpuBatchAugmenter::run_prepared(const mmltk::backend::data::Batch&
  resources_->context.Bind();
  const cudaStream_t stream = current_torch_cuda_stream_object(device_index).stream();
  const auto raw_batch = batch_view(batch);
- if (!source && executor_->copy_paste_enabled() && !resources_->donor_images_.defined())
-  resources_->donor_images_=torch::empty_like(resources_->output_);
+ if (!source && executor_->copy_paste_enabled() && !resources_->donor_images_.defined()) resources_->donor_images_ = torch::empty_like(resources_->output_);
  const GpuAugmentationDonorBatchView donors{
   .images = !source && executor_->copy_paste_enabled() ? resources_->donor_images_.data_ptr<float>() : nullptr,
   .masks = executor_->copy_paste_enabled() && resources_->donor_masks_.defined() ? resources_->donor_masks_.data_ptr<std::int64_t>() : nullptr,
@@ -305,8 +305,8 @@ torch::Tensor GpuBatchAugmenter::run_prepared(const mmltk::backend::data::Batch&
   .mask_words = mask_words_,
   .selection = logical_donors_ ? GpuAugmentationDonorSelection::Aligned : GpuAugmentationDonorSelection::Cached,
   .image_custody = resources_,
-  .image_capacity_bytes = source?tensor_bytes(resources_->output_):tensor_bytes(resources_->donor_images_),
-  .ranges=source?&source->reader():nullptr,
+  .image_capacity_bytes = source ? tensor_bytes(resources_->output_) : tensor_bytes(resources_->donor_images_),
+  .ranges = source ? &source->reader() : nullptr,
  };
  if (source && executor_->copy_paste_enabled()) materialize_donors(*source, supplied_donors);
  if (cache_ready_pending_) {

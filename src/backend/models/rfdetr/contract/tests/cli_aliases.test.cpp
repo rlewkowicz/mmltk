@@ -400,7 +400,7 @@ TEST_CASE("Native workflow precision and optional graph preparation have indepen
   CHECK(request(ordinary->request).precision == rf::ComputePrecision::Float32);
   std::vector<std::string> emitted;
   reflect::emit(emitted, ordinary->request, options);
-  CHECK_FALSE(std::ranges::contains(emitted, "--calibration-transfer"));
+  CHECK_FALSE(std::ranges::contains(emitted, std::string_view("--calibration-transfer")));
   const auto transfers = reflect::parse<Request>(std::array<std::string_view, 2>{"--calibration-transfer=DmaRequired", "--gdrcopy=false"}, options);
   REQUIRE(transfers);
   const auto& selected = request(transfers->request);
@@ -410,7 +410,7 @@ TEST_CASE("Native workflow precision and optional graph preparation have indepen
   CHECK(selected.deployment->calibration->source_transfer == SourceTransfer::DmaRequired);
   emitted.clear();
   reflect::emit(emitted, transfers->request, options);
-  CHECK_FALSE(std::ranges::contains(emitted, "--gdrcopy"));
+  CHECK_FALSE(std::ranges::contains(emitted, std::string_view("--gdrcopy")));
   CHECK(std::ranges::contains_subrange(emitted, std::array<std::string_view, 2>{"--source-transfer", "h2d"}));
   CHECK(std::ranges::contains_subrange(emitted, std::array<std::string_view, 2>{"--calibration-transfer", "dma-required"}));
   const auto conflict = reflect::parse<Request>(std::array<std::string_view, 2>{"--source-transfer=Auto", "--gdrcopy"}, options);

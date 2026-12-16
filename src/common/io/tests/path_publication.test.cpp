@@ -95,8 +95,10 @@ TEST_CASE("Denied publication parent sync restores candidate and previous genera
  if (replaced) write_text_file(paths.payload(paths.output), "previous");
  CHECK(with_denied_syscall(SYS_fsync, [&] {
   try {
-   if (bound) (void)io::commit_staged_path_atomically(paths.staging.filename(), paths.output.filename(), replaced, directory.get());
-   else (void)io::publish_staged_path_atomically(paths.staging, paths.output, replaced);
+   if (bound)
+    (void)io::commit_staged_path_atomically(paths.staging.filename(), paths.output.filename(), replaced, directory.get());
+   else
+    (void)io::publish_staged_path_atomically(paths.staging, paths.output, replaced);
   } catch (const std::runtime_error& error) { return std::string_view{error.what()}.starts_with("fsync parent directory failed:"); }
   return false;
  }) == 0);

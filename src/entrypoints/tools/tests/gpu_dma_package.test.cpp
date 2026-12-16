@@ -17,7 +17,6 @@
 #include <stdexcept>
 #include <string>
 #include <sys/utsname.h>
-
 namespace {
 namespace io = mmltk::common::io;
 namespace fs = std::filesystem;
@@ -46,7 +45,7 @@ TEST_CASE("DMA package source, donor and setup inventory remain coherent", "[dma
  REQUIRE(lock.at("schema") == 2);
  for (const auto& [name, expected] : lock.at("input_sha256").items()) {
   INFO(name);
-  CHECK(digest(checkout() / name) == expected);
+  CHECK(expected == digest(checkout() / name));
  }
  std::set<std::string> inventory;
  std::ifstream input(directory / "package-files.txt");
@@ -58,24 +57,24 @@ TEST_CASE("DMA package source, donor and setup inventory remain coherent", "[dma
  CHECK(inventory.empty());
  const auto layout = read(directory / "storage-layout.json");
  CHECK(layout.at("compile_contract").at("raw_target_admitted") == false);
- CHECK(lock.at("sources").at("linux-dmabuf").at("empty_patch") == fs::is_empty(directory/"patches/linux-file-dmabuf.patch"));
- const auto& camera=lock.at("producers").at("usb_vram");
- REQUIRE(camera.at("abi")==2);
- for (const auto* source:{"usb/usb_vram.c","usb/usb_vram_uapi.h"})
-  CHECK(digest(directory/source)==lock.at("input_sha256").at(std::string("platform/gpu-dma/")+source));
- CHECK(camera.at("source")=="usb");
- CHECK(camera.at("uapi")=="usb/usb_vram_uapi.h");
- const auto& producer=lock.at("producers").at("nvme_vram");
- REQUIRE(producer.at("abi")==3);
- CHECK(digest(directory/"nvme/nvme_vram.c")==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram.c"));
- CHECK(digest(directory/"nvme/nvme_vram_records.h")==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram_records.h"));
- CHECK(digest(directory/producer.at("uapi").get<std::string>())==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram_uapi.h"));
+ CHECK(lock.at("sources").at("linux-dmabuf").at("empty_patch") == fs::is_empty(directory / "patches/linux-file-dmabuf.patch"));
+ const auto& camera = lock.at("producers").at("usb_vram");
+ REQUIRE(camera.at("abi") == 2);
+ for (const auto* source : {"usb/usb_vram.c", "usb/usb_vram_uapi.h"}) CHECK(lock.at("input_sha256").at(std::string("platform/gpu-dma/") + source) == digest(directory / source));
+ CHECK(camera.at("source") == "usb");
+ CHECK(camera.at("uapi") == "usb/usb_vram_uapi.h");
+ const auto& producer = lock.at("producers").at("nvme_vram");
+ REQUIRE(producer.at("abi") == 3);
+ CHECK(lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram.c") == digest(directory / "nvme/nvme_vram.c"));
+ CHECK(lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram_records.h") == digest(directory / "nvme/nvme_vram_records.h"));
+ CHECK(lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram_uapi.h") == digest(directory / producer.at("uapi").get<std::string>()));
  const auto payload = read("/usr/share/mmltk/nvidia-payload.json");
  CHECK(payload.at("manifest") == read(checkout() / "docker/nvidia-payload.json"));
  CHECK(payload.at("selection_sha256") == lock.at("input_sha256").at("docker/nvidia-payload.json"));
 }
 TEST_CASE("an unfinished one-shot request disarms only the package trial", "[dma_package]") {
- auto result = mmltk::testsupport::run_subprocess_capture_output({"python3", "-I", "-c", R"(
+ auto result = mmltk::testsupport::run_subprocess_capture_output(
+  {"python3", "-I", "-c", R"(
 import json, runpy, sys
 select = runpy.run_path(sys.argv[1])['recovery_selection']
 stock = {'saved_entry': 'desktop'}
@@ -87,13 +86,15 @@ for bad in ({}, dict(stock, next_entry='other'), {'saved_entry':'trial'}):
     except RuntimeError:
         continue
     sys.exit(1)
-)", (checkout() / "platform/gpu-dma/host/check").string()});
+)",
+   (checkout() / "platform/gpu-dma/host/check").string()});
  INFO(result.output_text);
  REQUIRE(result.exit_code == 0);
  CHECK(Json::parse(result.stdout_text) == Json::parse(R"([["desktop",true],["desktop",false]])"));
 }
 TEST_CASE("DMA transactions recover only their own files, replies and boot", "[dma_package]") {
- auto result = mmltk::testsupport::run_subprocess_capture_output({"python3", "-I", "-c", R"(
+ auto result = mmltk::testsupport::run_subprocess_capture_output(
+  {"python3", "-I", "-c", R"(
 import sys, socket
 from pathlib import Path
 for file in ("check", "verify", "restore"):
@@ -423,7 +424,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert checked["restored"] and not checked["reboot_required"]
     trial_boot = lambda: True
     assert restore()["reboot_required"] and inspection(True)["reboot_required"]
-)", (checkout() / "platform/gpu-dma/host").string()});
+)",
+   (checkout() / "platform/gpu-dma/host").string()});
  INFO(result.output_text);
  REQUIRE(result.exit_code == 0);
 }
@@ -440,10 +442,10 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
  REQUIRE(manifest.at("driver").at("abi") == 1);
  for (const auto& [file, expected] : manifest.at("files").items()) {
   INFO(file);
-  REQUIRE(digest(installed / file) == expected);
+  REQUIRE(expected == digest(installed / file));
  }
  for (const auto& [name, expected] : manifest.at("sources").items()) {
-  if (name != "development" && name != "builder") CHECK(digest(checkout() / "platform/gpu-dma" / name) == expected);
+  if (name != "development" && name != "builder") CHECK(expected == digest(checkout() / "platform/gpu-dma" / name));
  }
  const auto live = read("/host/run/mmltk-dma/verified.json");
  REQUIRE(live == read(state / "verify.json"));
@@ -453,19 +455,19 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
  REQUIRE(live.at("kernel") == std::string(system.release));
  REQUIRE(live.at("driver") == manifest.at("driver").at("version"));
  REQUIRE(live.at("modules") == manifest.at("modules"));
- REQUIRE(live.at("modules").size()==4);
+ REQUIRE(live.at("modules").size() == 4);
  REQUIRE_FALSE(live.at("modules").contains("nvme_vram"));
- REQUIRE(live.at("file_uapi")==digest(installed/"io_uring.h"));
- REQUIRE(live.at("file_uapi")==digest(checkout()/"platform/gpu-dma/uapi/linux/io_uring.h"));
- const auto& producers=manifest.at("producers");
+ REQUIRE(live.at("file_uapi") == digest(installed / "io_uring.h"));
+ REQUIRE(live.at("file_uapi") == digest(checkout() / "platform/gpu-dma/uapi/linux/io_uring.h"));
+ const auto& producers = manifest.at("producers");
  REQUIRE_FALSE(live.at("modules").contains("usb_vram"));
- REQUIRE(producers.at("usb_vram").at("uapi")==digest(installed/"usb/usb_vram_uapi.h"));
- REQUIRE(producers.at("nvme_vram").at("uapi")==digest(installed/"nvme/nvme_vram_uapi.h"));
- for (const auto& [name,module]:live.at("producers").items()) {
-  REQUIRE(module==producers.at(name));
-  const auto path=fs::path("/sys/module")/name;
-  REQUIRE(scalar(path/"version")==std::to_string(module.at("abi").get<unsigned>()));
-  REQUIRE(digest(path/"notes/.note.gnu.build-id")==module.at("note"));
+ REQUIRE(producers.at("usb_vram").at("uapi") == digest(installed / "usb/usb_vram_uapi.h"));
+ REQUIRE(producers.at("nvme_vram").at("uapi") == digest(installed / "nvme/nvme_vram_uapi.h"));
+ for (const auto& [name, module] : live.at("producers").items()) {
+  REQUIRE(module == producers.at(name));
+  const auto path = fs::path("/sys/module") / name;
+  REQUIRE(scalar(path / "version") == std::to_string(module.at("abi").get<unsigned>()));
+  REQUIRE(module.at("note") == digest(path / "notes/.note.gnu.build-id"));
  }
  REQUIRE(live.at("devices").size() == 2);
  REQUIRE(live.at("uapi") == digest(installed / "uapi/nv_drm_common_ioctl.h"));
@@ -480,21 +482,20 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
  CHECK(live.at("watchdog_reset_observed") == false);
  for (const auto& [name, module] : live.at("modules").items()) {
   const auto path = fs::path("/sys/module") / name;
-  CHECK(scalar(path / "version") == live.at("driver"));
+  CHECK(live.at("driver") == scalar(path / "version"));
   std::ifstream stream(path / "notes/.note.gnu.build-id", std::ios::binary);
   std::array<std::uint8_t, 1024> bytes{};
   stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
   REQUIRE(stream.eof());
   REQUIRE(stream.gcount() > 0);
-  CHECK(io::sha256_hex(io::sha256_bytes({bytes.data(), static_cast<std::size_t>(stream.gcount())})) == module.at("note"));
+  CHECK(module.at("note") == io::sha256_hex(io::sha256_bytes({bytes.data(), static_cast<std::size_t>(stream.gcount())})));
  }
  auto get = [&](const std::string& action) {
   auto result = read(state / (action + ".json"));
   REQUIRE(result.at("action") == action);
   REQUIRE(result.at("package") == identity);
   REQUIRE(result.at("qualified") == false);
-  REQUIRE(result == read(state / "receipts" / result.at("boot").get<std::string>() /
-                         (result.at("timestamp").get<std::string>() + "-" + action + ".json")));
+  REQUIRE(result == read(state / "receipts" / result.at("boot").get<std::string>() / (result.at("timestamp").get<std::string>() + "-" + action + ".json")));
   return result;
  };
  auto installation = get("install");
@@ -509,36 +510,34 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
 TEST_CASE("the donor loader resolves its recorded Torch, CUDA, NCCL and TensorRT objects", "[dma_package]") {
  const auto payload = read("/usr/share/mmltk/nvidia-payload.json");
  const auto& artifacts = payload.at("artifacts");
- const auto& selected=payload.at("nccl");
- const auto lock=read(checkout()/"platform/gpu-dma/sources.lock.json");
- CHECK(selected.at("sources")==lock.at("distributed_sha256"));
- CHECK(selected.at("patch")==digest(checkout()/"platform/gpu-dma/patches/nccl-distributed.patch"));
- CHECK(selected.at("donor").at("sha256")==lock.at("donor_sha256").at("/usr/lib/x86_64-linux-gnu/libnccl.so.2.32.6"));
- CHECK(selected.at("sha256")!=selected.at("donor").at("sha256"));
- const auto probe=selected.at("probe").get<std::string>();
- REQUIRE(probe=="/opt/nvidia/libexec/mmltk-nccl-check");
- REQUIRE(artifacts.at(probe)==digest(probe));
- REQUIRE(selected.at("probe_sha256")==artifacts.at(probe));
- for (const auto* source:{"-1","0","1x","2147483648"}) {
-  const auto result=mmltk::testsupport::run_subprocess_capture_output({probe,source,"0","0"});
-  CHECK(result.exit_code==2);
+ const auto& selected = payload.at("nccl");
+ const auto lock = read(checkout() / "platform/gpu-dma/sources.lock.json");
+ CHECK(selected.at("sources") == lock.at("distributed_sha256"));
+ CHECK(selected.at("patch") == digest(checkout() / "platform/gpu-dma/patches/nccl-distributed.patch"));
+ CHECK(selected.at("donor").at("sha256") == lock.at("donor_sha256").at("/usr/lib/x86_64-linux-gnu/libnccl.so.2.32.6"));
+ CHECK(selected.at("sha256") != selected.at("donor").at("sha256"));
+ const auto probe = selected.at("probe").get<std::string>();
+ REQUIRE(probe == "/opt/nvidia/libexec/mmltk-nccl-check");
+ REQUIRE(artifacts.at(probe) == digest(probe));
+ REQUIRE(selected.at("probe_sha256") == artifacts.at(probe));
+ for (const auto* source : {"-1", "0", "1x", "2147483648"}) {
+  const auto result = mmltk::testsupport::run_subprocess_capture_output({probe, source, "0", "0"});
+  CHECK(result.exit_code == 2);
   CHECK(result.output_text.contains("invalid publication coordinates"));
  }
- const auto refused=mmltk::testsupport::run_subprocess_capture_output({probe,"10000","10001","0"});
- CHECK(refused.exit_code!=0);
+ const auto refused = mmltk::testsupport::run_subprocess_capture_output({probe, "10000", "10001", "0"});
+ CHECK(refused.exit_code != 0);
  CHECK(refused.output_text.contains("publication CHECK"));
- namespace process=mmltk::frameworks::process;
+ namespace process = mmltk::frameworks::process;
  try {
-  (void)process::run_captured_child_process("CUDA publication CHECK","validator",[&](int output,int errors) {
-   process::prepare_captured_output_child(output,errors);
-   (void)::kill(::getpid(),SIGSTOP);
-   ::execl(probe.c_str(),probe.c_str(),"0","1","0",nullptr);
-   process::fail_child_setup(errors,process::ChildSetupStage::Exec);
-  },{},std::chrono::milliseconds(200));
+  (void)process::run_captured_child_process("CUDA publication CHECK", "validator", [&](int output, int errors) {
+   process::prepare_captured_output_child(output, errors);
+   (void)::kill(::getpid(), SIGSTOP);
+   ::execl(probe.c_str(), probe.c_str(), "0", "1", "0", nullptr);
+   process::fail_child_setup(errors, process::ChildSetupStage::Exec);
+  }, {}, std::chrono::milliseconds(200));
   FAIL("a stopped publication child lacked a deadline");
- } catch(const process::CapturedChildAborted& failure) {
-  CHECK(failure.reason()==process::CapturedChildAbortReason::TimedOut);
- }
+ } catch (const process::CapturedChildAborted& failure) { CHECK(failure.reason() == process::CapturedChildAbortReason::TimedOut); }
  for (const auto* library : {"libtorch.so", "libtorch_cpu.so", "libtorch_cuda.so", "libcudart.so.13", "libnvinfer.so.11", "libnccl.so.2"}) {
   INFO(library);
   const auto close = [](void* handle) { ::dlclose(handle); };
@@ -548,10 +547,10 @@ TEST_CASE("the donor loader resolves its recorded Torch, CUDA, NCCL and TensorRT
   REQUIRE(::dlinfo(handle.get(), RTLD_DI_LINKMAP, &mapping) == 0);
   const auto file = fs::canonical(mapping->l_name);
   REQUIRE(artifacts.at(file.string()) == digest(file));
-  if (std::string_view(library)=="libnccl.so.2") {
-   REQUIRE(selected.at("path")==file.string());
-   CHECK(selected.at("sha256")==digest(file));
-   for (const auto* symbol : {"ncclMmltkPublicationCheck","ncclMmltkPublicationObserve","ncclMmltkWriteTail","ncclMmltkWriteRectangle"}) CHECK(::dlsym(handle.get(),symbol)!=nullptr);
+  if (std::string_view(library) == "libnccl.so.2") {
+   REQUIRE(selected.at("path") == file.string());
+   CHECK(selected.at("sha256") == digest(file));
+   for (const auto* symbol : {"ncclMmltkPublicationCheck", "ncclMmltkPublicationObserve", "ncclMmltkWriteTail", "ncclMmltkWriteRectangle"}) CHECK(::dlsym(handle.get(), symbol) != nullptr);
   }
  }
 }

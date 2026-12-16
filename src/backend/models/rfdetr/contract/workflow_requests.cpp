@@ -104,8 +104,7 @@ TrainingBatchPartition validate_train_placement(const TrainRequest& request) {
  const TrainingBatchPartition partition(request);
  const auto selected = partition.role();
  (void)training_execution_lanes(request);
- if (!frameworks::reflection::enum_contains(request.normalization) ||
-     (request.normalization == TrainingNormalization::AlternateCardGlobal && !selected.local_exchange()))
+ if (!frameworks::reflection::enum_contains(request.normalization) || (request.normalization == TrainingNormalization::AlternateCardGlobal && !selected.local_exchange()))
   throw std::invalid_argument("alternate-card-global requires paired workers with hierarchical transport");
  const auto ranks = training_devices(request);
  if (!frameworks::reflection::unique_nonnegative_identifiers(request.device_ids) || request.device_id < 0 || request.workers < 0)
@@ -116,51 +115,45 @@ TrainingBatchPartition validate_train_placement(const TrainRequest& request) {
  if (selected.paired()) {
   for (int rank = 0; rank < selected.world_size(); ++rank) {
    const TrainingWorkerRole role(request, rank);
-   if (ranks[rank] < 0 || ranks[rank] != ranks[role.first_rank()] || ranks.front() == ranks.back() ||
-       (!request.device_ids.empty() && request.device_ids[role.card()] != ranks[rank]))
+   if (ranks[rank] < 0 || ranks[rank] != ranks[role.first_rank()] || ranks.front() == ranks.back() || (!request.device_ids.empty() && request.device_ids[role.card()] != ranks[rank]))
     throw std::invalid_argument("worker devices must name each of the two selected GPUs twice, in device order");
   }
-  if (request.distributed_worker && ranks[request.distributed_rank] != request.device_id)
-   throw std::invalid_argument("inconsistent training worker coordinates");
+  if (request.distributed_worker && ranks[request.distributed_rank] != request.device_id) throw std::invalid_argument("inconsistent training worker coordinates");
  }
  if (!request.worker_plan.empty()) {
-  const auto allowed=request.distributed_worker || request.cpu_affinity.empty() ? std::vector<int>{} : common::system::parse_cpu_list(request.cpu_affinity);
+  const auto allowed = request.distributed_worker || request.cpu_affinity.empty() ? std::vector<int>{} : common::system::parse_cpu_list(request.cpu_affinity);
   std::vector<int> previous_mask;
   std::uint64_t budget{};
   for (int i = 0; i < selected.world_size(); ++i) {
    const TrainingWorkerRole role(request, i);
-   const auto& worker=request.worker_plan[i];
-   if (worker.rank != i || worker.world_size != role.world_size() || worker.local_rank != role.local_rank() ||
-       worker.worker_budget < 0 || worker.numa_node < 0 || worker.cpu_affinity.empty() || worker.gpu_uuid.empty() || worker.device_id < 0 ||
-       ((!request.distributed_worker || role.paired() || !request.device_ids.empty()) && worker.device_id != ranks[i]))
+   const auto& worker = request.worker_plan[i];
+   if (worker.rank != i || worker.world_size != role.world_size() || worker.local_rank != role.local_rank() || worker.worker_budget < 0 || worker.numa_node < 0 || worker.cpu_affinity.empty() ||
+       worker.gpu_uuid.empty() || worker.device_id < 0 || ((!request.distributed_worker || role.paired() || !request.device_ids.empty()) && worker.device_id != ranks[i]))
     throw std::invalid_argument("invalid resolved worker placement");
-   auto mask=common::system::parse_cpu_list(worker.cpu_affinity);
-   if ((!allowed.empty() && !std::ranges::includes(allowed,mask)) ||
-       (worker.local_rank && std::ranges::any_of(mask,[&](int cpu){return std::ranges::binary_search(previous_mask,cpu);})))
+   auto mask = common::system::parse_cpu_list(worker.cpu_affinity);
+   if ((!allowed.empty() && !std::ranges::includes(allowed, mask)) || (worker.local_rank && std::ranges::any_of(mask, [&](int cpu) { return std::ranges::binary_search(previous_mask, cpu); })))
     throw std::invalid_argument("worker affinity overlaps or exceeds its requested CPUs");
-   previous_mask=std::move(mask);
+   previous_mask = std::move(mask);
    if (!request.distributed_worker) {
-    const auto node=request.numa_nodes.empty()?request.numa_node:request.numa_nodes[role.card()];
-    if (node>=0 && worker.numa_node!=node) throw std::invalid_argument("worker contradicts selected NUMA node");
+    const auto node = request.numa_nodes.empty() ? request.numa_node : request.numa_nodes[role.card()];
+    if (node >= 0 && worker.numa_node != node) throw std::invalid_argument("worker contradicts selected NUMA node");
    }
-   budget+=static_cast<unsigned>(worker.worker_budget);
-   for (int j=0;j<i;++j) {
-    const auto& previous=request.worker_plan[j];
-    const bool same=role.same_card(j);
-    if ((worker.device_id==previous.device_id)!=same || (worker.gpu_uuid==previous.gpu_uuid)!=same ||
-        (same && (worker.numa_node!=previous.numa_node || worker.cpu_affinity==previous.cpu_affinity)))
+   budget += static_cast<unsigned>(worker.worker_budget);
+   for (int j = 0; j < i; ++j) {
+    const auto& previous = request.worker_plan[j];
+    const bool same = role.same_card(j);
+    if ((worker.device_id == previous.device_id) != same || (worker.gpu_uuid == previous.gpu_uuid) != same ||
+        (same && (worker.numa_node != previous.numa_node || worker.cpu_affinity == previous.cpu_affinity)))
      throw std::invalid_argument("inconsistent worker GPU identity");
    }
   }
-  if (budget>std::numeric_limits<int>::max()) throw std::invalid_argument("aggregate worker budget exceeds limits");
-  for (const auto& worker:request.worker_plan)
-   if (worker.worker_budget != TrainingWorkerRole(request, worker.rank).worker_budget(static_cast<int>(budget)))
-    throw std::invalid_argument("worker budget differs from rank partition");
-  if (!request.distributed_worker && budget!=static_cast<std::uint64_t>(request.workers))
-   throw std::invalid_argument("worker budgets differ from the saved launch");
+  if (budget > std::numeric_limits<int>::max()) throw std::invalid_argument("aggregate worker budget exceeds limits");
+  for (const auto& worker : request.worker_plan)
+   if (worker.worker_budget != TrainingWorkerRole(request, worker.rank).worker_budget(static_cast<int>(budget))) throw std::invalid_argument("worker budget differs from rank partition");
+  if (!request.distributed_worker && budget != static_cast<std::uint64_t>(request.workers)) throw std::invalid_argument("worker budgets differ from the saved launch");
   if (request.distributed_worker) {
-   const auto& local=request.worker_plan[request.distributed_rank];
-   if (local.device_id!=request.device_id || local.worker_budget!=request.workers || local.cpu_affinity!=request.cpu_affinity || local.numa_node!=request.numa_node)
+   const auto& local = request.worker_plan[request.distributed_rank];
+   if (local.device_id != request.device_id || local.worker_budget != request.workers || local.cpu_affinity != request.cpu_affinity || local.numa_node != request.numa_node)
     throw std::invalid_argument("rank-local request differs from agreed placement");
   }
  }
@@ -222,28 +215,30 @@ void migrate_train_request_record(nlohmann::json& record) {
  if (!record.is_object()) throw std::invalid_argument("training request must be an object");
  const data::DataLoadingOptions defaults{};
  using frameworks::reflection::materialized_member_name;
- const auto complete=[&]<auto Field>(auto value) {
-  constexpr auto key=materialized_member_name<Field>();
-  if (!record.contains(key)) record[key]=std::move(value);
+ const auto complete = [&]<auto Field>(auto value) {
+  constexpr auto key = materialized_member_name<Field>();
+  if (!record.contains(key)) record[key] = std::move(value);
  };
  complete.operator()<&TrainRequest::worker_devices>(nlohmann::json::array());
  complete.operator()<&TrainRequest::worker_plan>(nlohmann::json::array());
  complete.operator()<&TrainRequest::transport>(frameworks::reflection::enum_name(TrainRequest{}.transport));
  const TrainingBatchPolicy policy;
  frameworks::reflection::visit_materialized_members<TrainingBatchPolicy>([&]<class Field>(const auto&) {
-  const auto& value=policy.*Field::pointer;
-  if constexpr (std::is_enum_v<typename Field::member_type>) complete.operator()<Field::pointer>(frameworks::reflection::enum_name(value));
-  else complete.operator()<Field::pointer>(value);
+  const auto& value = policy.*Field::pointer;
+  if constexpr (std::is_enum_v<typename Field::member_type>)
+   complete.operator()<Field::pointer>(frameworks::reflection::enum_name(value));
+  else
+   complete.operator()<Field::pointer>(value);
  });
- auto preference=defaults.legacy_preference;
- if (const auto legacy=record.find("h2d_dataloader"); legacy!=record.end()) {
+ auto preference = defaults.legacy_preference;
+ if (const auto legacy = record.find("h2d_dataloader"); legacy != record.end()) {
   if (!legacy->is_boolean()) throw std::invalid_argument("historical h2d_dataloader must be Boolean");
-  preference=data::legacy_transfer(legacy->get<bool>());
+  preference = data::legacy_transfer(legacy->get<bool>());
   record.erase(legacy);
  }
  using frameworks::reflection::enum_name;
- if (!record.contains("legacy_preference")) record["legacy_preference"]=enum_name(preference);
- if (!record.contains("source_transfer")) record["source_transfer"]=enum_name(defaults.source_transfer);
+ if (!record.contains("legacy_preference")) record["legacy_preference"] = enum_name(preference);
+ if (!record.contains("source_transfer")) record["source_transfer"] = enum_name(defaults.source_transfer);
  if (auto deployment = record.find("deployment"); deployment != record.end()) migrate_deployment_record(*deployment);
  if (const auto legacy = record.find("validation_loss"); legacy != record.end()) {
   if (!legacy->is_boolean()) throw std::invalid_argument("historical validation_loss must be boolean");
@@ -272,22 +267,22 @@ TrainRequest reusable_train_request(TrainRequest request, const TrainRequest* or
   request.numa_nodes.clear();
   request.device_ids.reserve(cards);
   request.numa_nodes.reserve(cards);
-  request.workers=0;
+  request.workers = 0;
   request.cpu_affinity.clear();
   // Validation established one local rank zero per card, in device order.
-  for (const auto& worker:request.worker_plan) {
-   if (worker.local_rank==0) {
+  for (const auto& worker : request.worker_plan) {
+   if (worker.local_rank == 0) {
     request.device_ids.push_back(worker.device_id);
     request.numa_nodes.push_back(worker.numa_node);
    }
-   if (worker.worker_budget>std::numeric_limits<int>::max()-request.workers) throw std::overflow_error("worker budget overflows");
-   request.workers+=worker.worker_budget;
+   if (worker.worker_budget > std::numeric_limits<int>::max() - request.workers) throw std::overflow_error("worker budget overflows");
+   request.workers += worker.worker_budget;
   }
-  request.numa_node=-1;
-  request.device_id=request.device_ids.front();
-  request.distributed_worker=false;
-  request.distributed_world_size=1;
-  request.distributed_rank=0;
+  request.numa_node = -1;
+  request.device_id = request.device_ids.front();
+  request.distributed_worker = false;
+  request.distributed_world_size = 1;
+  request.distributed_rank = 0;
   request.distributed_store_path.clear();
  }
  request.encoder_weights_path.clear();

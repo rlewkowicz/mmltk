@@ -24,9 +24,7 @@ namespace fs = std::filesystem;
 namespace sys = common::system;
 using sys::read_kernel_value;
 namespace {
-bool supported_card(const fs::path& usb) {
- return read_kernel_value(usb/"idVendor")=="0fd9" && read_kernel_value(usb/"idProduct")=="009b";
-}
+bool supported_card(const fs::path& usb) { return read_kernel_value(usb / "idVendor") == "0fd9" && read_kernel_value(usb / "idProduct") == "009b"; }
 std::vector<int> policy_cpus(const fs::path& control) {
  auto text = read_kernel_value(control);
  std::ranges::replace(text, ' ', ',');
@@ -192,44 +190,43 @@ private:
 // enumeration and the selected card's ENOLINK can establish absence.
 export std::optional<fs::path> capture_card() {
  std::optional<fs::path> selected;
- bool scanned=false;
- for (const auto& item:fs::directory_iterator("/sys/bus/usb/devices")) {
+ bool scanned = false;
+ for (const auto& item : fs::directory_iterator("/sys/bus/usb/devices")) {
   if (item.path().filename().string().contains(':')) continue;
-  const auto usb=fs::canonical(item.path());
-  if (!fs::is_regular_file(usb/"idVendor") || !fs::is_regular_file(usb/"idProduct"))
-   throw ToolError("incomplete USB device inventory");
-  scanned=true;
+  const auto usb = fs::canonical(item.path());
+  if (!fs::is_regular_file(usb / "idVendor") || !fs::is_regular_file(usb / "idProduct")) throw ToolError("incomplete USB device inventory");
+  scanned = true;
   if (!supported_card(usb)) continue;
   if (selected) throw ToolError("ambiguous physical capture card inventory");
-  selected=usb;
+  selected = usb;
  }
  if (!scanned) throw ToolError("empty USB device inventory");
  return selected;
 }
 export json capture_prerequisite() {
- json evidence{{"physical_usb_measured",false},{"camera_qualified",false}};
- const auto card=capture_card();
+ json evidence{{"physical_usb_measured", false}, {"camera_qualified", false}};
+ const auto card = capture_card();
  if (!card) {
-  evidence["absence"]="supported USB device absent from complete USB inventory";
+  evidence["absence"] = "supported USB device absent from complete USB inventory";
   return evidence;
  }
- evidence["port"]=card->filename().string();
- for (const auto& item:fs::directory_iterator("/sys/class/video4linux")) {
-  if (fs::canonical(item.path()/"device").parent_path()!=*card) continue;
-  const auto path=fs::path("/dev")/item.path().filename();
-  FileDescriptor file(::open(path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
+ evidence["port"] = card->filename().string();
+ for (const auto& item : fs::directory_iterator("/sys/class/video4linux")) {
+  if (fs::canonical(item.path() / "device").parent_path() != *card) continue;
+  const auto path = fs::path("/dev") / item.path().filename();
+  FileDescriptor file(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
   v4l2_capability caps{};
   struct stat info{};
-  if (file.get()<0 || ::fstat(file.get(),&info) || !S_ISCHR(info.st_mode) ||
-      fs::canonical(fs::path("/sys/dev/char")/std::format("{}:{}",major(info.st_rdev),minor(info.st_rdev)))!=fs::canonical(item.path()) ||
-      ::ioctl(file.get(),VIDIOC_QUERYCAP,&caps)<0) throw ToolError("cannot inspect selected camera "+path.string());
-  if (!(caps.device_caps&V4L2_CAP_VIDEO_CAPTURE)) continue;
+  if (file.get() < 0 || ::fstat(file.get(), &info) || !S_ISCHR(info.st_mode) ||
+      fs::canonical(fs::path("/sys/dev/char") / std::format("{}:{}", major(info.st_rdev), minor(info.st_rdev))) != fs::canonical(item.path()) || ::ioctl(file.get(), VIDIOC_QUERYCAP, &caps) < 0)
+   throw ToolError("cannot inspect selected camera " + path.string());
+  if (!(caps.device_caps & V4L2_CAP_VIDEO_CAPTURE)) continue;
   v4l2_dv_timings timing{};
-  evidence["camera"]=path.string();
-  if (::ioctl(file.get(),VIDIOC_QUERY_DV_TIMINGS,&timing)<0) {
-   if (errno!=ENOLINK) throw std::system_error(errno,std::generic_category(),"query active HDMI timing");
-   evidence["absence"]="VIDIOC_QUERY_DV_TIMINGS returned ENOLINK";
-  } else if (timing.type!=V4L2_DV_BT_656_1120 || !timing.bt.width || !timing.bt.height || !timing.bt.pixelclock)
+  evidence["camera"] = path.string();
+  if (::ioctl(file.get(), VIDIOC_QUERY_DV_TIMINGS, &timing) < 0) {
+   if (errno != ENOLINK) throw std::system_error(errno, std::generic_category(), "query active HDMI timing");
+   evidence["absence"] = "VIDIOC_QUERY_DV_TIMINGS returned ENOLINK";
+  } else if (timing.type != V4L2_DV_BT_656_1120 || !timing.bt.width || !timing.bt.height || !timing.bt.pixelclock)
    throw ToolError("invalid active HDMI timing");
   return evidence;
  }
@@ -264,7 +261,7 @@ public:
  bool publish(auto write) noexcept { return controls.publish(write); }
  void apply(bool observe) {
   controls.observe(observe);
-  if (env("MMLTK_CAPTURE_ORDINARY")=="1") return;
+  if (env("MMLTK_CAPTURE_ORDINARY") == "1") return;
   const fs::path cpu_root("/sys/devices/system/cpu");
   std::set<fs::path> domains;
   for (int cpu : placement_.reserved) {
@@ -351,8 +348,7 @@ public:
   const auto camera = fs::canonical(number);
   FileDescriptor video_identity(::open(camera.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
   const bool direct = request.usb.direct();
-  if (request.usb.kernel_session && (!direct || request.role!=sys::CaptureWorkerRole::Readiness ||
-      env("MMLTK_CAPTURE_KERNEL_SESSION")!="1"))
+  if (request.usb.kernel_session && (!direct || request.role != sys::CaptureWorkerRole::Readiness || env("MMLTK_CAPTURE_KERNEL_SESSION") != "1"))
    throw ToolError("USB DMA session was not selected for this supervised readiness owner");
   if (fs::canonical(camera / "subsystem").filename() != (direct ? "usb" : "video4linux")) throw ToolError("capture file subsystem differs from selected transport");
   auto usb = camera;
@@ -376,7 +372,7 @@ public:
   if (video_identity.get() < 0 || usb_identity.get() < 0 || !connected() || !fs::equivalent(number, pin(video_identity.get())) || !fs::equivalent(usb, pin(usb_identity.get())))
    throw ToolError("opened capture interface disappeared or was replaced");
   if (!gpu_.empty()) {
-   if (direct != direct_ || function_.kernel_session!=request.usb.kernel_session || (direct && (function_.control != request.usb.control || function_.stream != request.usb.stream)) ||
+   if (direct != direct_ || function_.kernel_session != request.usb.kernel_session || (direct && (function_.control != request.usb.control || function_.stream != request.usb.stream)) ||
        ::syscall(SYS_kcmp, ::getpid(), ::getpid(), KCMP_FILE, static_cast<unsigned long>(opened), static_cast<unsigned long>(camera_.get())) != 0 || gpu_ != gpu ||
        !fs::equivalent(pin(usb_identity_.get()), pin(usb_identity.get())) || !fs::equivalent(pin(video_identity_.get()), pin(video_identity.get())))
     throw ToolError("capture worker device ownership differs");
@@ -405,12 +401,14 @@ public:
     facts["usb_stream_interface"] = function_.stream;
    }
    facts["controller"] = pci.filename().string();
-   facts["uvc_completion"] = request.usb.kernel_session ? "supervised xHCI DMA-BUF completion" : direct ? "usbfs bulk request reaped by readiness worker" : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
+   facts["uvc_completion"] = request.usb.kernel_session ? "supervised xHCI DMA-BUF completion"
+                             : direct                   ? "usbfs bulk request reaped by readiness worker"
+                                                        : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
    facts["gpu_pci"] = gpu;
    facts["usb_device"] = usb.filename().string();
    facts["gpu_application_clocks_mhz"] = nullptr;
   });
-  if (env("MMLTK_CAPTURE_ORDINARY")=="1") return;
+  if (env("MMLTK_CAPTURE_ORDINARY") == "1") return;
   controls.set(Device, pin(usb_identity_.get()) / "power/control", "on", [&] {
    if (!connected() || !fs::equivalent(number, pin(video_identity_.get()))) throw ToolError("opened capture device lost during power admission");
   });
@@ -464,8 +462,7 @@ public:
    session.reset(::open(USB_VRAM_NODE, O_RDWR | O_CLOEXEC | O_NOFOLLOW));
    if (session.get() < 0) throw std::system_error(errno, std::generic_category(), "open supervised USB DMA producer");
    struct stat node{};
-   if (::fstat(session.get(), &node) || !S_ISCHR(node.st_mode) ||
-       read_kernel_value("/sys/class/misc/mmltk-usb-vram/dev") != std::format("{}:{}", major(node.st_rdev), minor(node.st_rdev)))
+   if (::fstat(session.get(), &node) || !S_ISCHR(node.st_mode) || read_kernel_value("/sys/class/misc/mmltk-usb-vram/dev") != std::format("{}:{}", major(node.st_rdev), minor(node.st_rdev)))
     throw ToolError("USB DMA producer endpoint changed");
   }
   // Client closed its original V4L2 fd between Enter and Ready. Drop every
@@ -481,8 +478,16 @@ public:
   }, [&] {
    if (!function_.kernel_session) return claim_stream(camera_.get());
    const auto usb = fs::path("/proc/self/fd") / std::to_string(usb_identity_.get());
-   usb_vram_binding binding{.abi=USB_VRAM_ABI, .bus=static_cast<unsigned>(std::stoul(read_kernel_value(usb/"busnum"))),
-     .device=static_cast<unsigned>(std::stoul(read_kernel_value(usb/"devnum"))), .control=function_.control, .stream=function_.stream};
+   usb_vram_binding binding{
+    .abi = USB_VRAM_ABI,
+    .bus = static_cast<unsigned>(std::stoul(read_kernel_value(usb / "busnum"))),
+    .device = static_cast<unsigned>(std::stoul(read_kernel_value(usb / "devnum"))),
+    .control = function_.control,
+    .stream = function_.stream,
+    .endpoint = 0,
+    .reserved = 0,
+    .gpu_pci = {}
+   };
    if (gpu_.size() >= sizeof(binding.gpu_pci)) throw ToolError("USB DMA device address too long");
    gpu_.copy(binding.gpu_pci, gpu_.size());
    if (::ioctl(session.get(), USB_VRAM_BIND, &binding) < 0) throw std::system_error(errno, std::generic_category(), "claim selected USB DMA interface");
@@ -583,8 +588,7 @@ private:
  // Restoration is armed for every previously bound video interface before
  // the first disconnect, since disconnecting the VC can also unbind the VS.
  void prepare_video(const sys::CapturePlacementRequest& request, int thread, const fs::path& usb) {
-  if (!supported_card(usb) || request.usb.control == request.usb.stream)
-   throw ToolError("unsupported direct video function");
+  if (!supported_card(usb) || request.usb.control == request.usb.stream) throw ToolError("unsupported direct video function");
   FileDescriptor selected(static_cast<int>(::syscall(SYS_pidfd_getfd, thread, request.usb.selected_video_fd, 0)));
   struct stat info{};
   v4l2_capability capability{};

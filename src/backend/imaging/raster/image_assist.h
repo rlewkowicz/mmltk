@@ -77,7 +77,7 @@ struct AssistImage {
  std::size_t pitch_bytes{}, allocation_bytes{};
  VisualExtent extent{};
  VisualRegion crop{};
- AssistPixelFormat format=AssistPixelFormat::Bgr8;
+ AssistPixelFormat format = AssistPixelFormat::Bgr8;
  int device{};
  std::uintptr_t ready_event{};
  AssistLease custody;

@@ -88,47 +88,47 @@ TEST_CASE("training child carries the complete canonical request including topol
  value.distributed_store_path = "/tmp/distributed-store";
  CHECK(child_request(value) == value);
 }
-TEST_CASE("training child and Resume retain the complete repeated worker plan","[gui][train_command][dma_distributed]") {
- auto value=request();
- value.device_ids={3,1};
- value.worker_devices={3,3,1,1};
- value.batch_size=8;
- value.workers=6;
- value.worker_plan={{0,4,3,2,0,0,"GPU-A","1"},{1,4,3,2,0,1,"GPU-A","2"},{2,4,1,1,1,0,"GPU-B","3"},{3,4,1,1,1,1,"GPU-B","4"}};
- value.transport=r::TrainingTransport::VulkanTransfer;
- value.rank_batches={3,3,1,1};
- value.rank_caps={4,4,2,2};
- value.normalization=r::TrainingNormalization::AlternateCardGlobal;
- value.execution_lanes=1;
- value.desktop_reserve_mib=768;
- value.automatic_batches=true;
- CHECK(child_request(value)==value);
- auto prior=nlohmann::json::parse(r::encode_train_request_json(value));
- const auto complete=prior;
+TEST_CASE("training child and Resume retain the complete repeated worker plan", "[gui][train_command][dma_distributed]") {
+ auto value = request();
+ value.device_ids = {3, 1};
+ value.worker_devices = {3, 3, 1, 1};
+ value.batch_size = 8;
+ value.workers = 6;
+ value.worker_plan = {{0, 4, 3, 2, 0, 0, "GPU-A", "1"}, {1, 4, 3, 2, 0, 1, "GPU-A", "2"}, {2, 4, 1, 1, 1, 0, "GPU-B", "3"}, {3, 4, 1, 1, 1, 1, "GPU-B", "4"}};
+ value.transport = r::TrainingTransport::VulkanTransfer;
+ value.rank_batches = {3, 3, 1, 1};
+ value.rank_caps = {4, 4, 2, 2};
+ value.normalization = r::TrainingNormalization::AlternateCardGlobal;
+ value.execution_lanes = 1;
+ value.desktop_reserve_mib = 768;
+ value.automatic_batches = true;
+ CHECK(child_request(value) == value);
+ auto prior = nlohmann::json::parse(r::encode_train_request_json(value));
+ const auto complete = prior;
  const r::TrainingBatchPolicy defaults;
  mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
   const std::string key(field.member_name);
-  auto missing=complete;
-  REQUIRE(missing.erase(key)==1);
-  auto expected=value;
-  expected.*Field::pointer=defaults.*Field::pointer;
-  CHECK(r::decode_train_request_json(missing.dump())==expected);
+  auto missing = complete;
+  REQUIRE(missing.erase(key) == 1);
+  auto expected = value;
+  expected.*Field::pointer = defaults.*Field::pointer;
+  CHECK(r::decode_train_request_json(missing.dump()) == expected);
   prior.erase(key);
  });
  prior.erase("worker_devices");
  prior.erase("worker_plan");
  prior.erase("transport");
- const auto migrated=r::decode_train_request_json(prior.dump());
+ const auto migrated = r::decode_train_request_json(prior.dump());
  CHECK(migrated.worker_plan.empty());
  CHECK(migrated.worker_devices.empty());
- CHECK(migrated.transport==r::TrainingTransport::Ordinary);
+ CHECK(migrated.transport == r::TrainingTransport::Ordinary);
  CHECK(migrated.rank_batches.empty());
  CHECK(migrated.rank_caps.empty());
  CHECK_FALSE(migrated.automatic_batches);
- CHECK(migrated.execution_lanes==0);
- CHECK(migrated.desktop_reserve_mib==512);
- CHECK(migrated.normalization==r::TrainingNormalization::Global);
- CHECK(migrated.device_ids==value.device_ids);
+ CHECK(migrated.execution_lanes == 0);
+ CHECK(migrated.desktop_reserve_mib == 512);
+ CHECK(migrated.normalization == r::TrainingNormalization::Global);
+ CHECK(migrated.device_ids == value.device_ids);
 }
 TEST_CASE("every optimizer recipe retains complete JSON command and checkpoint configuration values", "[gui][train_command]") {
  namespace reflection = mmltk::frameworks::reflection;
@@ -347,15 +347,15 @@ TEST_CASE("scratch launch handoff and legacy request migration retain strict sou
  CHECK(published.from_scratch);
  CHECK(published.resume_path.empty());
  auto legacy = nlohmann::json::parse(r::encode_train_request_json(request()));
- for (const bool h2d:{true,false}) {
-  auto old=legacy;
+ for (const bool h2d : {true, false}) {
+  auto old = legacy;
   old.erase("source_transfer");
   old.erase("legacy_preference");
-  old["h2d_dataloader"]=h2d;
-  const auto migrated=r::decode_train_request_json(old.dump());
-  CHECK(migrated.source_transfer==mmltk::backend::data::SourceTransfer::Auto);
-  CHECK(migrated.legacy_preference==mmltk::backend::data::legacy_transfer(h2d));
-  CHECK(child_request(migrated)==migrated);
+  old["h2d_dataloader"] = h2d;
+  const auto migrated = r::decode_train_request_json(old.dump());
+  CHECK(migrated.source_transfer == mmltk::backend::data::SourceTransfer::Auto);
+  CHECK(migrated.legacy_preference == mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(child_request(migrated) == migrated);
  }
  legacy.erase("deployment");
  legacy.erase("from_scratch");

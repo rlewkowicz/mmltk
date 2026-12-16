@@ -3795,12 +3795,11 @@ void test_bootstrap_atomic_publication_concurrency_and_spaces() {
  HAS(forwarded.out, "lib/gcc-16.2");
  EQ(support::run(command, options).exit_code, 0);
  EQ(support::lines(support::read_text(calls)).size(), 1U);
- for (const auto* dependency : {
-       "src/common/io/socket_message.h", "src/common/types/container_utils.h", "src/common/system/cpu_affinity.h", "src/common/system/cpu_partition.h", "src/common/system/numa_topology.h",
-       "src/common/system/dma_setup.cpp", "src/common/system/dma_setup.h", "src/common/system/dma_storage.cpp", "src/common/system/dma_storage.h",
-       "src/common/system/pcie_path.h", "src/frameworks/reflection/declaration_annotations.h", "src/frameworks/reflection/field_policy.h",
-       "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h", "src/frameworks/reflection/reflected_declarations.h",
-       "src/frameworks/reflection/reflected_field_policy.h", "src/frameworks/reflection/reflection_metadata.h"})
+ for (const auto* dependency :
+  {"src/common/io/socket_message.h", "src/common/types/container_utils.h", "src/common/system/cpu_affinity.h", "src/common/system/cpu_partition.h", "src/common/system/numa_topology.h",
+   "src/common/system/dma_setup.cpp", "src/common/system/dma_setup.h", "src/common/system/dma_storage.cpp", "src/common/system/dma_storage.h", "src/common/system/pcie_path.h",
+   "src/frameworks/reflection/declaration_annotations.h", "src/frameworks/reflection/field_policy.h", "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h",
+   "src/frameworks/reflection/reflected_declarations.h", "src/frameworks/reflection/reflected_field_policy.h", "src/frameworks/reflection/reflection_metadata.h"})
   CHECK(std::ranges::contains(f.fingerprint_inputs, dependency));
  for (const auto& input : f.fingerprint_inputs) {
   const auto copy = root / input;
@@ -4952,58 +4951,57 @@ void test_triage_parse_damage_is_bounded_evidence_and_strict_remains_strict() {
 }
 void test_compiler_device_scope() {
  support::TemporaryDirectory fixture;
- const auto dir=fs::canonical(fixture.path());
- const auto volume=dir/"volume";
+ const auto dir = fs::canonical(fixture.path());
+ const auto volume = dir / "volume";
  fs::create_directory(volume);
- fs::create_directory_symlink(volume,dir/"alias");
- namespace dma=support::dma;
- const auto project=[&](Strings input) {
-  Strings endpoints,output;
-  for (std::size_t i=0;i<input.size();++i)
-   if (!dma::project_destination(input,i,dir,dma::compiler_role(input),endpoints,output)) output.push_back(input[i]);
+ fs::create_directory_symlink(volume, dir / "alias");
+ namespace dma = support::dma;
+ const auto project = [&](Strings input) {
+  Strings endpoints, output;
+  for (std::size_t i = 0; i < input.size(); ++i)
+   if (!dma::project_destination(input, i, dir, dma::compiler_role(input), endpoints, output)) output.push_back(input[i]);
   CHECK(endpoints.empty());
   return output;
  };
- const auto mapped="/host"+volume.string();
- for (auto role:std::vector<Strings>{{"compile"},{"migrate"},{"rfdetr","compile"}}) {
-  Strings args{"--log-dir","logs","--log-level=debug"};
-  args.insert(args.end(),role.begin(),role.end());
-  args.insert(args.end(),{"--shard-destination","volume","--shard-destination="+mapped,"--shard-destination",volume.string()});
-  auto expected=args;
-  expected.back()=expected.at(expected.size()-4)=mapped;
-  EQ(project(args),expected);
+ const auto mapped = "/host" + volume.string();
+ for (auto role : std::vector<Strings>{{"compile"}, {"migrate"}, {"rfdetr", "compile"}}) {
+  Strings args{"--log-dir", "logs", "--log-level=debug"};
+  args.insert(args.end(), role.begin(), role.end());
+  args.insert(args.end(), {"--shard-destination", "volume", "--shard-destination=" + mapped, "--shard-destination", volume.string()});
+  auto expected = args;
+  expected.back() = expected.at(expected.size() - 4) = mapped;
+  EQ(project(args), expected);
  }
- raises<support::ToolError>([&]{ project({"predict","--shard-destination","volume"}); },"compilation command");
- raises<support::ToolError>([&]{ project({"compile","--shard-destination=alias"}); },"aliased");
- raises<support::ToolError>([&]{ project({"compile","--shard-destination"}); },"missing");
+ raises<support::ToolError>([&] { project({"predict", "--shard-destination", "volume"}); }, "compilation command");
+ raises<support::ToolError>([&] { project({"compile", "--shard-destination=alias"}); }, "aliased");
+ raises<support::ToolError>([&] { project({"compile", "--shard-destination"}); }, "missing");
  const auto rejected_profile = [&](std::string_view reason) {
   EQ(dma::optional_profile(dir), J::array());
-  raises<std::runtime_error>([&]{ static_cast<void>(dma::dataset_profile(dir)); }, reason);
+  raises<std::runtime_error>([&] { static_cast<void>(dma::dataset_profile(dir)); }, reason);
  };
  rejected_profile("Storage profile unavailable");
  const auto profile = dir / "platform/gpu-dma/storage-layout.json";
  fs::create_directories(profile.parent_path());
  support::write_json(profile, {{"devices", J::array({{{"compile_directory", (dir / "alias").string()}}})}});
  rejected_profile("Missing, aliased or unwritable tensor directory");
- const mmltk::common::system::DmaVolume storage{
-  .directory = "/host/drive one/tensors", .uuid = "01234567-89ab-cdef-0123-456789abcdef", .available = std::numeric_limits<std::uint64_t>::max()};
+ const mmltk::common::system::DmaVolume storage{.directory = "/host/drive one/tensors", .uuid = "01234567-89ab-cdef-0123-456789abcdef", .available = std::numeric_limits<std::uint64_t>::max()};
  const auto row = dma::volume_row(storage);
  CHECK(row.at("available").is_number_unsigned());
  EQ(row.dump(), R"({"directory":"/host/drive one/tensors","uuid":"01234567-89ab-cdef-0123-456789abcdef","available":18446744073709551615})");
- for (unsigned role=0;role<3;++role) {
+ for (unsigned role = 0; role < 3; ++role) {
   Strings args;
-  mmltk::container_commands::compiler_devices(args,role!=0,role==2,{"/dev/selected"},true);
-  const auto has=[&](std::string_view item){return std::ranges::contains(args,item);};
+  mmltk::container_commands::compiler_devices(args, role != 0, role == 2, {"/dev/selected"}, true);
+  const auto has = [&](std::string_view item) { return std::ranges::contains(args, item); };
   CHECK(has("ALL") && has("no-new-privileges") && has("/dev/selected:/dev/selected:rw"));
   FALSE(has("--privileged") || has("SYS_ADMIN"));
-  EQ(has("SYS_PTRACE"),role==2);
-  EQ(has("c 81:* rw"),role!=0);
-  EQ(has("/proc/irq:/proc/irq:rw"),role==2);
-  for (const auto& arg:args) FALSE(arg.starts_with("b ") || arg.starts_with("c 10:*") || arg.contains("nvme-admit"));
+  EQ(has("SYS_PTRACE"), role == 2);
+  EQ(has("c 81:* rw"), role != 0);
+  EQ(has("/proc/irq:/proc/irq:rw"), role == 2);
+  for (const auto& arg : args) FALSE(arg.starts_with("b ") || arg.starts_with("c 10:*") || arg.contains("nvme-admit"));
  }
 }
 constexpr Case cases[]{
- {"NativeToolTests.test_compiler_device_scope",test_compiler_device_scope},
+ {"NativeToolTests.test_compiler_device_scope", test_compiler_device_scope},
  {"NativeToolTests.test_bootstrap_atomic_publication_concurrency_and_spaces", test_bootstrap_atomic_publication_concurrency_and_spaces},
  {"NativeToolTests.test_tools_tidy_grouped_selection_and_module_resume", test_tools_tidy_grouped_selection_and_module_resume},
  {"NativeToolTests.test_tools_tidy_waits_for_bootstrap_database_publication", test_tools_tidy_waits_for_bootstrap_database_publication},

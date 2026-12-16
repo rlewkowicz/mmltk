@@ -9,70 +9,68 @@
 namespace mmltk::backend::models::rfdetr {
 namespace torch_cuda = mmltk::backend::ml::cuda;
 TrainingWindowSampler::Counters TrainingWindowSampler::counters() const {
- const auto stats=c10::cuda::CUDACachingAllocator::getDeviceStats(torch_cuda::checked_device_index(device_));
- const auto index=static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
- const auto pinned=at::getHostAllocator(at::kCUDA)->get_stats();
- return {stats.allocation[index].allocated,stats.segment[index].allocated,pinned.active_requests.allocated,pinned.num_host_alloc};
+ const auto stats = c10::cuda::CUDACachingAllocator::getDeviceStats(torch_cuda::checked_device_index(device_));
+ const auto index = static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
+ const auto pinned = at::getHostAllocator(at::kCUDA)->get_stats();
+ return {stats.allocation[index].allocated, stats.segment[index].allocated, pinned.active_requests.allocated, pinned.num_host_alloc};
 }
-void TrainingWindowSampler::drain() const {
- torch_cuda::getCurrentCUDAStream(torch_cuda::checked_device_index(device_)).synchronize();
-}
-TrainingWindowSampler::TrainingWindowSampler(int device,TrainingRunObservation& sink):device_(device),sink_(sink) {
+void TrainingWindowSampler::drain() const { torch_cuda::getCurrentCUDAStream(torch_cuda::checked_device_index(device_)).synchronize(); }
+TrainingWindowSampler::TrainingWindowSampler(int device, TrainingRunObservation& sink) : device_(device), sink_(sink) {
  c10::cuda::CUDACachingAllocator::resetPeakStats(torch_cuda::checked_device_index(device_));
  sample_memory();
 }
 void TrainingWindowSampler::sample_memory() {
- std::size_t free{},total{};
- if (cudaMemGetInfo(&free,&total)==cudaSuccess) sink_.sampled_card_used_bytes=std::max<std::uint64_t>(sink_.sampled_card_used_bytes,total-free);
- const auto stats=c10::cuda::CUDACachingAllocator::getDeviceStats(torch_cuda::checked_device_index(device_));
- const auto index=static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
- sink_.allocator_reserved_peak_bytes=std::max<std::uint64_t>(sink_.allocator_reserved_peak_bytes,stats.reserved_bytes[index].peak);
+ std::size_t free{}, total{};
+ if (cudaMemGetInfo(&free, &total) == cudaSuccess) sink_.sampled_card_used_bytes = std::max<std::uint64_t>(sink_.sampled_card_used_bytes, total - free);
+ const auto stats = c10::cuda::CUDACachingAllocator::getDeviceStats(torch_cuda::checked_device_index(device_));
+ const auto index = static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
+ sink_.allocator_reserved_peak_bytes = std::max<std::uint64_t>(sink_.allocator_reserved_peak_bytes, stats.reserved_bytes[index].peak);
 }
 void TrainingWindowSampler::start_epoch() {
- first_=sink_.attempts;
- images_=sink_.images;
- updates_=sink_.successful_updates;
- epoch_=std::chrono::steady_clock::now();
+ first_ = sink_.attempts;
+ images_ = sink_.images;
+ updates_ = sink_.successful_updates;
+ epoch_ = std::chrono::steady_clock::now();
 }
 void TrainingWindowSampler::start_attempt() {
- if (sink_.attempts<TrainingRunObservation::warmup || started_!=std::chrono::steady_clock::time_point{}) return;
+ if (sink_.attempts < TrainingRunObservation::warmup || started_ != std::chrono::steady_clock::time_point{}) return;
  drain();
- before_=counters();
- started_=std::chrono::steady_clock::now();
- sink_.warm_intervals.push_back({.first_attempt=sink_.attempts});
+ before_ = counters();
+ started_ = std::chrono::steady_clock::now();
+ sink_.warm_intervals.push_back({.first_attempt = sink_.attempts});
 }
-void TrainingWindowSampler::complete_attempt(std::uint64_t images,bool successful) {
+void TrainingWindowSampler::complete_attempt(std::uint64_t images, bool successful) {
  ++sink_.attempts;
- sink_.successful_updates+=successful;
- sink_.images+=images;
- if (sink_.attempts==1) {
+ sink_.successful_updates += successful;
+ sink_.images += images;
+ if (sink_.attempts == 1) {
   drain();
-  sink_.first_attempt_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-epoch_).count();
+  sink_.first_attempt_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - epoch_).count();
   sample_memory();
  }
- if (started_==std::chrono::steady_clock::time_point{}) return;
- auto& interval=sink_.warm_intervals.back();
- interval.images+=images;
- interval.updates+=successful;
+ if (started_ == std::chrono::steady_clock::time_point{}) return;
+ auto& interval = sink_.warm_intervals.back();
+ interval.images += images;
+ interval.updates += successful;
 }
 void TrainingWindowSampler::finish_epoch() {
  using namespace std::chrono;
  drain();
- const auto ns=[](steady_clock::time_point stamp){ return duration_cast<nanoseconds>(stamp.time_since_epoch()).count(); };
- const auto finished=ns(steady_clock::now());
- sink_.epochs.push_back({first_,sink_.attempts,sink_.images-images_,sink_.successful_updates-updates_,ns(epoch_),finished});
+ const auto ns = [](steady_clock::time_point stamp) { return duration_cast<nanoseconds>(stamp.time_since_epoch()).count(); };
+ const auto finished = ns(steady_clock::now());
+ sink_.epochs.push_back({first_, sink_.attempts, sink_.images - images_, sink_.successful_updates - updates_, ns(epoch_), finished});
  sample_memory();
- if (started_==steady_clock::time_point{}) return;
- auto& interval=sink_.warm_intervals.back();
- interval.past_attempt=sink_.attempts;
- interval.start_ns=ns(started_);
- interval.finish_ns=finished;
- const auto end=counters();
- sink_.warm_allocations+=end.requests-before_.requests;
- sink_.warm_segments+=end.segments-before_.segments;
- sink_.warm_pinned_requests+=end.pinned_requests-before_.pinned_requests;
- sink_.warm_pinned_blocks+=end.pinned_blocks-before_.pinned_blocks;
- started_={};
+ if (started_ == steady_clock::time_point{}) return;
+ auto& interval = sink_.warm_intervals.back();
+ interval.past_attempt = sink_.attempts;
+ interval.start_ns = ns(started_);
+ interval.finish_ns = finished;
+ const auto end = counters();
+ sink_.warm_allocations += end.requests - before_.requests;
+ sink_.warm_segments += end.segments - before_.segments;
+ sink_.warm_pinned_requests += end.pinned_requests - before_.pinned_requests;
+ sink_.warm_pinned_blocks += end.pinned_blocks - before_.pinned_blocks;
+ started_ = {};
 }
 struct TrainingMetricHandoff::Impl {
  static constexpr std::int64_t scalar_offset = 8;

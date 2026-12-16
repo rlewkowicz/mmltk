@@ -5,7 +5,6 @@
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/frameworks/reflection/reflected_descriptors.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
-
 namespace mmltk::entrypoints {
 [[nodiscard]] consteval std::string_view source_transfer_help(std::string_view description) {
  std::string help(description);
@@ -18,7 +17,6 @@ namespace mmltk::entrypoints {
  help += ')';
  return std::define_static_string(help);
 }
-
 template <class Request, auto Access = &Request::source_transfer>
 [[nodiscard]] consteval auto source_transfer_option() {
  using backend::data::SourceTransfer;

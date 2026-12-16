@@ -41,8 +41,7 @@ struct VersionQuery {
 };
 constexpr std::array version_queries{
  VersionQuery{VersionKind::driver, "cuda_driver", "libcuda.so.1", "cuDriverGetVersion"}, VersionQuery{VersionKind::runtime, "cuda_runtime", "libcudart.so", "cudaRuntimeGetVersion"},
- VersionQuery{VersionKind::nccl, "nccl", "libnccl.so.2", "ncclGetVersion"},
- VersionQuery{VersionKind::tensorrt, "tensorrt", "libnvinfer.so.11", "getInferLibVersion"},
+ VersionQuery{VersionKind::nccl, "nccl", "libnccl.so.2", "ncclGetVersion"}, VersionQuery{VersionKind::tensorrt, "tensorrt", "libnvinfer.so.11", "getInferLibVersion"},
  VersionQuery{VersionKind::vulkan, "vulkan_loader", "libvulkan.so.1", "vkEnumerateInstanceVersion"}
 };
 // Match Python's UTF-8 replacement decoding before parsing manifests or
@@ -225,12 +224,13 @@ json library_version(const VersionQuery& query, const std::string& requested) {
   json version;
   json raw;
   if (query.kind == VersionKind::nccl) {
-   for (const char* symbol:{"ncclMmltkPublicationCheck","ncclMmltkPublicationObserve","ncclMmltkWriteTail","ncclMmltkWriteRectangle"}) {
-    try { result["publication"][symbol]=loaded_object(library.symbol(symbol,true)); }
-    catch (const support::ToolError& error) { result["publication"][symbol]=unavailable(error.what()); }
+   for (const char* symbol : {"ncclMmltkPublicationCheck", "ncclMmltkPublicationObserve", "ncclMmltkWriteTail", "ncclMmltkWriteRectangle"}) {
+    try {
+     result["publication"][symbol] = loaded_object(library.symbol(symbol, true));
+    } catch (const support::ToolError& error) { result["publication"][symbol] = unavailable(error.what()); }
    }
    std::ifstream selection("/usr/share/mmltk/nvidia-payload.json");
-   if (selection) result["selection"]=json::parse(selection).at("nccl");
+   if (selection) result["selection"] = json::parse(selection).at("nccl");
    int value = 0;
    status = reinterpret_cast<int (*)(int*)>(address)(&value);
    raw = value;

@@ -16,7 +16,7 @@ namespace mmltk::backend::models::rfdetr {
 // enter this owner. A prepared candidate is independent of all input storage.
 class NativeModelAverage final {
 public:
- void prepare(std::span<const std::vector<NormalizedModelStateEntry>* const>, std::span<const double> coefficients, std::span<const detail::BatchNormLayer> layers={});
+ void prepare(std::span<const std::vector<NormalizedModelStateEntry>* const>, std::span<const double> coefficients, std::span<const detail::BatchNormLayer> layers = {});
  void install(std::span<const std::vector<NormalizedModelStateEntry>* const> receivers) const;
  [[nodiscard]] const std::vector<NormalizedModelStateEntry>& values() const noexcept { return values_; }
 
@@ -57,6 +57,6 @@ struct SelectionNormalization final {
 };
 // The evaluator sees the exact saved native artifact. Publication of the small
 // selected descriptor is the final operation and never replaces an ingredient.
-[[nodiscard]] TrainingSelection select_training_artifact(
- std::span<const TrainingSelectionCandidate>, TrainFinalPolicy, ModelTask task, const std::filesystem::path& output, std::function_ref<EvalSummary(const std::filesystem::path&)> evaluate, SelectionNormalization normalization={});
+[[nodiscard]] TrainingSelection select_training_artifact(std::span<const TrainingSelectionCandidate>, TrainFinalPolicy, ModelTask task, const std::filesystem::path& output,
+ std::function_ref<EvalSummary(const std::filesystem::path&)> evaluate, SelectionNormalization normalization = {});
 }  // namespace mmltk::backend::models::rfdetr

@@ -154,9 +154,14 @@ impl SettingsModel {
             return Err("Worker settings are locked during training.".into());
         }
         let draft = self.draft.as_ref().ok_or("Settings unavailable")?;
-        self.worker_selection.get_or_insert_with(|| WorkerSelection::capture(draft));
+        self.worker_selection
+            .get_or_insert_with(|| WorkerSelection::capture(draft));
         self.worker_submitted = false;
-        if counts { self.worker_counts = Some(value); } else { self.worker_caps = Some(value); }
+        if counts {
+            self.worker_counts = Some(value);
+        } else {
+            self.worker_caps = Some(value);
+        }
         Ok(())
     }
 
@@ -186,11 +191,13 @@ impl SettingsModel {
         // A direct local override can precede the native reply switching
         // mode. Only a reply may refresh derived paths for the same directory.
         let next = &candidate.workflows.train;
-        if next.usecompileddirectorydefaults && self.draft.as_ref().is_some_and(|before| {
-            let prior = &before.workflows.train.request;
-            prior.traincompiledpath != next.request.traincompiledpath
-                || prior.valcompiledpath != next.request.valcompiledpath
-        }) {
+        if next.usecompileddirectorydefaults
+            && self.draft.as_ref().is_some_and(|before| {
+                let prior = &before.workflows.train.request;
+                prior.traincompiledpath != next.request.traincompiledpath
+                    || prior.valcompiledpath != next.request.valcompiledpath
+            })
+        {
             self.clear_worker_draft();
         } else {
             self.reconcile_workers(Some(&candidate), false);
@@ -201,14 +208,34 @@ impl SettingsModel {
 
     fn require_worker_policy(&self, candidate: &GuiSettingsState) -> Result<(), String> {
         let next = &candidate.workflows.train.request;
-        let current = &self.draft.as_ref().ok_or("Settings unavailable")?.workflows.train.request;
-        if (next.deviceids != current.deviceids || next.workerdevices != current.workerdevices || next.batchsize != current.batchsize)
-            && (!next.rankbatches.is_empty() || !next.rankcaps.is_empty() || (self.worker_selection.is_some() && !self.worker_submitted)) {
-            return Err("Clear both worker fields and apply before changing the batch or GPU membership.".into());
+        let current = &self
+            .draft
+            .as_ref()
+            .ok_or("Settings unavailable")?
+            .workflows
+            .train
+            .request;
+        if (next.deviceids != current.deviceids
+            || next.workerdevices != current.workerdevices
+            || next.batchsize != current.batchsize)
+            && (!next.rankbatches.is_empty()
+                || !next.rankcaps.is_empty()
+                || (self.worker_selection.is_some() && !self.worker_submitted))
+        {
+            return Err(
+                "Clear both worker fields and apply before changing the batch or GPU membership."
+                    .into(),
+            );
         }
         if next.normalization == crate::generated::TrainingNormalization::AlternateCardGlobal
-            && !crate::generated::training_local_exchange(next.transport, !next.workerdevices.is_empty()) {
-            return Err("Turn off alternating BatchNorm before changing the workers or transport.".into());
+            && !crate::generated::training_local_exchange(
+                next.transport,
+                !next.workerdevices.is_empty(),
+            )
+        {
+            return Err(
+                "Turn off alternating BatchNorm before changing the workers or transport.".into(),
+            );
         }
         if next.executionlanes < 0 || next.executionlanes > next.lanes {
             return Err("Set execution lanes between zero and the logical lane count.".into());

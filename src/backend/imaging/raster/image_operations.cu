@@ -10,37 +10,39 @@
 namespace mmltk::backend::imaging::raster::detail {
 namespace {
 __global__ void compose_pixels(BgrComposition work) {
- const auto x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
- if (x>=work.width || y>=work.height) return;
- const auto input=work.input;
- const auto result=math::composite_rgba_over_rgba({input.channel(work.clean,x,y,0),input.channel(work.clean,x,y,1),input.channel(work.clean,x,y,2),255U},math::load_rgba_pixel(work.semantic,work.semantic_pitch,x,y));
- if (work.destination==work.clean) {
-  auto* dst=work.destination+y*work.pitch+3U*x;
-  const bool bgr=input.format==frameworks::gpu::ImageFormat::Bgr8;
-  dst[bgr ? 0 : 2]=result.b;
-  dst[1]=result.g;
-  dst[bgr ? 2 : 0]=result.r;
- } else math::store_rgba_pixel(work.destination,work.pitch,x,y,result);
+ const auto x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+ if (x >= work.width || y >= work.height) return;
+ const auto input = work.input;
+ const auto result = math::composite_rgba_over_rgba({input.channel(work.clean, x, y, 0), input.channel(work.clean, x, y, 1), input.channel(work.clean, x, y, 2), 255U},
+  math::load_rgba_pixel(work.semantic, work.semantic_pitch, static_cast<int>(x), static_cast<int>(y)));
+ if (work.destination == work.clean) {
+  auto* dst = work.destination + y * work.pitch + std::size_t{3} * x;
+  const bool bgr = input.format == frameworks::gpu::ImageFormat::Bgr8;
+  dst[bgr ? 0 : 2] = result.b;
+  dst[1] = result.g;
+  dst[bgr ? 2 : 0] = result.r;
+ } else
+  math::store_rgba_pixel(work.destination, work.pitch, static_cast<int>(x), static_cast<int>(y), result);
 }
-__global__ void sample_texture(cudaTextureObject_t texture,TextureSampling sampling,std::uint8_t* output,std::size_t pitch,unsigned width,unsigned height) {
- const auto x=blockIdx.x*blockDim.x+threadIdx.x, y=blockIdx.y*blockDim.y+threadIdx.y;
- if (x>=width || y>=height) return;
- const int col=x*sampling.region_width/width, row=y*sampling.region_height/height;
- const auto value=tex2D<uchar4>(texture,sampling.x+col*sampling.dx_x+row*sampling.dy_x+0.5F,
-                                sampling.y+col*sampling.dx_y+row*sampling.dy_y+0.5F);
- auto* target=output+y*pitch+3*x;
- const bool rgb=sampling.order==frameworks::gpu::SourceChannels::Rgb;
- target[rgb?2:0]=value.z;
- target[1]=value.y;
- target[rgb?0:2]=value.x;
+__global__ void sample_texture(cudaTextureObject_t texture, TextureSampling sampling, std::uint8_t* output, std::size_t pitch, unsigned width, unsigned height) {
+ const auto x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+ if (x >= width || y >= height) return;
+ const int col = static_cast<int>(x * sampling.region_width / width), row = static_cast<int>(y * sampling.region_height / height);
+ const auto value =
+  tex2D<uchar4>(texture, static_cast<float>(sampling.x + col * sampling.dx_x + row * sampling.dy_x) + 0.5F, static_cast<float>(sampling.y + col * sampling.dx_y + row * sampling.dy_y) + 0.5F);
+ auto* target = output + y * pitch + std::size_t{3} * x;
+ const bool rgb = sampling.order == frameworks::gpu::SourceChannels::Rgb;
+ target[rgb ? 2 : 0] = value.z;
+ target[1] = value.y;
+ target[rgb ? 0 : 2] = value.x;
 }
-}
-cudaError_t compose_bgr(BgrComposition work,cudaStream_t stream) {
- compose_pixels<<<dim3((work.width+31)/32,(work.height+7)/8),dim3(32,8),0,stream>>>(work);
+}  // namespace
+cudaError_t compose_bgr(BgrComposition work, cudaStream_t stream) {
+ compose_pixels<<<dim3((work.width + 31) / 32, (work.height + 7) / 8), dim3(32, 8), 0, stream>>>(work);
  return cudaGetLastError();
 }
-cudaError_t sample_texture_packed(cudaTextureObject_t texture,TextureSampling sampling,std::uint8_t* output,std::size_t pitch,unsigned width,unsigned height,cudaStream_t stream) {
- sample_texture<<<dim3((width+31)/32,(height+7)/8),dim3(32,8),0,stream>>>(texture,sampling,output,pitch,width,height);
+cudaError_t sample_texture_packed(cudaTextureObject_t texture, TextureSampling sampling, std::uint8_t* output, std::size_t pitch, unsigned width, unsigned height, cudaStream_t stream) {
+ sample_texture<<<dim3((width + 31) / 32, (height + 7) / 8), dim3(32, 8), 0, stream>>>(texture, sampling, output, pitch, width, height);
  return cudaGetLastError();
 }
 namespace {
@@ -59,8 +61,7 @@ namespace {
 }
 template <class Output, bool Normalize, bool Nearest = false>
 __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, Output* dst, std::uint32_t dst_width,
- std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge, float3 mean, float3 stddev, bool rgb,
- const std::uint8_t* const* current, const PlanarCrop* crops) {
+ std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge, float3 mean, float3 stddev, bool rgb, const std::uint8_t* const* current, const PlanarCrop* crops) {
  const std::uint32_t position = blockDim.x * blockIdx.x + threadIdx.x;
  if (position >= edge) { return; }
  const std::uint32_t dx = position % dst_width;
@@ -72,8 +73,8 @@ __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t
   src_height = crop.height;
   dst = static_cast<Output*>(crop.output);
   if constexpr (!Nearest) {
-   scale_x = static_cast<float>(src_width) / dst_width;
-   scale_y = static_cast<float>(src_height) / dst_height;
+   scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
+   scale_y = static_cast<float>(src_height) / static_cast<float>(dst_height);
   }
  }
  float b, g, r;
@@ -111,9 +112,9 @@ __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t
   r = w1 * static_cast<float>(p1[2]) + w2 * static_cast<float>(p2[2]) + w3 * static_cast<float>(p3[2]) + w4 * static_cast<float>(p4[2]);
  }
  if (rgb) {
-  const float first=b;
-  b=r;
-  r=first;
+  const float first = b;
+  b = r;
+  r = first;
  }
  r /= 255.0f;
  g /= 255.0f;
@@ -169,7 +170,7 @@ const char* validate_bgr_split_to_planar_float_args(
 }
 cudaError_t launch_bgr_to_planar(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, void* dst, std::uint32_t dst_width, std::uint32_t dst_height,
  PlanarRgbType type, const PlanarRgbNormalization* normalization, cudaStream_t stream, frameworks::gpu::SourceChannels order) {
- if (order!=frameworks::gpu::SourceChannels::Bgr && order!=frameworks::gpu::SourceChannels::Rgb) return cudaErrorInvalidValue;
+ if (order != frameworks::gpu::SourceChannels::Bgr && order != frameworks::gpu::SourceChannels::Rgb) return cudaErrorInvalidValue;
  if (src == nullptr || dst == nullptr || src_width == 0U || src_height == 0U || dst_width == 0U || dst_height == 0U) { return cudaErrorInvalidValue; }
  if (validate_bgr_split_to_planar_float_args(src_pitch_bytes, src_width, src_height, dst_width, dst_height, stream) != nullptr) { return cudaErrorInvalidValue; }
  const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
@@ -179,8 +180,8 @@ cudaError_t launch_bgr_to_planar(const std::uint8_t* src, std::size_t src_pitch_
  const std::uint32_t blocks = divide_rounding_up(jobs, kThreads);
  float3 mean{}, stddev{};
  const auto launch = [&]<class Output, bool Normalize>() {
-  resize_bgr_to_planar_kernel<Output, Normalize>
-   <<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs, mean, stddev, order==frameworks::gpu::SourceChannels::Rgb,nullptr,nullptr);
+  resize_bgr_to_planar_kernel<Output, Normalize><<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs,
+   mean, stddev, order == frameworks::gpu::SourceChannels::Rgb, nullptr, nullptr);
  };
  if (normalization) {
   const auto m = normalization->mean, s = normalization->stddev;
@@ -211,7 +212,6 @@ cudaError_t launch_bgr_vertical_flip_in_place_pitched(std::uint8_t* buffer, std:
  return cudaPeekAtLastError();
 }
 }  // namespace mmltk::backend::imaging::raster::detail
-
 namespace mmltk::backend::imaging::raster {
 std::int32_t launch_planar_crops(const std::uint8_t* const* source, const PlanarTransform& plan, const PlanarCrop* device_crops, std::uintptr_t stream, PlanarSampling sampling) {
  if (!source || !device_crops || !stream || !plan.count || !plan.target) return cudaErrorInvalidValue;
@@ -219,16 +219,20 @@ std::int32_t launch_planar_crops(const std::uint8_t* const* source, const Planar
  constexpr unsigned threads = 256;
  const dim3 blocks((area - 1) / threads + 1, plan.count);
  const auto launch = [&]<class T, bool Nearest>() {
-  detail::resize_bgr_to_planar_kernel<T, true, Nearest><<<blocks,threads,0,reinterpret_cast<cudaStream_t>(stream)>>>(nullptr,plan.pitch,0,0,nullptr,
-   plan.target,plan.target,0,0,area,make_float3(plan.mean[0],plan.mean[1],plan.mean[2]),make_float3(plan.stddev[0],plan.stddev[1],plan.stddev[2]),
-   plan.order == frameworks::gpu::SourceChannels::Rgb, source,device_crops);
+  // NOLINTNEXTLINE(performance-no-int-to-ptr): Restore the opaque CUDA stream handle from the native ABI.
+  detail::resize_bgr_to_planar_kernel<T, true, Nearest><<<blocks, threads, 0, reinterpret_cast<cudaStream_t>(stream)>>>(nullptr, plan.pitch, 0, 0, nullptr, plan.target, plan.target, 0, 0, area,
+   make_float3(plan.mean[0], plan.mean[1], plan.mean[2]), make_float3(plan.stddev[0], plan.stddev[1], plan.stddev[2]), plan.order == frameworks::gpu::SourceChannels::Rgb, source, device_crops);
  };
  const auto run = [&]<class T>() {
-  if (sampling == PlanarSampling::Nearest) launch.template operator()<T,true>();
-  else launch.template operator()<T,false>();
+  if (sampling == PlanarSampling::Nearest)
+   launch.template operator()<T, true>();
+  else
+   launch.template operator()<T, false>();
  };
- if (plan.type == PlanarRgbType::Float16) run.template operator()<__half>();
- else run.template operator()<float>();
+ if (plan.type == PlanarRgbType::Float16)
+  run.template operator()<__half>();
+ else
+  run.template operator()<float>();
  return cudaPeekAtLastError();
 }
 }  // namespace mmltk::backend::imaging::raster

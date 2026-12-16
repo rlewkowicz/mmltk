@@ -10,7 +10,9 @@
 #include "src/backend/data/detail/storage_reservation.h"
 #include "src/common/types/cancellation_observation.h"
 namespace mmltk::backend::data {
-namespace tensor { struct Selection; }
+namespace tensor {
+struct Selection;
+}
 namespace detail {
 class PublicationLock;
 class CompileExecution;
@@ -26,8 +28,8 @@ struct SealedTensorSplit final {
 struct TensorWorkers final {
  CompileExecution& execution;
  FileWorkQueue& files;
- std::function<void(std::uint32_t,const tensor::Selection&,const CompilePixelObservation&)> observe{};
- std::function<void(std::uint32_t,bool)> task{};
+ std::function<void(std::uint32_t, const tensor::Selection&, const CompilePixelObservation&)> observe{};
+ std::function<void(std::uint32_t, bool)> task{};
  std::function<void()> completed{};
  MigrationProgress progress{};
 };

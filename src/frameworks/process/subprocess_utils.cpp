@@ -347,7 +347,7 @@ inline void read_captured_child_output(
  throw CapturedChildAborted(message, reason);
 }
 CapturedChildProcessResult run_captured_child_process_erased(const std::string_view process_name, const std::string_view output_error_prefix, const ChildSetupTarget child_setup,
- const ChildCancellationTarget cancellation, const std::chrono::milliseconds timeout, const int cancel_fd, const bool kill_process_group, const std::size_t output_limit,const ChildStarted& started) {
+ const ChildCancellationTarget cancellation, const std::chrono::milliseconds timeout, const int cancel_fd, const bool kill_process_group, const std::size_t output_limit, const ChildStarted& started) {
  if (output_limit == 0U || output_limit > kMaximumCapturedChildOutputBytes) { throw std::invalid_argument("captured child output limit is outside the framework bound"); }
  ScopedFd timeout_fd = make_timeout_fd(timeout, process_name);
  CapturedChildProcess process = spawn_captured_child_process_erased(process_name, child_setup, true);

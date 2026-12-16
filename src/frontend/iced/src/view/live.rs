@@ -4332,8 +4332,30 @@ mod tests {
         span.sourcetodisplay = metric(10.0, false, true);
         let mut quality = performance::Component::default();
         for (average, expected) in [
-            (true, ["≈ 1.00 ms", "2.00 ms", "≈ 3.00 ms", "4.00 ms", "≈ 17.00 ms", "14.00 ms", "10.00 ms"]),
-            (false, ["1.00 ms", "2.00 ms", "3.00 ms", "≈ 4.00 ms", "17.00 ms", "14.00 ms", "≈ 10.00 ms"]),
+            (
+                true,
+                [
+                    "≈ 1.00 ms",
+                    "2.00 ms",
+                    "≈ 3.00 ms",
+                    "4.00 ms",
+                    "≈ 17.00 ms",
+                    "14.00 ms",
+                    "10.00 ms",
+                ],
+            ),
+            (
+                false,
+                [
+                    "1.00 ms",
+                    "2.00 ms",
+                    "3.00 ms",
+                    "≈ 4.00 ms",
+                    "17.00 ms",
+                    "14.00 ms",
+                    "≈ 10.00 ms",
+                ],
+            ),
         ] {
             quality.set(performance::Preference::Average, average);
             let observed = tree.visit(quality.view(Some(&projected)), false);
@@ -4341,11 +4363,20 @@ mod tests {
                 assert!(observed.labels.iter().any(|s| s == value), "{value}");
             }
         }
-        projected.performance.timing.sourcetodetector.latestestimated = true;
+        projected
+            .performance
+            .timing
+            .sourcetodetector
+            .latestestimated = true;
         projected.performance.timing.sourcetodetector.latestms = None;
         let missing = tree.visit(quality.view(Some(&projected)), false);
         assert!(missing.labels.iter().any(|s| s == "—"));
-        assert!(!missing.labels.iter().any(|s| s == "≈ —" || s.contains("17.00 ms")));
+        assert!(
+            !missing
+                .labels
+                .iter()
+                .any(|s| s == "≈ —" || s.contains("17.00 ms"))
+        );
         snapshot.performance.timing.screen.samples = 1;
         snapshot.performance.timing.screen.averagems = 73.25;
         snapshot.performance.timing.screen.averageestimated = true;
@@ -4784,14 +4815,14 @@ mod tests {
         }
         let strip = || crop_editor::strip(&model, Some(&editor), true, 14.0);
         let empty = picker.visit(strip(), false);
-        for id in [
-            "live.crop.width",
-            "live.crop.height",
-            "live.crop.center",
-        ] {
+        for id in ["live.crop.width", "live.crop.height", "live.crop.center"] {
             assert!(!empty.bounds.contains_key(&widget::Id::new(id)));
         }
-        assert!(empty.bounds.contains_key(&widget::Id::new("live.crop.apply")));
+        assert!(
+            empty
+                .bounds
+                .contains_key(&widget::Id::new("live.crop.apply"))
+        );
         let Message::Crop(owner, edit @ CropEdit::Add) = picker.click(strip(), "live.crop.add")
         else {
             panic!("add to empty draft")

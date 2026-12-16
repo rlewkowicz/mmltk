@@ -36,7 +36,7 @@ struct Destination final {
  void check_member(const Member&) const;
  void check() const;
  static constexpr std::uint64_t working_margin = 8ULL << 20;
- [[nodiscard]] static constexpr std::uint64_t usable(std::uint64_t bytes) noexcept { return bytes>working_margin ? bytes-working_margin : 0; }
+ [[nodiscard]] static constexpr std::uint64_t usable(std::uint64_t bytes) noexcept { return bytes > working_margin ? bytes - working_margin : 0; }
 };
 class BlockTarget;
 // Only admission opens these destinations. Writers can inspect their facts,
@@ -53,11 +53,15 @@ public:
  [[nodiscard]] std::shared_ptr<const Admission> admission() const noexcept { return admission_; }
  [[nodiscard]] const CompileOutputOptions& options() const noexcept { return admission_->options; }
  [[nodiscard]] std::span<const Destination> targets() const noexcept { return admission_->targets; }
- struct Journal final { std::filesystem::path path; int directory = -1; };
+ struct Journal final {
+  std::filesystem::path path;
+  int directory = -1;
+ };
  [[nodiscard]] Journal journal(std::size_t ordinal, const std::filesystem::path& output, int staging) const;
  void check() const;
  [[nodiscard]] std::uint64_t require_population(std::uint64_t images, std::uint64_t stride) const;
  [[nodiscard]] BlockTarget begin(std::size_t, const Uuid& object, std::uint64_t generation, const Member&);
+
 private:
  std::shared_ptr<Admission> admission_;
 };
@@ -79,6 +83,7 @@ public:
  void require_unchanged() const;
  [[nodiscard]] common::io::FileHandle open_direct() const;
  [[nodiscard]] common::io::MappedByteRegion map_cpu() const;
+
 private:
  friend class Destinations;
  BlockTarget(std::filesystem::path, CompileBackend, const Uuid&, std::uint64_t, const Member&);

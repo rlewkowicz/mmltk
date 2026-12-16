@@ -14,7 +14,7 @@ namespace mmltk::frameworks::gpu {
 class DeviceContext;
 class DeviceDmaPool;
 struct DmaCapability;
-inline constexpr std::uint32_t kDmaRangesPerSlot=16;
+inline constexpr std::uint32_t kDmaRangesPerSlot = 16;
 class DeviceDmaBuffer final {
  friend class DeviceDmaPool;
  DeviceDmaBuffer();
@@ -26,12 +26,12 @@ class DeviceDmaBuffer final {
  [[nodiscard]] const DeviceContext& context() const;
  [[nodiscard]] bool available() const noexcept;
  [[nodiscard]] bool PrepareGdr();
- void WriteGdr(std::uint32_t offset,std::span<const std::byte>,std::chrono::nanoseconds*);
+ void WriteGdr(std::uint32_t offset, std::span<const std::byte>, std::chrono::nanoseconds*);
  void Quarantine(cudaError_t) noexcept;
  [[nodiscard]] cudaError_t Failure() const noexcept { return terminal_.fact().first_failure; }
  [[nodiscard]] bool Close() noexcept;
  void Retain(std::shared_ptr<void> resources) noexcept;
- void Open(int device, const DmaCapability&, const DmaBacking* borrowed, common::io::ScopedFd descriptor, const DeviceContext* context, bool foreign_write=false);
+ void Open(int device, const DmaCapability&, const DmaBacking* borrowed, common::io::ScopedFd descriptor, const DeviceContext* context, bool foreign_write = false);
  [[nodiscard]] std::uint64_t* PublicationObservation() const noexcept;
  [[nodiscard]] CUevent PublicationEvent() const noexcept;
  [[nodiscard]] CUdeviceptr PublicationWord(std::uint32_t index) const noexcept;

@@ -17,7 +17,6 @@
 #include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/memory/dma_facts.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
-
 namespace mmltk::controller::contracts {
 inline constexpr std::size_t kSettingsUiStateByteBudget = 64U * 1024U;
 enum class SetupPhase : std::uint8_t { Idle, Checking, WaitingForCapture, Authorizing, Running, Complete, Denied, Cancelled, Failed, Uncertain };
@@ -33,9 +32,9 @@ struct SystemInfo final {
  MMLTK_MAX_BYTES(64U) std::string nonce;
  MMLTK_MAX_BYTES(128U) std::string graphics_session;
  bool installed{}, live_verified{}, reboot_required{}, restart_required{};
- bool application_enrolled{},running_trial{},armed_trial{},restored{};
- frameworks::gpu::DmaState usb_proof{},desktop_proof{};
- std::uint32_t slot_count=frameworks::gpu::kDmaSlots, slot_bytes=frameworks::gpu::kDmaSlotBytes;
+ bool application_enrolled{}, running_trial{}, armed_trial{}, restored{};
+ frameworks::gpu::DmaState usb_proof{}, desktop_proof{};
+ std::uint32_t slot_count = frameworks::gpu::kDmaSlots, slot_bytes = frameworks::gpu::kDmaSlotBytes;
  MMLTK_MAX_ITEMS(frameworks::gpu::kCudaDeviceCapacity) std::vector<frameworks::gpu::DmaCapability> devices;
  MMLTK_MAX_ITEMS(16U) std::vector<backend::data::CompiledRoute> readers;
  bool readers_truncated{};
@@ -44,7 +43,7 @@ struct SystemInfo final {
  MMLTK_MAX_ITEMS(16U) std::vector<common::system::DmaVolume> volumes;
  MMLTK_MAX_BYTES(512U) std::string storage_refusal;
  MMLTK_MAX_BYTES(512U) std::string recovery_refusal;
- std::uint32_t pending{},published{},previous{},damaged{};
+ std::uint32_t pending{}, published{}, previous{}, damaged{};
  bool operator==(const SystemInfo&) const = default;
 };
 MMLTK_REFLECT_ENUM(SetupPhase)

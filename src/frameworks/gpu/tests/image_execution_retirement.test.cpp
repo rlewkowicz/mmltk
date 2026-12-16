@@ -641,8 +641,7 @@ TEST_CASE("exact CUDA context transactions restore or retain their physical owne
   CHECK(driver.restores == 1U);
   CHECK(scope.status() == CUDA_ERROR_CONTEXT_IS_DESTROYED);
  }
- if (failure == Failure::Query || failure == Failure::RestoreAlways)
-  CHECK(scope.status() == CUDA_ERROR_INVALID_CONTEXT);
+ if (failure == Failure::Query || failure == Failure::RestoreAlways) CHECK(scope.status() == CUDA_ERROR_INVALID_CONTEXT);
  CHECK(driver.terminal == (terminal ? 1U : 0U));
  if (!terminal) CHECK(driver.current == driver.caller);
  if (terminal) {

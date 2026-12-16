@@ -169,12 +169,11 @@ fs::path FileDialogDirectory::Select(const FileDialogPage& page, std::string_vie
  if (::fstat(object.get(), &status) != 0) throw std::system_error(errno, std::generic_category(), "Cannot inspect this location");
  if (folder ? !S_ISDIR(status.st_mode) : !S_ISREG(status.st_mode)) throw std::runtime_error(folder ? "Choose an available folder." : "Choose an available file.");
  require_access(object.get(), folder ? R_OK | X_OK : save ? W_OK : R_OK);
- if (!folder && !save && selected.filename()==backend::data::tensor::coordinator_name) {
-  const auto requested=RuntimePath(root_,page.location,path);
-  const auto name=requested.filename();
-  const auto named=fs::canonical(requested.parent_path())/name;
-  if (named.parent_path()==selected.parent_path() && named.extension()==".bin" &&
-      fs::is_symlink(named) && fs::read_symlink(named)==selected.filename()) {
+ if (!folder && !save && selected.filename() == backend::data::tensor::coordinator_name) {
+  const auto requested = RuntimePath(root_, page.location, path);
+  const auto name = requested.filename();
+  const auto named = fs::canonical(requested.parent_path()) / name;
+  if (named.parent_path() == selected.parent_path() && named.extension() == ".bin" && fs::is_symlink(named) && fs::read_symlink(named) == selected.filename()) {
    auto scoped = OpenScoped(selected, O_RDONLY | O_NONBLOCK);
    common::io::FileSnapshot::Read(object.get()).RequireUnchanged(scoped.get(), selected);
    if (backend::data::CompiledFile::is_tensor_split(named, common::io::FileHandle(scoped.release()))) {

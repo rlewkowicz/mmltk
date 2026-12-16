@@ -46,7 +46,7 @@ GpuBatchPreprocessor::GpuBatchPreprocessor(const std::int64_t batch_capacity, co
  (void)preprocess_output_type(output_type_);
  TorchCudaDeviceGuard device_guard(checked_device_index(device_id_));
  resources_->output = torch::empty({batch_capacity_, 3, height_, width_}, torch::TensorOptions().dtype(output_type_).device(mmltk::backend::ml::cuda::cuda_device(device_id_)));
- if (auto* activity=ml::runtime::AnalysisActivity::current) ++activity->input_allocations;
+ if (auto* activity = ml::runtime::AnalysisActivity::current) ++activity->input_allocations;
  ensure_cuda_ok(cudaEventCreateWithFlags(&resources_->consumer_complete, cudaEventDisableTiming), "cudaEventCreateWithFlags for GPU preprocessing consumer");
 }
 void GpuBatchPreprocessor::Check(cudaError_t status, const char* operation) {
@@ -63,7 +63,7 @@ GpuBatchPreprocessor::~GpuBatchPreprocessor() {
  if (status != cudaSuccess) std::move(lease_).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(resources_)), status);
  if (previous >= 0 && previous != device_id_) static_cast<void>(cudaSetDevice(previous));
 }
-torch::Tensor GpuBatchPreprocessor::run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size,const std::function<std::span<float>(std::size_t)>& retained) {
+torch::Tensor GpuBatchPreprocessor::run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size, const std::function<std::span<float>(std::size_t)>& retained) {
  const auto active_batch_size = static_cast<std::int64_t>(batch.num_images);
  if (output_batch_size == 0) { output_batch_size = active_batch_size; }
  require(active_batch_size > 0 && active_batch_size <= output_batch_size, "GPU preprocessing requires a non-empty active batch within the output batch");
@@ -73,15 +73,16 @@ torch::Tensor GpuBatchPreprocessor::run(const mmltk::backend::data::Batch& batch
  const auto stream = current_torch_cuda_stream_object(device_index).stream();
  auto output = acquire_output(output_batch_size, stream);
  if (batch.ranges) {
-  batch.ranges->images({batch.image_indices,batch.num_images},stream,[&](std::size_t row,const data::CompiledSlice& slice) {
+  batch.ranges->images({batch.image_indices, batch.num_images}, stream, [&](std::size_t row, const data::CompiledSlice& slice) {
    if (retained) {
-    auto storage=retained(row);
-    if (!storage.empty()) data::CompiledSourceReader::copy_output(slice,storage,stream);
+    auto storage = retained(row);
+    if (!storage.empty()) data::CompiledSourceReader::copy_output(slice, storage, stream);
    }
-   const auto count=row+1==batch.num_images?output_batch_size-static_cast<std::int64_t>(row):1;
-   normalize_gpu_batch(nullptr,output[static_cast<std::int64_t>(row)].data_ptr(),1,count,height_,width_,preprocess_output_type(output_type_),stream,slice);
-  },batch.stop);
- } else normalize_gpu_batch(batch.device_images, output.data_ptr(), active_batch_size, output_batch_size, height_, width_, preprocess_output_type(output_type_), stream);
+   const auto count = row + 1 == batch.num_images ? output_batch_size - static_cast<std::int64_t>(row) : 1;
+   normalize_gpu_batch(nullptr, output[static_cast<std::int64_t>(row)].data_ptr(), 1, count, height_, width_, preprocess_output_type(output_type_), stream, slice);
+  }, batch.stop);
+ } else
+  normalize_gpu_batch(batch.device_images, output.data_ptr(), active_batch_size, output_batch_size, height_, width_, preprocess_output_type(output_type_), stream);
  return output;
 }
 torch::Tensor GpuBatchPreprocessor::acquire_output(const std::int64_t output_batch_size, cudaStream_t stream) {
@@ -89,7 +90,7 @@ torch::Tensor GpuBatchPreprocessor::acquire_output(const std::int64_t output_bat
  require(output_batch_size > 0 && output_batch_size <= batch_capacity_, "GPU preprocessing batch exceeds preallocated capacity");
  if (consumer_pending_) {
   Check(cudaStreamWaitEvent(stream, resources_->consumer_complete, 0), "cudaStreamWaitEvent for GPU preprocessing buffer reuse");
-  if (auto* activity=ml::runtime::AnalysisActivity::current) ++activity->input_reuse_dependencies;
+  if (auto* activity = ml::runtime::AnalysisActivity::current) ++activity->input_reuse_dependencies;
   consumer_pending_ = false;
  }
  producer_stream_ = stream;

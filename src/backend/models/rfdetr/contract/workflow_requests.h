@@ -164,7 +164,7 @@ struct TrainingBatchPolicy {
  MMLTK_MINIMUM(int, 0) int execution_lanes = 0;
  MMLTK_MINIMUM(int, 0) int desktop_reserve_mib = 512;
  TrainingNormalization normalization = TrainingNormalization::Global;
- bool operator==(const TrainingBatchPolicy&) const=default;
+ bool operator==(const TrainingBatchPolicy&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingBatchPolicy)
 // CLEANUP-IGNORE: Train is the canonical reflected training request; coincident field shapes remain domain-named.

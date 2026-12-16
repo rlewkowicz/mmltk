@@ -297,11 +297,19 @@ fn delivered_gallery_mouse_advances_placeholder_selection_for_the_current_driver
 #[test]
 fn keyboard_completion_settles_only_the_current_scoped_workflow_request() {
     use super::workflows::Step;
-    for (success,step,control) in [
-        (true,Step::PrecisionReady(FeatureId::Train,1),"train.gpu.precision.fp16"),
-        (false,Step::PrecisionReady(FeatureId::Train,1),"train.gpu.precision.fp16"),
-        (true,Step::SystemCheck,crate::view::status::INFO_ID),
-        (false,Step::PrepareExplore,crate::view::settings::CLOSE_ID),
+    for (success, step, control) in [
+        (
+            true,
+            Step::PrecisionReady(FeatureId::Train, 1),
+            "train.gpu.precision.fp16",
+        ),
+        (
+            false,
+            Step::PrecisionReady(FeatureId::Train, 1),
+            "train.gpu.precision.fp16",
+        ),
+        (true, Step::SystemCheck, crate::view::status::INFO_ID),
+        (false, Step::PrepareExplore, crate::view::settings::CLOSE_ID),
     ] {
         let mut controller = Controller::new(
             true,
@@ -311,7 +319,7 @@ fn keyboard_completion_settles_only_the_current_scoped_workflow_request() {
             "512".into(),
             String::new(),
         );
-        let phase=Phase::Workflows(step);
+        let phase = Phase::Workflows(step);
         controller.driver.phase = phase.clone();
         controller.driver.activate_with_keyboard(control, true);
         controller.driver.keyboard.as_mut().unwrap().started = true;

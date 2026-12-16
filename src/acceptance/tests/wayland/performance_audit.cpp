@@ -54,9 +54,7 @@ namespace mmltk::acceptance::wayland {
 namespace {
 using backend::media::capture::CaptureTransport;
 using common::types::parse_integer;
-bool usb_transport(CaptureTransport transport) {
- return transport!=CaptureTransport::Auto && transport!=CaptureTransport::V4l2;
-}
+bool usb_transport(CaptureTransport transport) { return transport != CaptureTransport::Auto && transport != CaptureTransport::V4l2; }
 CaptureTransport requested_transport() {
  const auto transport = backend::media::capture::selected_transport(CaptureTransport::Auto, std::getenv("MMLTK_CAPTURE_TRANSPORT"));
  return transport == CaptureTransport::Auto ? CaptureTransport::V4l2 : transport;
@@ -137,15 +135,14 @@ void PerformanceAudit::unavailable(const nlohmann::json& facts) {
   file << facts.dump(2) << '\n';
  }
 }
-bool PerformanceAudit::unsupported_faster_mode(const backend::media::capture::test_support::MonitorPattern& request,
- const backend::media::capture::test_support::ScreenFixtureObservations& observed,bool explicit_rate,bool admitted) {
+bool PerformanceAudit::unsupported_faster_mode(
+ const backend::media::capture::test_support::MonitorPattern& request, const backend::media::capture::test_support::ScreenFixtureObservations& observed, bool explicit_rate, bool admitted) {
  using backend::media::capture::SourceRate;
- const auto* granted=observed.active_mode();
- if (explicit_rate || admitted || !granted || !observed.producer_error.empty() || request.render_node.empty() ||
-     request.rate.normalized_cap()!=SourceRate{240,1}) return false;
- const auto& mode=granted->format;
- return mode.modifier && mode.spa_format==request.layout().spa_format && mode.width==request.width && mode.height==request.height &&
-        mode.rate.numerator && mode.rate.denominator && mode.rate.numerator<240ULL*mode.rate.denominator;
+ const auto* granted = observed.active_mode();
+ if (explicit_rate || admitted || !granted || !observed.producer_error.empty() || request.render_node.empty() || request.rate.normalized_cap() != SourceRate{240, 1}) return false;
+ const auto& mode = granted->format;
+ return mode.modifier && mode.spa_format == request.layout().spa_format && mode.width == request.width && mode.height == request.height && mode.rate.numerator && mode.rate.denominator &&
+        mode.rate.numerator < 240ULL * mode.rate.denominator;
 }
 std::optional<WorkloadIssue> PerformanceAudit::screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
  const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureNegotiation* admitted, bool require_mode) {
@@ -354,7 +351,8 @@ bool valid_canvas_product(const nlohmann::json& product) {
         (!product.contains("control") || product.at("control").is_string());
 }
 bool matches_mark(const nlohmann::json& product, CanvasSubmission mark) {
- return mark.revision && scalar(product, "kind") == live_source && scalar(product, "run") == mark.session && scalar(product, "source") == mark.revision && scalar(product,"publication")==mark.publication;
+ return mark.revision && scalar(product, "kind") == live_source && scalar(product, "run") == mark.session && scalar(product, "source") == mark.revision &&
+        scalar(product, "publication") == mark.publication;
 }
 }  // namespace
 void PerformanceAudit::finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held) try {
@@ -519,7 +517,7 @@ void PerformanceAudit::finish_control_canvas(nlohmann::json& raw, CanvasSubmissi
   auto& prior = slots[{arena, slot}];
   reused |= prior && transfer > prior;
   prior = transfer;
-  observation["submitted_publications"][std::to_string(phase)][std::to_string(transfer)]=mark.revision;
+  observation["submitted_publications"][std::to_string(phase)][std::to_string(transfer)] = mark.revision;
   if (!marks++) observation["first"] = words;
   if (revision && mark.revision > revision) ++advances;
   sequence = capture_sequence;
@@ -619,19 +617,18 @@ nlohmann::json PerformanceAudit::v4l2_camera_mode(const char* path) {
   }
  }
  v4l2_dv_timings input{};
- result["active_input"]=nullptr;
- result["input_timing"]=nullptr;
- if (::ioctl(fd.get(),VIDIOC_QUERY_DV_TIMINGS,&input)==0) {
-  const auto& bt=input.bt;
-  if (input.type==V4L2_DV_BT_656_1120 && bt.width && bt.height && bt.pixelclock) {
-   result["active_input"]=true;
-   result["input_timing"]={{"width",std::uint32_t(bt.width)},{"height",std::uint32_t(bt.height)},
-    {"pixel_clock_hz",std::uint64_t(bt.pixelclock)},{"interlaced",bt.interlaced!=0}};
+ result["active_input"] = nullptr;
+ result["input_timing"] = nullptr;
+ if (::ioctl(fd.get(), VIDIOC_QUERY_DV_TIMINGS, &input) == 0) {
+  const auto& bt = input.bt;
+  if (input.type == V4L2_DV_BT_656_1120 && bt.width && bt.height && bt.pixelclock) {
+   result["active_input"] = true;
+   result["input_timing"] = {{"width", std::uint32_t(bt.width)}, {"height", std::uint32_t(bt.height)}, {"pixel_clock_hz", std::uint64_t(bt.pixelclock)}, {"interlaced", bt.interlaced != 0}};
   }
  } else {
-  const auto cause=errno;
-  if (cause==ENOLINK) result["active_input"]=false;
-  result["input_timing_error"]=std::generic_category().message(cause);
+  const auto cause = errno;
+  if (cause == ENOLINK) result["active_input"] = false;
+  result["input_timing_error"] = std::generic_category().message(cause);
  }
  v4l2_format format{};
  format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -655,8 +652,8 @@ void PerformanceAudit::observe_usb_mode(nlohmann::json& record, const backend::m
   {{"transport", frameworks::reflection::enum_name(m.transport)}, {"format", m.fourcc}, {"width", m.width}, {"height", m.height}, {"stride", m.stride}, {"colorspace", m.colorspace},
    {"quantization", m.quantization}, {"ycbcr_enc", m.encoding}, {"xfer_func", m.transfer}, {"rate", {m.rate.numerator, m.rate.denominator}},
    {"usb_mbps", m.speed ? nlohmann::json(m.speed) : nlohmann::json(nullptr)}, {"request_bytes", m.request_bytes}, {"request_depth", m.depth}, {"persistent_dma", m.persistent},
-   {"cuda_registered", m.registered},{"qualification_run",m.qualification_run}});
- if (m.transport==CaptureTransport::UsbVramDma && !m.active_hdmi) record["active_input"]=nullptr;
+   {"cuda_registered", m.registered}, {"qualification_run", m.qualification_run}});
+ if (m.transport == CaptureTransport::UsbVramDma && !m.active_hdmi) record["active_input"] = nullptr;
 }
 nlohmann::json PerformanceAudit::camera_mode(const char* path) const {
  const auto requested = requested_transport();
@@ -687,9 +684,9 @@ nlohmann::json PerformanceAudit::camera_mode(const char* path) const {
  for (auto& [name, driver] : record.at("video_drivers").items()) {
   std::error_code ec;
   auto active = std::filesystem::canonical(root / name / "driver", ec);
-  const auto* expected=requested==CaptureTransport::UsbVramDma && name.ends_with(".1") ? "mmltk_usb_vram" : "usbfs";
-  if (ec || active.filename()!=expected) throw WorkloadIssue{WorkloadIssueKind::mode_changed,"Selected video interface owner changed"};
-  driver=expected;
+  const auto* expected = requested == CaptureTransport::UsbVramDma && name.ends_with(".1") ? "mmltk_usb_vram" : "usbfs";
+  if (ec || active.filename() != expected) throw WorkloadIssue{WorkloadIssueKind::mode_changed, "Selected video interface owner changed"};
+  driver = expected;
  }
  observe_usb_mode(record, m);
  return record;
@@ -863,8 +860,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
   while (members >> tid) observed.insert(tid);
   scheduling["verified"] = valid && observed == tids && roles.contains(sys::CaptureWorkerRole::Readiness);
   scheduling["all_four_active"] = scheduling.at("verified") == true && roles.size() == sys::capture_worker_roles.size();
-  scheduling["required_roles_active"]=scheduling.at("verified")==true && roles.size()==
-   (requested_transport()==CaptureTransport::UsbVramDma?1U:sys::capture_worker_roles.size());
+  scheduling["required_roles_active"] = scheduling.at("verified") == true && roles.size() == (requested_transport() == CaptureTransport::UsbVramDma ? 1U : sys::capture_worker_roles.size());
   scheduling["controller_observed"] = controller;
   const auto& host = scheduling.at("host");
   if (compare_usb &&
@@ -1012,8 +1008,8 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(
  }
 }
 PerformanceAudit::~PerformanceAudit() {
- ::munmap(gpu_,sizeof(*gpu_));
- ::munmap(sources_,sizeof(*sources_));
+ ::munmap(gpu_, sizeof(*gpu_));
+ ::munmap(sources_, sizeof(*sources_));
  ::munmap(analysis_, sizeof(*analysis_));
  if (screen_pack_) ::munmap(screen_pack_, sizeof(*screen_pack_));
  ::munmap(usb_, sizeof(*usb_));
@@ -1031,36 +1027,43 @@ std::uint64_t PerformanceAudit::finish_control_delay() {
 void PerformanceAudit::reconcile_control_reads(nlohmann::json& observation) const {
  // The owner has stopped. Acquisition and release are independently appended
  // and may be assigned to a different interval from the browser's draw.
- using Window=backend::media::live::performance::AnalysisMeasurement::Window;
- std::map<std::uint64_t,Window::Release> acquired,released;
- bool invalid=false;
- for (const auto& window:analysis_->windows) {
-  const auto index=[&](const auto& inventory,auto& destination) {
-   const auto count=inventory.count.load();
-   if (count>inventory.entries.size()) {invalid=true;return;}
-   for (const auto& event:std::span(inventory.entries).first(count))
-    if (!destination.emplace(event.publication,event).second) invalid=true;
+ using AnalysisWindow = backend::media::live::performance::AnalysisMeasurement::Window;
+ std::map<std::uint64_t, AnalysisWindow::Release> acquired, released;
+ bool invalid = false;
+ for (const auto& window : analysis_->windows) {
+  const auto index = [&](const auto& inventory, auto& destination) {
+   const auto count = inventory.count.load();
+   if (count > inventory.entries.size()) {
+    invalid = true;
+    return;
+   }
+   for (const auto& event : std::span(inventory.entries).first(count))
+    if (!destination.emplace(event.publication, event).second) invalid = true;
   };
-  index(window.submissions,acquired);
-  index(window.releases,released);
+  index(window.submissions, acquired);
+  index(window.releases, released);
  }
- std::array<unsigned,3> settled{};
- for (unsigned phase=0;phase<settled.size();++phase) {
-  const auto& submitted=observation.at("submitted_publications").at(std::to_string(phase));
-  for (const auto& [key,revision]:submitted.items()) {
-   const auto publication=std::stoull(key);
-   auto first=acquired.find(publication),last=released.find(publication);
-   if (first==acquired.end() && last==released.end()) continue; // retained across the interval boundary
-   if (first==acquired.end() || last==released.end() || first->second.revision!=revision ||
-       first->second.settled>last->second.settled) {invalid=true;continue;}
-   auto expected=first->second;
-   expected.settled=last->second.settled;
-   if (expected!=last->second || !expected.transfer || !expected.device || !expected.allocation) invalid=true;
-   else ++settled[phase];
+ std::array<unsigned, 3> settled{};
+ for (unsigned phase = 0; phase < settled.size(); ++phase) {
+  const auto& submitted = observation.at("submitted_publications").at(std::to_string(phase));
+  for (const auto& [key, revision] : submitted.items()) {
+   const auto publication = std::stoull(key);
+   auto first = acquired.find(publication), last = released.find(publication);
+   if (first == acquired.end() && last == released.end()) continue;  // retained across the interval boundary
+   if (first == acquired.end() || last == released.end() || first->second.revision != revision || first->second.settled > last->second.settled) {
+    invalid = true;
+    continue;
+   }
+   auto expected = first->second;
+   expected.settled = last->second.settled;
+   if (expected != last->second || !expected.transfer || !expected.device || !expected.allocation)
+    invalid = true;
+   else
+    ++settled[phase];
   }
  }
- observation["settled_per_control_phase"]=settled;
- observation["physical_progress_verified"]=!invalid && std::ranges::all_of(settled,[](auto count){return count!=0;});
+ observation["settled_per_control_phase"] = settled;
+ observation["physical_progress_verified"] = !invalid && std::ranges::all_of(settled, [](auto count) { return count != 0; });
 }
 std::uint64_t PerformanceAudit::completed() const noexcept { return analysis_->completed.load(std::memory_order_acquire); }
 bool PerformanceAudit::attached() const { return shared_->attached.load(std::memory_order_acquire); }
@@ -1122,30 +1125,30 @@ nlohmann::json distribution(const perf::LiveMeasurement::Samples& sample, std::u
  summary["overflow"] = false;
  return summary;
 }
-auto provider_key(const perf::GpuMeasurement::Provider& provider) {
- return std::pair{provider.frame.key(), provider.settled};
-}
+auto provider_key(const perf::GpuMeasurement::Provider& provider) { return std::pair{provider.frame.key(), provider.settled}; }
 bool matches_provider(const perf::AnalysisMeasurement::Window& analysis, std::size_t index, const perf::GpuMeasurement::Provider& provider) {
- return index < analysis.provider_frames && index < analysis.providers.size() && provider.frame.valid() &&
-        provider.frame.detector_end <= provider.settled && provider_key(analysis.providers[index]) == provider_key(provider);
+ return index < analysis.provider_frames && index < analysis.providers.size() && provider.frame.valid() && provider.frame.detector_end <= provider.settled &&
+        provider_key(analysis.providers[index]) == provider_key(provider);
 }
 struct DispatchSamples {
- std::vector<std::uint64_t> total,issue,processing,queue,submission,detector,sample_wait,result_wait,arming,decision;
+ std::vector<std::uint64_t> total, issue, processing, queue, submission, detector, sample_wait, result_wait, arming, decision;
  std::vector<std::vector<std::uint64_t>> crops;
  backend::ml::runtime::AnalysisActivity resources{};
- std::uint64_t count{},accounted{},sample_requests{},missing_clock{};
- std::uint64_t projected_endpoints{},direct_endpoints{};
- explicit DispatchSamples(std::size_t n):crops(n){}
+ std::uint64_t count{}, accounted{}, sample_requests{}, missing_clock{};
+ std::uint64_t projected_endpoints{}, direct_endpoints{};
+ explicit DispatchSamples(std::size_t n) : crops(n) {}
  void record(const perf::GpuMeasurement::Frame& frame, bool provider_matched) {
   ++count;
   if (provider_matched) {
-   if (frame.captured) ++projected_endpoints;
-   else ++direct_endpoints;
+   if (frame.captured)
+    ++projected_endpoints;
+   else
+    ++direct_endpoints;
   }
-  const auto& a=frame.admission;
+  const auto& a = frame.admission;
   if (a.observed) {
    ++accounted;
-   resources+=a.activity;
+   resources += a.activity;
    if (a.sample_requested) {
     ++sample_requests;
     sample_wait.push_back(a.sample_ns);
@@ -1156,292 +1159,312 @@ struct DispatchSamples {
   if (a.forward_ns) detector.push_back(a.forward_ns);
   if (frame.queue_ns) queue.push_back(frame.queue_ns);
   if (frame.submit_ns) submission.push_back(frame.submit_ns);
-  if (frame.elapsed_ns && frame.elapsed_ns>=frame.ready_to_dispatch_ns) {
+  if (frame.elapsed_ns && frame.elapsed_ns >= frame.ready_to_dispatch_ns) {
    total.push_back(frame.elapsed_ns);
    issue.push_back(frame.ready_to_dispatch_ns);
-   processing.push_back(frame.elapsed_ns-frame.ready_to_dispatch_ns);
-  } else ++missing_clock;
-  for (unsigned i=0;i<crops.size();++i) if (frame.crop_ns[i]) crops[i].push_back(frame.crop_ns[i]);
+   processing.push_back(frame.elapsed_ns - frame.ready_to_dispatch_ns);
+  } else
+   ++missing_clock;
+  for (unsigned i = 0; i < crops.size(); ++i)
+   if (frame.crop_ns[i]) crops[i].push_back(frame.crop_ns[i]);
  }
  nlohmann::json report(bool reference) {
-  const auto duration=[](auto& values){return PerformanceAudit::duration_summary_ns(values);};
+  const auto duration = [](auto& values) { return PerformanceAudit::duration_summary_ns(values); };
   nlohmann::json activity;
-  backend::ml::runtime::visit_analysis_activity(resources,[&](auto key,auto value){activity[key]=value;});
+  backend::ml::runtime::visit_analysis_activity(resources, [&](auto key, auto value) { activity[key] = value; });
   nlohmann::json result{
-   {"count",count},{"missing_gpu_clock",missing_clock},{"missing_decisions",count-decision.size()},{"accounted_admissions",accounted},{"sample_requests",sample_requests},
-   {"detector_endpoints",{{"projected",projected_endpoints},{"direct",direct_endpoints},{"unknown",count-projected_endpoints-direct_endpoints}}},
-   {"resources",std::move(activity)},{"gpu_visible_to_all_detections",PerformanceAudit::duration_summary_ns(total,reference?perf::single_crop_reference_ns:0)},{"gpu_ready_to_dispatch",duration(issue)},
-   {"dispatched_gpu_span",duration(processing)},{"physical_detector_span",duration(detector)},{"host_dispatch",duration(submission)},{"validated_arrival_to_issue",duration(queue)},
-   {"sample_credit_wait",duration(sample_wait)},{"result_reservation",duration(result_wait)},{"arm_submission",duration(arming)},
-   {"decision_evaluation",duration(decision)},{"gpu_visible_to_crop",nlohmann::json::array()}
+   {"count", count}, {"missing_gpu_clock", missing_clock}, {"missing_decisions", count - decision.size()}, {"accounted_admissions", accounted}, {"sample_requests", sample_requests},
+   {"detector_endpoints", {{"projected", projected_endpoints}, {"direct", direct_endpoints}, {"unknown", count - projected_endpoints - direct_endpoints}}}, {"resources", std::move(activity)},
+   {"gpu_visible_to_all_detections", PerformanceAudit::duration_summary_ns(total, reference ? perf::single_crop_reference_ns : 0)}, {"gpu_ready_to_dispatch", duration(issue)},
+   {"dispatched_gpu_span", duration(processing)}, {"physical_detector_span", duration(detector)}, {"host_dispatch", duration(submission)}, {"validated_arrival_to_issue", duration(queue)},
+   {"sample_credit_wait", duration(sample_wait)}, {"result_reservation", duration(result_wait)}, {"arm_submission", duration(arming)}, {"decision_evaluation", duration(decision)},
+   {"gpu_visible_to_crop", nlohmann::json::array()}
   };
   if (reference) {
-   auto& timing=result.at("gpu_visible_to_all_detections");
-   timing["single_crop_soft_reference_ns"]=perf::single_crop_reference_ns;
-   timing["soft_reference_exceedances"]=timing.value("older_than_period",0ULL);
+   auto& timing = result.at("gpu_visible_to_all_detections");
+   timing["single_crop_soft_reference_ns"] = perf::single_crop_reference_ns;
+   timing["soft_reference_exceedances"] = timing.value("older_than_period", 0ULL);
   }
-  for (auto& crop:crops) result["gpu_visible_to_crop"].push_back(duration(crop));
+  for (auto& crop : crops) result["gpu_visible_to_crop"].push_back(duration(crop));
   return result;
  }
 };
 }  // namespace
-nlohmann::json PerformanceAudit::report_gpu(const perf::GpuMeasurement::Window& window,const perf::AnalysisMeasurement::Window& analysis) {
- using Qualification=backend::media::live::LiveQualification;
- const auto total=window.count;
- const auto decisions=window.decisions.count.load();
- const bool overflow=total>window.frames.size() || analysis.provider_frames>analysis.providers.size() || decisions>window.decisions.entries.size();
- nlohmann::json report{{"count",total},{"overflow",overflow},{"identity_match",false},{"comparison_qualified",false}};
+nlohmann::json PerformanceAudit::report_gpu(const perf::GpuMeasurement::Window& window, const perf::AnalysisMeasurement::Window& analysis) {
+ using Qualification = backend::media::live::LiveQualification;
+ const auto total = window.count;
+ const auto decisions = window.decisions.count.load();
+ const bool overflow = total > window.frames.size() || analysis.provider_frames > analysis.providers.size() || decisions > window.decisions.entries.size();
+ nlohmann::json report{{"count", total}, {"overflow", overflow}, {"identity_match", false}, {"comparison_qualified", false}};
  if (!total || overflow) return report;
- const auto& treatment=analysis.treatment;
- const auto& first=window.frames.front();
- if (!first.crops || first.crops>first.inputs.size()) return report;
- DispatchSamples host(first.crops),device(first.crops);
- std::uint64_t installs{},eligible{},triggered{},changed{},previous{},failed{},slower{},unsupported{},mismatch{},invalid_issue{},previous_ticket{};
- using Provider=perf::GpuMeasurement::Provider;
- std::map<decltype(provider_key(Provider{})),std::uint64_t> cpu;
+ const auto& treatment = analysis.treatment;
+ const auto& first = window.frames.front();
+ if (!first.crops || first.crops > first.inputs.size()) return report;
+ DispatchSamples host(first.crops), device(first.crops);
+ std::uint64_t installs{}, eligible{}, triggered{}, changed{}, previous{}, failed{}, slower{}, unsupported{}, mismatch{}, invalid_issue{}, previous_ticket{};
+ using Provider = perf::GpuMeasurement::Provider;
+ std::map<decltype(provider_key(Provider{})), std::uint64_t> cpu;
  std::uint64_t duplicates{};
- for (const auto& decision:std::span(window.decisions.entries).first(decisions))
-  duplicates+=!cpu.emplace(provider_key(decision.provider),decision.elapsed_ns).second;
- for (std::size_t i=0;i<total;++i) {
-  const auto& frame=window.frames[i];
-  const auto& id=frame.provider.frame;
-  const auto ordinal=id.arrival.ordinal;
-  const bool issued=frame.issued!=0;
-  installs+=frame.installed;
-  eligible+=frame.eligible;
-  triggered+=frame.originated_at_source && issued;
-  failed+=frame.qualification==Qualification::ParityFailure;
-  slower+=frame.qualification==Qualification::Slower;
-  unsupported+=frame.qualification==Qualification::Unsupported;
+ for (const auto& decision : std::span(window.decisions.entries).first(decisions)) duplicates += !cpu.emplace(provider_key(decision.provider), decision.elapsed_ns).second;
+ for (std::size_t i = 0; i < total; ++i) {
+  const auto& frame = window.frames[i];
+  const auto& id = frame.provider.frame;
+  const auto ordinal = id.arrival.ordinal;
+  const bool issued = frame.issued != 0;
+  installs += frame.installed;
+  eligible += frame.eligible;
+  triggered += frame.originated_at_source && issued;
+  failed += frame.qualification == Qualification::ParityFailure;
+  slower += frame.qualification == Qualification::Slower;
+  unsupported += frame.qualification == Qualification::Unsupported;
   const bool provider_matched = matches_provider(analysis, i, frame.provider);
   if (!provider_matched) ++mismatch;
-  if ((issued && (!frame.eligible || !frame.captured || !frame.originated_at_source || frame.issued!=ordinal || frame.settled!=ordinal ||
-                  !frame.ticket || frame.ticket<=previous_ticket)) ||
-      (!issued && (frame.originated_at_source || frame.ticket)) || (frame.captured && frame.settled!=ordinal) ||
-      frame.eligible!=(frame.qualification==Qualification::Matched || frame.qualification==Qualification::Slower)) ++invalid_issue;
-  if (issued) previous_ticket=frame.ticket;
-  changed+=id.arrival.session!=treatment.session || id.model!=treatment.model || !ordinal || ordinal<=previous ||
-    frame.inputs!=first.inputs || frame.input_bytes!=first.input_bytes || frame.output_bytes!=first.output_bytes || frame.crops!=treatment.count ||
-    frame.crops!=first.crops || frame.nearest!=first.nearest || frame.combined!=first.combined || frame.captured!=first.captured;
-  previous=ordinal;
-  auto& population=issued ? device : host;
+  if ((issued && (!frame.eligible || !frame.captured || !frame.originated_at_source || frame.issued != ordinal || frame.settled != ordinal || !frame.ticket || frame.ticket <= previous_ticket)) ||
+      (!issued && (frame.originated_at_source || frame.ticket)) || (frame.captured && frame.settled != ordinal) ||
+      frame.eligible != (frame.qualification == Qualification::Matched || frame.qualification == Qualification::Slower))
+   ++invalid_issue;
+  if (issued) previous_ticket = frame.ticket;
+  changed += id.arrival.session != treatment.session || id.model != treatment.model || !ordinal || ordinal <= previous || frame.inputs != first.inputs || frame.input_bytes != first.input_bytes ||
+             frame.output_bytes != first.output_bytes || frame.crops != treatment.count || frame.crops != first.crops || frame.nearest != first.nearest || frame.combined != first.combined ||
+             frame.captured != first.captured;
+  previous = ordinal;
+  auto& population = issued ? device : host;
   population.record(frame, provider_matched);
-  if (auto found=cpu.find(provider_key(frame.provider));found!=cpu.end()) {
+  if (auto found = cpu.find(provider_key(frame.provider)); found != cpu.end()) {
    population.decision.push_back(found->second);
    cpu.erase(found);
   }
  }
- const bool matched=total==analysis.provider_frames && !mismatch && !analysis.incomplete_frames && !analysis.mismatched_frames && !changed &&
-                    !invalid_issue && !duplicates && cpu.empty() && !window.layout_changes;
- const auto& times=window.resize_times;
- const auto& layout=window.layout;
- const auto text=[](const auto& chars){return std::string(chars.begin(),std::ranges::find(chars,'\0'));};
- const bool reference=first.crops==1 && text(window.device.name)=="NVIDIA GeForce RTX 3090 Ti";
- report.update({
-  {"source_session",first.provider.frame.arrival.session},{"first_ordinal",first.provider.frame.arrival.ordinal},{"last_ordinal",previous},{"configuration",first.provider.frame.model},
-  {"device_ordinal",window.device.ordinal},{"device_name",text(window.device.name)},{"device_uuid",common::types::hex_encode(window.device.uuid)},
-  {"input_addresses",std::vector<std::uintptr_t>(first.inputs.begin(),first.inputs.begin()+first.crops)},
-  {"input_bytes",first.input_bytes},{"output_capacity_bytes",first.output_bytes},
-  {"installations",installs},{"unstable_or_unmatched",changed},{"identity_match",matched},{"provider_mismatches",mismatch},{"invalid_issue_receipts",invalid_issue},
-  {"duplicate_decisions",duplicates},{"unmatched_decisions",cpu.size()},{"nearest",first.nearest},{"combined",first.combined},{"complete_graph",first.captured},
-  {"setup_resize_ns",{{"nearest_combined",times[0]},{"nearest_separate",times[1]},{"bilinear_combined",times[2]},{"bilinear_separate",times[3]}}},
-  {"device_eligible",eligible},{"device_issued",device.count},{"generated_at_source",triggered},{"capability_detail",text(window.reason)},
-  {"failed_parity",failed},{"unsupported",unsupported},{"slower",slower},{"mixed_dispatch",bool(host.count && device.count)},
-  {"comparison_qualified",matched && !failed && eligible==total && device.count==total && !device.missing_clock && !device.decision.empty() && device.accounted>0},
-  {"gpu_clock","CUDA %globaltimer (ns), producer-ready through final selected outputs"},
-  {"detector_clock","Captured forward duration uses the GPU clock. Its host endpoints and detector lag are estimates projected from a trailing GPU sample and host callback. Ordinary forward endpoints use the steady clock directly."},
-  {"metadata_bytes",{{"per_source",perf::GpuMeasurement::source_metadata_bytes},{"per_ingress",perf::GpuMeasurement::ingress_metadata_bytes},
-    {"device_control",window.control_bytes},{"pinned_control",window.control_bytes}}},
-  {"placement",{{"pool_read",layout.pool},{"slot_bytes",layout.slot},{"source_bytes",layout.source_bytes},{"view_offset",layout.offset},{"span_bytes",layout.span},
-    {"pitch",layout.pitch},{"grant_alignment",layout.grant_alignment},{"independently_charged",layout.independent_read},{"candidate_alignment",layout.alignment},{"aligned_input_bytes",layout.aligned_input_bytes},{"layout_changes",window.layout_changes},
-    {"writable_bytes",0},{"candidate_supported",false},{"reason","Producer grants only a shared image read through final retirement. No writable disjoint range or stable rotating graph binding is granted."}}},
-  {"resource_scope","Successful owner allocations, count/control registrations and transfers, direct input writes and bindings, and inspectable graph memcpy nodes. Only accounted admissions are summed."},
-  {"compact_registration_calls",nullptr},{"library_allocator_internals",nullptr},{"opaque_kernel_copy_bytes",nullptr},{"ordinary_uncaptured_library_copy_bytes",nullptr},
-  {"host",host.report(reference)},{"device",device.report(reference)}
- });
+ const bool matched =
+  total == analysis.provider_frames && !mismatch && !analysis.incomplete_frames && !analysis.mismatched_frames && !changed && !invalid_issue && !duplicates && cpu.empty() && !window.layout_changes;
+ const auto& times = window.resize_times;
+ const auto& layout = window.layout;
+ const auto text = [](const auto& chars) { return std::string(chars.begin(), std::ranges::find(chars, '\0')); };
+ const bool reference = first.crops == 1 && text(window.device.name) == "NVIDIA GeForce RTX 3090 Ti";
+ report.update(
+  {{"source_session", first.provider.frame.arrival.session}, {"first_ordinal", first.provider.frame.arrival.ordinal}, {"last_ordinal", previous}, {"configuration", first.provider.frame.model},
+   {"device_ordinal", window.device.ordinal}, {"device_name", text(window.device.name)}, {"device_uuid", common::types::hex_encode(window.device.uuid)},
+   {"input_addresses", std::vector<std::uintptr_t>(first.inputs.begin(), first.inputs.begin() + first.crops)}, {"input_bytes", first.input_bytes}, {"output_capacity_bytes", first.output_bytes},
+   {"installations", installs}, {"unstable_or_unmatched", changed}, {"identity_match", matched}, {"provider_mismatches", mismatch}, {"invalid_issue_receipts", invalid_issue},
+   {"duplicate_decisions", duplicates}, {"unmatched_decisions", cpu.size()}, {"nearest", first.nearest}, {"combined", first.combined}, {"complete_graph", first.captured},
+   {"setup_resize_ns", {{"nearest_combined", times[0]}, {"nearest_separate", times[1]}, {"bilinear_combined", times[2]}, {"bilinear_separate", times[3]}}}, {"device_eligible", eligible},
+   {"device_issued", device.count}, {"generated_at_source", triggered}, {"capability_detail", text(window.reason)}, {"failed_parity", failed}, {"unsupported", unsupported}, {"slower", slower},
+   {"mixed_dispatch", bool(host.count && device.count)},
+   {"comparison_qualified", matched && !failed && eligible == total && device.count == total && !device.missing_clock && !device.decision.empty() && device.accounted > 0},
+   {"gpu_clock", "CUDA %globaltimer (ns), producer-ready through final selected outputs"},
+   {"detector_clock",
+    "Captured forward duration uses the GPU clock. Its host endpoints and detector lag are estimates projected from a trailing GPU sample and host callback. Ordinary forward endpoints use the steady "
+    "clock directly."},
+   {"metadata_bytes", {{"per_source", perf::GpuMeasurement::source_metadata_bytes}, {"per_ingress", perf::GpuMeasurement::ingress_metadata_bytes}, {"device_control", window.control_bytes},
+                       {"pinned_control", window.control_bytes}}},
+   {"placement", {{"pool_read", layout.pool}, {"slot_bytes", layout.slot}, {"source_bytes", layout.source_bytes}, {"view_offset", layout.offset}, {"span_bytes", layout.span}, {"pitch", layout.pitch},
+                  {"grant_alignment", layout.grant_alignment}, {"independently_charged", layout.independent_read}, {"candidate_alignment", layout.alignment},
+                  {"aligned_input_bytes", layout.aligned_input_bytes}, {"layout_changes", window.layout_changes}, {"writable_bytes", 0}, {"candidate_supported", false},
+                  {"reason", "Producer grants only a shared image read through final retirement. No writable disjoint range or stable rotating graph binding is granted."}}},
+   {"resource_scope",
+    "Successful owner allocations, count/control registrations and transfers, direct input writes and bindings, and inspectable graph memcpy nodes. Only accounted admissions are summed."},
+   {"compact_registration_calls", nullptr}, {"library_allocator_internals", nullptr}, {"opaque_kernel_copy_bytes", nullptr}, {"ordinary_uncaptured_library_copy_bytes", nullptr},
+   {"host", host.report(reference)}, {"device", device.report(reference)}});
  return report;
 }
 // Join only after application exit. A logical publication, a delivery estimate
 // and a confirmed Wayland presentation remain three independent observations.
-nlohmann::json PerformanceAudit::report_usb(const perf::UsbCaptureMeasurement::Window& usb,
- const perf::AnalysisMeasurement::Window& analysis,const Measurement::Window& window) {
- using Json=nlohmann::json;
- using Arrival=backend::media::capture::SourceArrival;
+nlohmann::json PerformanceAudit::report_usb(const perf::UsbCaptureMeasurement::Window& usb, const perf::AnalysisMeasurement::Window& analysis, const Measurement::Window& window) {
+ using Json = nlohmann::json;
+ using Arrival = backend::media::capture::SourceArrival;
  Json intervals;
-   intervals = {{"frames", usb.frames.load()}, {"drops", usb.drops.load()}, {"corrupt", usb.corrupt.load()}, {"writer_bytes", usb.bytes.load()}};
-   if (usb.minimum_unreaped.load() != UINT32_MAX) intervals["submitted_unreaped_after_reap"] = {{"minimum", usb.minimum_unreaped.load()}, {"maximum", usb.maximum_unreaped.load()}};
-   intervals["uvc_device_clock"] = {
-    {"frames_with_pts", usb.pts_frames.load()}, {"frames_with_scr", usb.scr_frames.load()}, {"last_pts", usb.pts_frames.load() ? nlohmann::json(usb.last_pts.load()) : nlohmann::json(nullptr)},
-    {"last_scr", usb.scr_frames.load() ? nlohmann::json(usb.last_scr.load()) : nlohmann::json(nullptr)},
-    {"last_usb_sof", usb.scr_frames.load() ? nlohmann::json(usb.last_sof.load()) : nlohmann::json(nullptr)}, {"host_correlation", nullptr}
-   };
-   auto& clocks=intervals["uvc_device_clock"];
-   clocks["provenance"]="UVC payload header PTS/SCR/SOF, unsigned raw device ticks";
-   const auto observed=usb.clock_count.load();
-   clocks["overflow"]=observed>usb.clocks.size();
-
- const auto route=window.route_known.load()?window.route:Measurement::Route{};
- const bool vram=route.camera==CaptureTransport::UsbVramDma;
- const bool nv12=route.pixel_format==V4L2_PIX_FMT_NV12;
- const auto rows=std::uint64_t{route.height}+(nv12?route.height/2:0);
- const auto width=std::uint64_t{route.width}*(nv12?1:3);
- const bool layout=usb_transport(route.camera) && !window.route_changed.load() && rows && width && width<=route.pitch &&
-    (nv12 ? !((route.width|route.height)&1U) && route.camera!=CaptureTransport::UsbDmaChannels : route.pixel_format==V4L2_PIX_FMT_BGR24) &&
-    rows<=UINT32_MAX/route.pitch;
- const auto expected=layout?rows*route.pitch:0;
- const auto useful=layout?rows*width:0;
- intervals["ingress_clock"]=vram?"first participating kernel request completion":"first participating userspace usbfs reap";
- intervals["first_wire_byte_ns"]=nullptr;
- intervals["card_buffering_ns"]=nullptr;
- intervals["wire_to_first_request_completion_ns"]=nullptr;
- intervals["negotiated_frame_bytes"]=expected;
- intervals["useful_pixel_bytes"]=useful;
- intervals["row_padding_bytes"]=expected-useful;
- struct Source { Arrival arrival; std::uint64_t gpu{}; bool seen{}; };
- using Key=std::pair<std::uint64_t,std::uint64_t>;
- const auto key=[](Arrival a) {return Key{a.session,a.ordinal};};
- std::map<Key,Source> sources;
- std::uint64_t invalid{},missing{},duplicates{},foreign{},tails{},payload_changes{};
- bool overflow=observed>usb.clocks.size();
- const auto each=[&](const auto& inventory,auto visit) {
-  const auto count=inventory.count.load();
-  overflow|=count>inventory.entries.size();
-  for (const auto& row:std::span(inventory.entries).first(std::min<std::size_t>(count,inventory.entries.size()))) visit(row);
+ intervals = {{"frames", usb.frames.load()}, {"drops", usb.drops.load()}, {"corrupt", usb.corrupt.load()}, {"writer_bytes", usb.bytes.load()}};
+ if (usb.minimum_unreaped.load() != UINT32_MAX) intervals["submitted_unreaped_after_reap"] = {{"minimum", usb.minimum_unreaped.load()}, {"maximum", usb.maximum_unreaped.load()}};
+ intervals["uvc_device_clock"] = {
+  {"frames_with_pts", usb.pts_frames.load()}, {"frames_with_scr", usb.scr_frames.load()}, {"last_pts", usb.pts_frames.load() ? nlohmann::json(usb.last_pts.load()) : nlohmann::json(nullptr)},
+  {"last_scr", usb.scr_frames.load() ? nlohmann::json(usb.last_scr.load()) : nlohmann::json(nullptr)},
+  {"last_usb_sof", usb.scr_frames.load() ? nlohmann::json(usb.last_sof.load()) : nlohmann::json(nullptr)}, {"host_correlation", nullptr}
+ };
+ auto& clocks = intervals["uvc_device_clock"];
+ clocks["provenance"] = "UVC payload header PTS/SCR/SOF, unsigned raw device ticks";
+ const auto observed = usb.clock_count.load();
+ clocks["overflow"] = observed > usb.clocks.size();
+ const auto route = window.route_known.load() ? window.route : Measurement::Route{};
+ const bool vram = route.camera == CaptureTransport::UsbVramDma;
+ const bool nv12 = route.pixel_format == V4L2_PIX_FMT_NV12;
+ const auto rows = std::uint64_t{route.height} + (nv12 ? route.height / 2 : 0);
+ const auto width = std::uint64_t{route.width} * (nv12 ? 1 : 3);
+ const bool layout = usb_transport(route.camera) && !window.route_changed.load() && rows && width && width <= route.pitch &&
+                     (nv12 ? !((route.width | route.height) & 1U) && route.camera != CaptureTransport::UsbDmaChannels : route.pixel_format == V4L2_PIX_FMT_BGR24) && rows <= UINT32_MAX / route.pitch;
+ const auto expected = layout ? rows * route.pitch : 0;
+ const auto useful = layout ? rows * width : 0;
+ intervals["ingress_clock"] = vram ? "first participating kernel request completion" : "first participating userspace usbfs reap";
+ intervals["first_wire_byte_ns"] = nullptr;
+ intervals["card_buffering_ns"] = nullptr;
+ intervals["wire_to_first_request_completion_ns"] = nullptr;
+ intervals["negotiated_frame_bytes"] = expected;
+ intervals["useful_pixel_bytes"] = useful;
+ intervals["row_padding_bytes"] = expected - useful;
+ struct Source {
+  Arrival arrival;
+  std::uint64_t gpu{};
+  bool seen{};
+ };
+ using Key = std::pair<std::uint64_t, std::uint64_t>;
+ const auto key = [](Arrival a) { return Key{a.session, a.ordinal}; };
+ std::map<Key, Source> sources;
+ std::uint64_t invalid{}, missing{}, duplicates{}, foreign{}, tails{}, payload_changes{};
+ bool overflow = observed > usb.clocks.size();
+ const auto each = [&](const auto& inventory, auto visit) {
+  const auto count = inventory.count.load();
+  overflow |= count > inventory.entries.size();
+  for (const auto& row : std::span(inventory.entries).first(std::min<std::size_t>(count, inventory.entries.size()))) visit(row);
  };
  // Both inventories are assigned by ingress. Validation, assembly and
  // readiness may straddle the end. Freshness-only trailing arrivals
  // belong to later ingress and never enlarge this transfer population.
  Arrival previous{};
- each(analysis.arrivals,[&](Arrival a) {
-  if (!a.session || !a.ordinal || !a.ingress_ns || a.ingress_ns<window.begin_ns || a.ingress_ns>=window.end_ns ||
-      a.monotonic_ns<a.ingress_ns || (previous.session && (previous.session!=a.session || previous.ordinal+1!=a.ordinal ||
-      previous.monotonic_ns>a.monotonic_ns))) ++invalid;
-  previous=a;
-  if (!sources.emplace(key(a),Source{a}).second) ++duplicates;
+ each(analysis.arrivals, [&](Arrival a) {
+  if (!a.session || !a.ordinal || !a.ingress_ns || a.ingress_ns < window.begin_ns || a.ingress_ns >= window.end_ns || a.monotonic_ns < a.ingress_ns ||
+      (previous.session && (previous.session != a.session || previous.ordinal + 1 != a.ordinal || previous.monotonic_ns > a.monotonic_ns)))
+   ++invalid;
+  previous = a;
+  if (!sources.emplace(key(a), Source{a}).second) ++duplicates;
  });
- each(analysis.ready,[&](const auto& ready) {
-  const auto found=sources.find(key(ready.arrival));
-  if (found==sources.end() || found->second.arrival!=ready.arrival) ++foreign;
-  else if (found->second.gpu) ++duplicates;
-  else if (ready.origin || !ready.gpu) ++invalid;
-  else found->second.gpu=ready.gpu;
+ each(analysis.ready, [&](const auto& ready) {
+  const auto found = sources.find(key(ready.arrival));
+  if (found == sources.end() || found->second.arrival != ready.arrival)
+   ++foreign;
+  else if (found->second.gpu)
+   ++duplicates;
+  else if (ready.origin || !ready.gpu)
+   ++invalid;
+  else
+   found->second.gpu = ready.gpu;
  });
- std::vector<std::uint64_t> visibility,pacing,assembled,ingested;
- auto& clock_rows=clocks["observations"]=Json::array();
- for (const auto& row:std::span(usb.clocks).first(std::min<std::size_t>(observed,usb.clocks.size()))) {
-  const auto nullable=[](bool valid,auto value){return valid?Json(value):Json(nullptr);};
-  const auto a=row.arrival;
-  const auto found=sources.find(key(a));
-  const bool matched=found!=sources.end() && found->second.arrival==a;
-  const auto gpu=matched?found->second.gpu:0;
-  const bool ordered=row.first_chunk_ns && row.first_chunk_ns>=a.ingress_ns && row.last_request_ns>=row.first_chunk_ns &&
-    a.monotonic_ns>=row.last_request_ns && row.ready_ns>=a.monotonic_ns && gpu>=row.ready_ns &&
-    (!vram || (row.first_chunk_ns==a.ingress_ns && row.ready_ns==a.monotonic_ns && row.batches && row.rounds));
-  if (row.dispatched_bytes!=expected) ++payload_changes;
-  if (!matched) ++foreign;
-  else if (std::exchange(found->second.seen,true)) ++duplicates;
-  else if (!ordered || row.dropped || row.corrupt || row.discarded) ++invalid;
+ std::vector<std::uint64_t> visibility, pacing, assembled, ingested;
+ auto& clock_rows = clocks["observations"] = Json::array();
+ for (const auto& row : std::span(usb.clocks).first(std::min<std::size_t>(observed, usb.clocks.size()))) {
+  const auto nullable = [](bool valid, auto value) { return valid ? Json(value) : Json(nullptr); };
+  const auto a = row.arrival;
+  const auto found = sources.find(key(a));
+  const bool matched = found != sources.end() && found->second.arrival == a;
+  const auto gpu = matched ? found->second.gpu : 0;
+  const bool ordered = row.first_chunk_ns && row.first_chunk_ns >= a.ingress_ns && row.last_request_ns >= row.first_chunk_ns && a.monotonic_ns >= row.last_request_ns &&
+                       row.ready_ns >= a.monotonic_ns && gpu >= row.ready_ns && (!vram || (row.first_chunk_ns == a.ingress_ns && row.ready_ns == a.monotonic_ns && row.batches && row.rounds));
+  if (row.dispatched_bytes != expected) ++payload_changes;
+  if (!matched)
+   ++foreign;
+  else if (std::exchange(found->second.seen, true))
+   ++duplicates;
+  else if (!ordered || row.dropped || row.corrupt || row.discarded)
+   ++invalid;
   else {
-   visibility.push_back(row.ready_ns-row.first_chunk_ns);
-   assembled.push_back(row.ready_ns-row.last_request_ns);
-   ingested.push_back(gpu-row.ready_ns);
-   tails+=gpu>=window.end_ns;
+   visibility.push_back(row.ready_ns - row.first_chunk_ns);
+   assembled.push_back(row.ready_ns - row.last_request_ns);
+   ingested.push_back(gpu - row.ready_ns);
+   tails += gpu >= window.end_ns;
   }
-  clock_rows.push_back({{"first_participating_request_ns",nullable(row.first_chunk_ns,row.first_chunk_ns)},
-   {"dispatched_bytes",row.dispatched_bytes},{"session",nullable(a.session,a.session)},{"ordinal",nullable(a.ordinal,a.ordinal)},
-   {"ingress_ns",nullable(a.ingress_ns,a.ingress_ns)},{"validated_ns",nullable(a.monotonic_ns,a.monotonic_ns)},
-   {"ready_ns",nullable(row.ready_ns,row.ready_ns)},{"last_request_ns",nullable(row.last_request_ns,row.last_request_ns)},
-   {"live_gpu_ready_ns",nullable(gpu,gpu)},{"pts",nullable(row.pts_present,row.pts)},{"scr",nullable(row.scr_present,row.scr)},{"sof",nullable(row.scr_present,row.sof)},
-   {"batches",row.batches},{"compaction_rounds",row.rounds},{"peak_queued_requests",row.peak_queued},{"damaged_predecessors",row.discarded},{"corrupt",row.corrupt},{"dropped",row.dropped}});
+  clock_rows.push_back(
+   {{"first_participating_request_ns", nullable(row.first_chunk_ns, row.first_chunk_ns)}, {"dispatched_bytes", row.dispatched_bytes}, {"session", nullable(a.session, a.session)},
+    {"ordinal", nullable(a.ordinal, a.ordinal)}, {"ingress_ns", nullable(a.ingress_ns, a.ingress_ns)}, {"validated_ns", nullable(a.monotonic_ns, a.monotonic_ns)},
+    {"ready_ns", nullable(row.ready_ns, row.ready_ns)}, {"last_request_ns", nullable(row.last_request_ns, row.last_request_ns)}, {"live_gpu_ready_ns", nullable(gpu, gpu)},
+    {"pts", nullable(row.pts_present, row.pts)}, {"scr", nullable(row.scr_present, row.scr)}, {"sof", nullable(row.scr_present, row.sof)}, {"batches", row.batches}, {"compaction_rounds", row.rounds},
+    {"peak_queued_requests", row.peak_queued}, {"damaged_predecessors", row.discarded}, {"corrupt", row.corrupt}, {"dropped", row.dropped}});
  }
  std::uint64_t prior{};
- for (const auto& [id,source]:sources) {
+ for (const auto& [id, source] : sources) {
   if (!source.seen || !source.gpu) ++missing;
-  if (prior && prior<source.arrival.ingress_ns) pacing.push_back(source.arrival.ingress_ns-prior);
-  prior=source.arrival.ingress_ns;
+  if (prior && prior < source.arrival.ingress_ns) pacing.push_back(source.arrival.ingress_ns - prior);
+  prior = source.arrival.ingress_ns;
  }
- const auto goal=expected*8/9;
- intervals["payload_changes"]=payload_changes;
- intervals["frame_payload_bytes"]=expected && !payload_changes?Json(expected):Json(nullptr);
- intervals["throughput_reference_ns"]=goal?Json(goal):Json(nullptr);
- intervals["first_participating_request_to_gpu_visible"]=duration_summary_ns(visibility,goal);
- intervals["last_participating_request_to_assembly"]=duration_summary_ns(assembled);
- intervals["assembly_to_live_gpu_ready"]=duration_summary_ns(ingested);
- intervals["first_participating_request_spacing"]=duration_summary_ns(pacing);
- intervals["arrival_sources"]=sources.size();
- intervals["matched_sources"]=visibility.size();
- intervals["drain_tails"]=tails;
- intervals["duplicate_requests"]=duplicates;
- intervals["foreign_requests"]=foreign;
- intervals["invalid_request_boundaries"]=invalid;
- intervals["missing_request_boundaries"]=missing;
-   usb.work.for_each([&](auto kind, const Measurement::Rectangles& work) { intervals["work"][kind.name] = {{"bytes", work.bytes.load()}, {"operations", work.count.load()}}; });
-   usb.timing.for_each([&](auto metric, const Measurement::Samples& sample) {
-    const auto count = sample.count.load();
-    overflow|=count>sample.ns.size();
-    if (count > sample.ns.size())
-     intervals[metric.name] = {{"count", count}, {"overflow", true}};
-    else {
-     std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
-     intervals[metric.name] = duration_summary_ns(values);
-     intervals[metric.name]["overflow"] = false;
-    }
-    using enum backend::media::live::performance::UsbDuration;
-    if (metric.value == write_before_final_request || metric.value == physical_completion_before_final_request)
-     intervals[metric.name]["positive"] = metric.value == write_before_final_request ? usb.early_submissions.load() : usb.early_completions.load();
-   });
- intervals["overflow"]=overflow;
- intervals["request_timing_complete"]=layout && !missing && !invalid && !duplicates && !foreign && !overflow && !payload_changes &&
-   !sources.empty() && sources.size()==observed && visibility.size()==sources.size() && observed==usb.frames.load() &&
-   usb.bytes.load()==expected*sources.size() && !usb.drops.load() && !usb.corrupt.load();
+ const auto goal = expected * 8 / 9;
+ intervals["payload_changes"] = payload_changes;
+ intervals["frame_payload_bytes"] = expected && !payload_changes ? Json(expected) : Json(nullptr);
+ intervals["throughput_reference_ns"] = goal ? Json(goal) : Json(nullptr);
+ intervals["first_participating_request_to_gpu_visible"] = duration_summary_ns(visibility, goal);
+ intervals["last_participating_request_to_assembly"] = duration_summary_ns(assembled);
+ intervals["assembly_to_live_gpu_ready"] = duration_summary_ns(ingested);
+ intervals["first_participating_request_spacing"] = duration_summary_ns(pacing);
+ intervals["arrival_sources"] = sources.size();
+ intervals["matched_sources"] = visibility.size();
+ intervals["drain_tails"] = tails;
+ intervals["duplicate_requests"] = duplicates;
+ intervals["foreign_requests"] = foreign;
+ intervals["invalid_request_boundaries"] = invalid;
+ intervals["missing_request_boundaries"] = missing;
+ usb.work.for_each([&](auto kind, const Measurement::Rectangles& work) { intervals["work"][kind.name] = {{"bytes", work.bytes.load()}, {"operations", work.count.load()}}; });
+ usb.timing.for_each([&](auto metric, const Measurement::Samples& sample) {
+  const auto count = sample.count.load();
+  overflow |= count > sample.ns.size();
+  if (count > sample.ns.size())
+   intervals[metric.name] = {{"count", count}, {"overflow", true}};
+  else {
+   std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
+   intervals[metric.name] = duration_summary_ns(values);
+   intervals[metric.name]["overflow"] = false;
+  }
+  using enum backend::media::live::performance::UsbDuration;
+  if (metric.value == write_before_final_request || metric.value == physical_completion_before_final_request)
+   intervals[metric.name]["positive"] = metric.value == write_before_final_request ? usb.early_submissions.load() : usb.early_completions.load();
+ });
+ intervals["overflow"] = overflow;
+ intervals["request_timing_complete"] = layout && !missing && !invalid && !duplicates && !foreign && !overflow && !payload_changes && !sources.empty() && sources.size() == observed &&
+                                        visibility.size() == sources.size() && observed == usb.frames.load() && usb.bytes.load() == expected * sources.size() && !usb.drops.load() &&
+                                        !usb.corrupt.load();
  return intervals;
 }
-nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasurement::Window& measured, const perf::LiveMeasurement::Window& window,
- const perf::GpuMeasurement::Window* gpu,const perf::SourceMeasurement::Window* sources,const nlohmann::json* usb) {
- const bool direct=window.route_known.load() && usb_transport(window.route.camera);
- using Disposition=perf::SourceDisposition;
- using Window=perf::AnalysisMeasurement::Window;
- using Arrival=backend::media::capture::SourceArrival;
- using Json=nlohmann::json;
+nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasurement::Window& measured, const perf::LiveMeasurement::Window& window, const perf::GpuMeasurement::Window* gpu,
+ const perf::SourceMeasurement::Window* sources, const nlohmann::json* usb) {
+ const bool direct = window.route_known.load() && usb_transport(window.route.camera);
+ using Disposition = perf::SourceDisposition;
+ using Window = perf::AnalysisMeasurement::Window;
+ using Arrival = backend::media::capture::SourceArrival;
+ using Json = nlohmann::json;
  struct Record {
   Arrival arrival{};
   Window::Ready ready{};
   Window::Provider provider{};
-  Window::Presentation visible{},analyzed{};
-  Window::Release physical{},analysis_release{};
-  std::uint64_t release{},estimated{},confirmations{},retries{};
+  Window::Presentation visible{}, analyzed{};
+  Window::Release physical{}, analysis_release{};
+  std::uint64_t release{}, estimated{}, confirmations{}, retries{};
   std::optional<Disposition> disposition{};
  };
- std::map<std::pair<std::uint64_t,std::uint64_t>,Record> frames;
- std::set<std::uint64_t> origins,confirmed_stamps;
+ std::map<std::pair<std::uint64_t, std::uint64_t>, Record> frames;
+ std::set<std::uint64_t> origins, confirmed_stamps;
  bool overflow{};
- std::uint64_t stale{},duplicates{},gaps{};
- const auto each=[&](const auto& inventory,auto visit) {
-  const auto count=inventory.count.load();
-  if (count>inventory.entries.size()) overflow=true;
-  for (const auto& row:std::span(inventory.entries).first(std::min<std::size_t>(count,inventory.entries.size()))) visit(row);
+ std::uint64_t stale{}, duplicates{}, gaps{};
+ const auto each = [&](const auto& inventory, auto visit) {
+  const auto count = inventory.count.load();
+  if (count > inventory.entries.size()) overflow = true;
+  for (const auto& row : std::span(inventory.entries).first(std::min<std::size_t>(count, inventory.entries.size()))) visit(row);
  };
- const auto key=[](Arrival arrival){return std::pair{arrival.session,arrival.ordinal};};
- each(measured.arrivals,[&](Arrival a) {
-  if (!a.session || !a.ordinal || !a.monotonic_ns || !frames.emplace(key(a),Record{a}).second) ++duplicates;
+ const auto key = [](Arrival arrival) { return std::pair{arrival.session, arrival.ordinal}; };
+ each(measured.arrivals, [&](Arrival a) {
+  if (!a.session || !a.ordinal || !a.monotonic_ns || !frames.emplace(key(a), Record{a}).second) ++duplicates;
  });
- const auto join=[&](Arrival a,auto visit) {
-  const auto found=frames.find(key(a));
-  if (found==frames.end() || found->second.arrival!=a) ++stale;
-  else visit(found->second);
+ const auto join = [&](Arrival a, auto visit) {
+  const auto found = frames.find(key(a));
+  if (found == frames.end() || found->second.arrival != a)
+   ++stale;
+  else
+   visit(found->second);
  };
- if (sources) each(*sources,[&](const auto& row) { join(row.arrival,[&](auto& record){
-  if (row.disposition==Disposition::CancelledRetry) ++record.retries;
-  else if (record.disposition) ++duplicates;
-  else record.disposition=row.disposition;
- });});
- each(measured.ready,[&](auto ready) {join(ready.arrival,[&](auto& record){
-  if (record.ready.gpu) ++duplicates;
-  record.ready=ready;
- });});
+ if (sources)
+  each(*sources, [&](const auto& row) {
+   join(row.arrival, [&](auto& record) {
+    if (row.disposition == Disposition::CancelledRetry)
+     ++record.retries;
+    else if (record.disposition)
+     ++duplicates;
+    else
+     record.disposition = row.disposition;
+   });
+  });
+ each(measured.ready, [&](auto ready) {
+  join(ready.arrival, [&](auto& record) {
+   if (record.ready.gpu) ++duplicates;
+   record.ready = ready;
+  });
+ });
  // An arrival can have several provider settlements. Attribute quality to
  // the exact one selected by the physical join, even for a host graph entry.
- std::map<decltype(provider_key(Window::Provider{})),std::optional<bool>> projected;
+ std::map<decltype(provider_key(Window::Provider{})), std::optional<bool>> projected;
  if (gpu && gpu->count <= gpu->frames.size() && measured.provider_frames <= measured.providers.size()) {
   for (std::size_t i = 0; i < gpu->count; ++i) {
    const auto& frame = gpu->frames[i];
@@ -1449,301 +1472,304 @@ nlohmann::json PerformanceAudit::report_source_frames(const perf::AnalysisMeasur
    if (!unique || !matches_provider(measured, i, frame.provider)) entry->second.reset();
   }
  }
- std::map<decltype(Window::Frame{}.key()),Window::Provider> providers;
- each(measured.settled,[&](auto analysis) {join(analysis.frame.arrival,[&](auto& record){
-  if (!analysis.frame.valid() || !analysis.settled) ++stale;
-  if (!providers.emplace(analysis.frame.key(),analysis).second) ++duplicates;
-  if (!record.provider.settled || analysis.settled<record.provider.settled) record.provider=analysis;
- });});
- const auto revision=[](const auto& event){return std::tuple{event.arrival.session,event.arrival.ordinal,event.revision,event.model,event.publication};};
- using Key=decltype(revision(Window::Release{}));
- std::map<Key,Window::Release> submitted,released;
- std::set<std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>> transfers;
- std::map<std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>,Key> textures;
- std::set<std::pair<std::uint64_t,std::uint64_t>> publications;
+ std::map<decltype(Window::Frame{}.key()), Window::Provider> providers;
+ each(measured.settled, [&](auto analysis) {
+  join(analysis.frame.arrival, [&](auto& record) {
+   if (!analysis.frame.valid() || !analysis.settled) ++stale;
+   if (!providers.emplace(analysis.frame.key(), analysis).second) ++duplicates;
+   if (!record.provider.settled || analysis.settled < record.provider.settled) record.provider = analysis;
+  });
+ });
+ const auto revision = [](const auto& event) { return std::tuple{event.arrival.session, event.arrival.ordinal, event.revision, event.model, event.publication}; };
+ using Key = decltype(revision(Window::Release{}));
+ std::map<Key, Window::Release> submitted, released;
+ std::set<std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>> transfers;
+ std::map<std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>, Key> textures;
+ std::set<std::pair<std::uint64_t, std::uint64_t>> publications;
  std::set<Key> observed;
- std::map<Key,std::uint64_t> confirmed_publications;
- std::map<std::string,std::uint64_t> routes,analyzed_routes;
- const auto treatment=[](const Window::Release& receipt) {
-  return receipt.sampled ? (receipt.edited?"exclusive_edit":"direct_sample") : receipt.source_generation?"final_output":"rgba";
- };
- std::uint64_t peer{},device{},lost{};
- each(measured.submissions,[&](auto event){join(event.arrival,[&](auto&){
-  if (!event.publication || !event.settled || event.composition>event.settled) ++stale;
-  if (!submitted.emplace(revision(event),event).second || !publications.emplace(event.device,event.publication).second) ++duplicates;
- });});
- each(measured.releases,[&](auto event){join(event.arrival,[&](auto&){
-  if (!event.transfer || !event.device || !event.allocation || !event.revision || !event.composition ||
-      event.settled<event.composition || (device && device!=event.device)) ++stale;
-  if (event.sampled && (!event.sampled_epoch || event.sampled_epoch!=event.source_epoch || !event.sampled_generation ||
-      (event.edited ? event.sampled_generation==event.source_generation : event.sampled_generation!=event.source_generation))) ++stale;
-  const auto expected=submitted.find(revision(event));
-  if (expected==submitted.end()) ++lost;
-  else {
-   auto same=expected->second;
-   if (event.settled<same.settled) ++stale;
-   same.settled=event.settled;
-   if (same!=event) ++stale;
-  }
-  if (event.sampled && (!event.sampled_span || event.sampled_slot!=event.slot ||
-      event.sampled_offset!=event.offset || event.sampled_span!=event.span)) ++stale;
-  device=event.device;
-  if (!transfers.emplace(event.device,event.allocation,event.transfer).second || !released.emplace(revision(event),event).second) ++duplicates;
- });});
- each(measured.physical,[&](auto event){join(event.arrival,[&](auto& record){
-  if (!event.texture || !event.peer || !event.surface || !event.revision || !event.stamp || !event.product || (peer && peer!=event.peer)) ++stale;
-  peer=event.peer;
-  const auto [texture,inserted]=textures.emplace(std::tuple{event.peer,event.surface,event.texture},revision(event));
-  if (!inserted && texture->second!=revision(event)) ++stale;
-  observed.insert(revision(event));
-  const auto found=released.find(revision(event));
-  const auto receipt=found==released.end()?Window::Release{}:found->second;
-  if (!receipt.settled) ++lost;
-  else if (receipt.composition<event.arrival.monotonic_ns || receipt.composition>event.stamp) ++stale;
-  if (event.estimated) {
-   if (!record.estimated || event.stamp<record.estimated) record.estimated=event.stamp;
-  } else {
-   ++record.confirmations;
-   if (receipt.settled && submitted.contains(revision(event)) && confirmed_publications.emplace(revision(event),event.stamp).second) {
-    ++routes[treatment(receipt)];
-    if (event.detector) ++analyzed_routes[treatment(receipt)];
+ std::map<Key, std::uint64_t> confirmed_publications;
+ std::map<std::string, std::uint64_t> routes, analyzed_routes;
+ const auto treatment = [](const Window::Release& receipt) { return receipt.sampled ? (receipt.edited ? "exclusive_edit" : "direct_sample") : receipt.source_generation ? "final_output" : "rgba"; };
+ std::uint64_t peer{}, device{}, lost{};
+ each(measured.submissions, [&](auto event) {
+  join(event.arrival, [&](auto&) {
+   if (!event.publication || !event.settled || event.composition > event.settled) ++stale;
+   if (!submitted.emplace(revision(event), event).second || !publications.emplace(event.device, event.publication).second) ++duplicates;
+  });
+ });
+ each(measured.releases, [&](auto event) {
+  join(event.arrival, [&](auto&) {
+   if (!event.transfer || !event.device || !event.allocation || !event.revision || !event.composition || event.settled < event.composition || (device && device != event.device)) ++stale;
+   if (event.sampled && (!event.sampled_epoch || event.sampled_epoch != event.source_epoch || !event.sampled_generation ||
+                         (event.edited ? event.sampled_generation == event.source_generation : event.sampled_generation != event.source_generation)))
+    ++stale;
+   const auto expected = submitted.find(revision(event));
+   if (expected == submitted.end())
+    ++lost;
+   else {
+    auto same = expected->second;
+    if (event.settled < same.settled) ++stale;
+    same.settled = event.settled;
+    if (same != event) ++stale;
    }
-   if (event.detector) {
-    const auto provider=providers.find(Window::Frame{event.arrival,event.model,event.detector}.key());
-    if (provider==providers.end() || provider->second.settled<event.detector || provider->second.settled>event.product) ++stale;
-    else if (!record.analyzed.stamp || event.stamp<record.analyzed.stamp) {
-     record.analyzed=event;
-     record.analysis_release=receipt;
-     record.provider=provider->second;
+   if (event.sampled && (!event.sampled_span || event.sampled_slot != event.slot || event.sampled_offset != event.offset || event.sampled_span != event.span)) ++stale;
+   device = event.device;
+   if (!transfers.emplace(event.device, event.allocation, event.transfer).second || !released.emplace(revision(event), event).second) ++duplicates;
+  });
+ });
+ each(measured.physical, [&](auto event) {
+  join(event.arrival, [&](auto& record) {
+   if (!event.texture || !event.peer || !event.surface || !event.revision || !event.stamp || !event.product || (peer && peer != event.peer)) ++stale;
+   peer = event.peer;
+   const auto [texture, inserted] = textures.emplace(std::tuple{event.peer, event.surface, event.texture}, revision(event));
+   if (!inserted && texture->second != revision(event)) ++stale;
+   observed.insert(revision(event));
+   const auto found = released.find(revision(event));
+   const auto receipt = found == released.end() ? Window::Release{} : found->second;
+   if (!receipt.settled)
+    ++lost;
+   else if (receipt.composition < event.arrival.monotonic_ns || receipt.composition > event.stamp)
+    ++stale;
+   if (event.estimated) {
+    if (!record.estimated || event.stamp < record.estimated) record.estimated = event.stamp;
+   } else {
+    ++record.confirmations;
+    if (receipt.settled && submitted.contains(revision(event)) && confirmed_publications.emplace(revision(event), event.stamp).second) {
+     ++routes[treatment(receipt)];
+     if (event.detector) ++analyzed_routes[treatment(receipt)];
+    }
+    if (event.detector) {
+     const auto provider = providers.find(Window::Frame{event.arrival, event.model, event.detector}.key());
+     if (provider == providers.end() || provider->second.settled < event.detector || provider->second.settled > event.product)
+      ++stale;
+     else if (!record.analyzed.stamp || event.stamp < record.analyzed.stamp) {
+      record.analyzed = event;
+      record.analysis_release = receipt;
+      record.provider = provider->second;
+     }
+    }
+    if (!record.visible.stamp || event.stamp < record.visible.stamp) {
+     record.visible = event;
+     record.physical = receipt;
+     record.release = receipt.settled;
     }
    }
-   if (!record.visible.stamp || event.stamp<record.visible.stamp) {
-    record.visible=event;
-    record.physical=receipt;
-    record.release=receipt.settled;
-   }
-  }
- });});
- for (const auto& [key,receipt]:submitted)
-  if (!released.contains(key) || !observed.contains(key)) ++lost;
- Json report;
- auto& rows=report["frames"]=Json::array();
- std::vector<std::uint64_t> ages,analyzed_ages;
- std::uint64_t missing_analysis{},analyzed_misses{},newer_misses{};
- using Stamp=std::pair<std::uint64_t,std::uint64_t>;
- std::map<std::uint64_t,std::vector<Stamp>> arrivals;
- for (const auto& [key,frame]:frames)
-  arrivals[frame.arrival.session].emplace_back(frame.arrival.monotonic_ns,frame.arrival.ordinal);
- each(measured.trailing,[&](Arrival arrival) {
-  if (!arrival.session || !arrival.ordinal || arrival.monotonic_ns<window.end_ns) {++stale;return;}
-  arrivals[arrival.session].emplace_back(arrival.monotonic_ns,arrival.ordinal);
+  });
  });
- for (auto& [session,times]:arrivals) {
+ for (const auto& [publication_key, receipt] : submitted)
+  if (!released.contains(publication_key) || !observed.contains(publication_key)) ++lost;
+ Json report;
+ auto& rows = report["frames"] = Json::array();
+ std::vector<std::uint64_t> ages, analyzed_ages;
+ std::uint64_t missing_analysis{}, analyzed_misses{}, newer_misses{};
+ using Stamp = std::pair<std::uint64_t, std::uint64_t>;
+ std::map<std::uint64_t, std::vector<Stamp>> arrivals;
+ for (const auto& [frame_key, frame] : frames) arrivals[frame.arrival.session].emplace_back(frame.arrival.monotonic_ns, frame.arrival.ordinal);
+ each(measured.trailing, [&](Arrival arrival) {
+  if (!arrival.session || !arrival.ordinal || arrival.monotonic_ns < window.end_ns) {
+   ++stale;
+   return;
+  }
+  arrivals[arrival.session].emplace_back(arrival.monotonic_ns, arrival.ordinal);
+ });
+ for (auto& [session, times] : arrivals) {
   std::ranges::sort(times);
-  for (std::size_t i=1;i<times.size();++i)
-   if (times[i].second<=times[i-1].second || (times[i].first>=window.end_ns && times[i].second!=times[i-1].second+1)) ++stale;
+  for (std::size_t i = 1; i < times.size(); ++i)
+   if (times[i].second <= times[i - 1].second || (times[i].first >= window.end_ns && times[i].second != times[i - 1].second + 1)) ++stale;
  }
  std::uint64_t unknown_lag{};
- const auto newer_at=[&](const Arrival& a,std::uint64_t end)->Json {
-  if (!end || end<a.monotonic_ns) return nullptr;
-  const auto& times=arrivals.at(a.session);
-  if (end>=window.end_ns && end>=times.back().first) {
+ const auto newer_at = [&](const Arrival& a, std::uint64_t end) -> Json {
+  if (!end || end < a.monotonic_ns) return nullptr;
+  const auto& times = arrivals.at(a.session);
+  if (end >= window.end_ns && end >= times.back().first) {
    ++unknown_lag;
    return nullptr;
   }
-  const auto last=std::ranges::upper_bound(times,Stamp{end,UINT64_MAX});
-  if (last==times.begin() || (last-1)->second<a.ordinal) { ++unknown_lag; return nullptr; }
-  return (last-1)->second-a.ordinal;
+  const auto last = std::ranges::upper_bound(times, Stamp{end, UINT64_MAX});
+  if (last == times.begin() || (last - 1)->second < a.ordinal) {
+   ++unknown_lag;
+   return nullptr;
+  }
+  return (last - 1)->second - a.ordinal;
  };
  std::set<std::uint64_t> completions;
- std::map<std::string,std::uint64_t> outcomes;
- std::uint64_t settled_in_window{},unaccounted{},superseded{},retries{},analysis_elapsed_misses{};
+ std::map<std::string, std::uint64_t> outcomes;
+ std::uint64_t settled_in_window{}, unaccounted{}, superseded{}, retries{}, analysis_elapsed_misses{};
  std::vector<std::uint64_t> elapsed;
- std::uint64_t repeats{},misses{},skipped{},missing_ready{},missing_ingress{},missing_release{},missing_origin{},missing_feedback{},invalid{},confirmed{};
+ std::uint64_t repeats{}, misses{}, skipped{}, missing_ready{}, missing_ingress{}, missing_release{}, missing_origin{}, missing_feedback{}, invalid{}, confirmed{};
  Arrival previous{};
- const auto time=[](std::uint64_t n){return n?Json(n):Json(nullptr);};
- for (const auto& [identity,frame]:frames) {
-  const auto& a=frame.arrival;
-  const auto& p=frame.visible;
-  if (a.session==previous.session && a.ordinal>previous.ordinal+1) gaps+=a.ordinal-previous.ordinal-1;
-  previous=a;
-  missing_ingress+=!a.ingress_ns;
-  missing_origin+=!direct && !frame.ready.origin;
+ const auto time = [](std::uint64_t n) { return n ? Json(n) : Json(nullptr); };
+ for (const auto& [identity, frame] : frames) {
+  const auto& a = frame.arrival;
+  const auto& p = frame.visible;
+  if (a.session == previous.session && a.ordinal > previous.ordinal + 1) gaps += a.ordinal - previous.ordinal - 1;
+  previous = a;
+  missing_ingress += !a.ingress_ns;
+  missing_origin += !direct && !frame.ready.origin;
   if (frame.ready.origin) origins.insert(frame.ready.origin);
-  missing_ready+=!frame.ready.gpu;
-  missing_feedback+=!p.stamp;
-  missing_release+=!frame.release;
-  skipped+=!frame.provider.settled;
-  retries+=frame.retries;
-  const auto disposition=frame.disposition;
-  const bool replaced=disposition==Disposition::IngressReplaced || disposition==Disposition::PendingReplaced ||
-                      disposition==Disposition::StalePending || disposition==Disposition::Superseded;
-  superseded+=replaced;
+  missing_ready += !frame.ready.gpu;
+  missing_feedback += !p.stamp;
+  missing_release += !frame.release;
+  skipped += !frame.provider.settled;
+  retries += frame.retries;
+  const auto disposition = frame.disposition;
+  const bool replaced =
+   disposition == Disposition::IngressReplaced || disposition == Disposition::PendingReplaced || disposition == Disposition::StalePending || disposition == Disposition::Superseded;
+  superseded += replaced;
   if (disposition) ++outcomes[std::string(frameworks::reflection::enum_name(*disposition))];
   if (disposition && frame.provider.settled) ++duplicates;
   if (!frame.provider.settled && !replaced) ++unaccounted;
-  settled_in_window+=frame.provider.settled>=window.begin_ns && frame.provider.settled<window.end_ns && frame.provider.settled!=0;
-  if (frame.confirmations) repeats+=frame.confirmations-1;
-  if (p.stamp>=window.begin_ns && p.stamp<window.end_ns) {
+  settled_in_window += frame.provider.settled >= window.begin_ns && frame.provider.settled < window.end_ns && frame.provider.settled != 0;
+  if (frame.confirmations) repeats += frame.confirmations - 1;
+  if (p.stamp >= window.begin_ns && p.stamp < window.end_ns) {
    ++confirmed;
    confirmed_stamps.insert(p.stamp);
   }
-  const auto& analyzed=frame.analyzed;
-  missing_analysis+=!analyzed.stamp;
-  const bool ordered=a.ingress_ns<=a.monotonic_ns && (!frame.ready.gpu || frame.ready.gpu>=a.monotonic_ns) &&
-   (!frame.ready.origin || frame.ready.origin<=a.monotonic_ns) &&
-   (!frame.provider.settled || (frame.provider.frame.detector_end>=frame.ready.gpu && frame.provider.settled>=frame.provider.frame.detector_end)) &&
-   (!p.stamp || (p.stamp>=p.product && p.product>=frame.ready.gpu && p.product>=a.monotonic_ns && (!frame.release || frame.release>=p.product)));
-  invalid+=!ordered;
-  Json latency=nullptr;
+  const auto& analyzed = frame.analyzed;
+  missing_analysis += !analyzed.stamp;
+  const bool ordered = a.ingress_ns <= a.monotonic_ns && (!frame.ready.gpu || frame.ready.gpu >= a.monotonic_ns) && (!frame.ready.origin || frame.ready.origin <= a.monotonic_ns) &&
+                       (!frame.provider.settled || (frame.provider.frame.detector_end >= frame.ready.gpu && frame.provider.settled >= frame.provider.frame.detector_end)) &&
+                       (!p.stamp || (p.stamp >= p.product && p.product >= frame.ready.gpu && p.product >= a.monotonic_ns && (!frame.release || frame.release >= p.product)));
+  invalid += !ordered;
+  Json latency = nullptr;
   if (ordered && a.ingress_ns && p.stamp) {
-   const auto age=p.stamp-a.ingress_ns;
+   const auto age = p.stamp - a.ingress_ns;
    ages.push_back(age);
-   latency=age;
-   misses+=age>perf::capture_deadline_ns;
+   latency = age;
+   misses += age > perf::capture_deadline_ns;
   }
-  Json analyzed_latency=nullptr;
-  if (ordered && a.ingress_ns && analyzed.stamp && analyzed.stamp>=analyzed.product) {
-   const auto age=analyzed.stamp-a.ingress_ns;
+  Json analyzed_latency = nullptr;
+  if (ordered && a.ingress_ns && analyzed.stamp && analyzed.stamp >= analyzed.product) {
+   const auto age = analyzed.stamp - a.ingress_ns;
    analyzed_ages.push_back(age);
-   analyzed_latency=age;
-   analyzed_misses+=age>perf::capture_deadline_ns;
+   analyzed_latency = age;
+   analyzed_misses += age > perf::capture_deadline_ns;
   }
-  const auto& receipt=frame.physical;
-  const auto route=!frame.release ? Json(nullptr) :
-    Json(treatment(receipt));
-  const auto submission=submitted.find(revision(p));
-  const auto newer=[&](std::uint64_t end){return newer_at(a,end);};
-  const auto newer_analyzed=newer(analyzed.stamp);
-  const auto settled_lag=newer(frame.provider.settled);
-  const auto beyond=[](const Json& lag){return !lag.is_null() && lag>backend::media::live::kMaximumLiveFrameLag;};
-  newer_misses+=beyond(settled_lag) || beyond(newer_analyzed);
+  const auto& receipt = frame.physical;
+  const auto route = !frame.release ? Json(nullptr) : Json(treatment(receipt));
+  const auto submission = submitted.find(revision(p));
+  const auto newer = [&](std::uint64_t end) { return newer_at(a, end); };
+  const auto newer_analyzed = newer(analyzed.stamp);
+  const auto settled_lag = newer(frame.provider.settled);
+  const auto beyond = [](const Json& lag) { return !lag.is_null() && lag > backend::media::live::kMaximumLiveFrameLag; };
+  newer_misses += beyond(settled_lag) || beyond(newer_analyzed);
   if (ordered && a.ingress_ns && frame.provider.settled) {
-   elapsed.push_back(frame.provider.settled-a.ingress_ns);
-   analysis_elapsed_misses+=elapsed.back()>perf::capture_deadline_ns;
+   elapsed.push_back(frame.provider.settled - a.ingress_ns);
+   analysis_elapsed_misses += elapsed.back() > perf::capture_deadline_ns;
   }
-  if (analyzed.stamp>=window.begin_ns && analyzed.stamp<window.end_ns) completions.insert(analyzed.stamp);
+  if (analyzed.stamp >= window.begin_ns && analyzed.stamp < window.end_ns) completions.insert(analyzed.stamp);
   const auto detector_lag = newer(frame.provider.frame.detector_end);
   const auto endpoint = projected.find(provider_key(frame.provider));
   const Json estimated = endpoint != projected.end() && endpoint->second.has_value() ? Json(*endpoint->second) : Json(nullptr);
-  rows.push_back({{"source_disposition",disposition?Json(frameworks::reflection::enum_name(*disposition)):Json(nullptr)},
-   {"cancelled_retries",frame.retries},{"newer_at_settlement",settled_lag},{"detector_end_estimated",estimated},{"newer_at_detector_estimated",detector_lag.is_null() ? Json(nullptr) : estimated},
-   {"newer_at_detector",detector_lag},{"newer_at_commit",newer(p.product)},
-   {"newer_at_display",newer(p.stamp)},{"newer_at_analysis_display",newer_analyzed},{"newer_at_release",newer(frame.release)},{"newer_at_analysis_release",newer(frame.analysis_release.settled)},{"session",a.session},{"source_ordinal",a.ordinal},{"source_origin_ns",time(frame.ready.origin)},{"first_ingress_ns",time(a.ingress_ns)},
-   {"publication",receipt.publication},{"analyzed_publication",analyzed.publication},{"sampled_slot",receipt.sampled_slot},
-   {"sampled_offset",receipt.sampled_offset},{"sampled_span",receipt.sampled_span},{"validated_ns",a.monotonic_ns},{"gpu_ready_ns",time(frame.ready.gpu)},{"detector_end_ns",time(frame.provider.frame.detector_end)},
-   {"provider_settled_ns",time(frame.provider.settled)},{"logical_commit_ns",time(p.product)},{"composition_ns",time(receipt.composition)},{"physical_transfer",time(receipt.transfer)},
-   {"device_incarnation",time(receipt.device)},{"peer",time(p.peer)},{"surface",time(p.surface)},{"model",time(p.model)},{"product_revision",time(p.revision)},
-   {"submitted_ns",submission==submitted.end()?Json(nullptr):time(submission->second.settled)},{"presentation_route",route},{"sampled_generation",time(receipt.sampled_generation)},
-   {"sampled_revision",receipt.sampled?Json(receipt.sampled_revision):Json(nullptr)},{"source_epoch",time(receipt.source_epoch)},{"source_generation",time(receipt.source_generation)},
-   {"source_slot",receipt.source_generation?Json(receipt.slot):Json(nullptr)},{"source_offset",receipt.source_generation?Json(receipt.offset):Json(nullptr)},
-   {"source_useful_bytes",time(receipt.useful)},{"source_reserved_bytes",time(receipt.padded)},{"initialized_bytes",time(receipt.initialized)},
-   {"source_pool_resident_bytes",time(receipt.pool_resident)},{"logical_aliases_at_capture",time(receipt.source_aliases)},{"independent_charge",receipt.independent},
-   {"available_callbacks_at_capture",receipt.source_generation?Json(receipt.callbacks):Json(nullptr)},
-   {"source_span",time(receipt.span)},{"output_allocation",time(receipt.allocation)},{"output_resident_bytes",time(receipt.output_bytes)},
-   {"external_release_ns",time(frame.release)},{"estimated_ns",time(frame.estimated)},{"confirmed_ns",time(p.stamp)},
-   {"analyzed_revision",time(analyzed.revision)},{"analyzed_texture",time(analyzed.texture)},{"analyzed_model",time(analyzed.model)},
-   {"analyzed_composition_ns",time(frame.analysis_release.composition)},{"analyzed_transfer",time(frame.analysis_release.transfer)},
-   {"analyzed_release_ns",time(frame.analysis_release.settled)},{"analyzed_allocation",time(frame.analysis_release.allocation)},
-   {"analyzed_sampled_generation",time(frame.analysis_release.sampled_generation)},{"analyzed_confirmation_ns",time(analyzed.stamp)},{"analyzed_latency_ns",analyzed_latency},
-   {"texture",time(p.texture)},{"latency_ns",latency},{"physical_presentations",frame.confirmations}});
+  rows.push_back(
+   {{"source_disposition", disposition ? Json(frameworks::reflection::enum_name(*disposition)) : Json(nullptr)}, {"cancelled_retries", frame.retries}, {"newer_at_settlement", settled_lag},
+    {"detector_end_estimated", estimated}, {"newer_at_detector_estimated", detector_lag.is_null() ? Json(nullptr) : estimated}, {"newer_at_detector", detector_lag},
+    {"newer_at_commit", newer(p.product)}, {"newer_at_display", newer(p.stamp)}, {"newer_at_analysis_display", newer_analyzed}, {"newer_at_release", newer(frame.release)},
+    {"newer_at_analysis_release", newer(frame.analysis_release.settled)}, {"session", a.session}, {"source_ordinal", a.ordinal}, {"source_origin_ns", time(frame.ready.origin)},
+    {"first_ingress_ns", time(a.ingress_ns)}, {"publication", receipt.publication}, {"analyzed_publication", analyzed.publication}, {"sampled_slot", receipt.sampled_slot},
+    {"sampled_offset", receipt.sampled_offset}, {"sampled_span", receipt.sampled_span}, {"validated_ns", a.monotonic_ns}, {"gpu_ready_ns", time(frame.ready.gpu)},
+    {"detector_end_ns", time(frame.provider.frame.detector_end)}, {"provider_settled_ns", time(frame.provider.settled)}, {"logical_commit_ns", time(p.product)},
+    {"composition_ns", time(receipt.composition)}, {"physical_transfer", time(receipt.transfer)}, {"device_incarnation", time(receipt.device)}, {"peer", time(p.peer)}, {"surface", time(p.surface)},
+    {"model", time(p.model)}, {"product_revision", time(p.revision)}, {"submitted_ns", submission == submitted.end() ? Json(nullptr) : time(submission->second.settled)}, {"presentation_route", route},
+    {"sampled_generation", time(receipt.sampled_generation)}, {"sampled_revision", receipt.sampled ? Json(receipt.sampled_revision) : Json(nullptr)}, {"source_epoch", time(receipt.source_epoch)},
+    {"source_generation", time(receipt.source_generation)}, {"source_slot", receipt.source_generation ? Json(receipt.slot) : Json(nullptr)},
+    {"source_offset", receipt.source_generation ? Json(receipt.offset) : Json(nullptr)}, {"source_useful_bytes", time(receipt.useful)}, {"source_reserved_bytes", time(receipt.padded)},
+    {"initialized_bytes", time(receipt.initialized)}, {"source_pool_resident_bytes", time(receipt.pool_resident)}, {"logical_aliases_at_capture", time(receipt.source_aliases)},
+    {"independent_charge", receipt.independent}, {"available_callbacks_at_capture", receipt.source_generation ? Json(receipt.callbacks) : Json(nullptr)}, {"source_span", time(receipt.span)},
+    {"output_allocation", time(receipt.allocation)}, {"output_resident_bytes", time(receipt.output_bytes)}, {"external_release_ns", time(frame.release)}, {"estimated_ns", time(frame.estimated)},
+    {"confirmed_ns", time(p.stamp)}, {"analyzed_revision", time(analyzed.revision)}, {"analyzed_texture", time(analyzed.texture)}, {"analyzed_model", time(analyzed.model)},
+    {"analyzed_composition_ns", time(frame.analysis_release.composition)}, {"analyzed_transfer", time(frame.analysis_release.transfer)}, {"analyzed_release_ns", time(frame.analysis_release.settled)},
+    {"analyzed_allocation", time(frame.analysis_release.allocation)}, {"analyzed_sampled_generation", time(frame.analysis_release.sampled_generation)},
+    {"analyzed_confirmation_ns", time(analyzed.stamp)}, {"analyzed_latency_ns", analyzed_latency}, {"texture", time(p.texture)}, {"latency_ns", latency},
+    {"physical_presentations", frame.confirmations}});
  }
- const auto dropped=window.counters[perf::CounterMetric::capture_drops_observed].load()+window.counters[perf::CounterMetric::ingress_drops].load();
- const auto replaced=window.counters[perf::CounterMetric::ingress_replaced].load();
- overflow|=measured.provider_frames>measured.providers.size() || measured.commit_count>measured.commits.size();
- const auto check=[&](auto,const auto& sample){overflow|=sample.count.load()>sample.ns.size();};
+ const auto dropped = window.counters[perf::CounterMetric::capture_drops_observed].load() + window.counters[perf::CounterMetric::ingress_drops].load();
+ const auto replaced = window.counters[perf::CounterMetric::ingress_replaced].load();
+ overflow |= measured.provider_frames > measured.providers.size() || measured.commit_count > measured.commits.size();
+ const auto check = [&](auto, const auto& sample) { overflow |= sample.count.load() > sample.ns.size(); };
  measured.durations.for_each(check);
  window.durations.for_each(check);
- overflow|=measured.operations.count.load()>measured.operations.entries.size();
- const bool clocks=direct ? usb && usb->value("request_timing_complete",false) &&
-    usb->value("matched_sources",0ULL)==frames.size() && origins.empty() : !missing_origin;
- const bool complete=clocks && !frames.empty() && !lost && !overflow && !stale && !duplicates && !gaps && !invalid && !dropped &&
-  !unaccounted && !missing_ingress && !missing_ready &&
-  !measured.incomplete_frames && !measured.mismatched_frames && !measured.display_changes && !measured.readback_failures &&
-  !window.counters[perf::CounterMetric::overlapping_loss_reports].load() && !window.counters[perf::CounterMetric::invalid_display_clocks].load();
- const auto interval=completions.size()>1 ? double(*completions.rbegin()-*completions.begin())/(completions.size()-1) : 0.0;
- using Operation=frameworks::gpu::ImagePixelTransfer;
- using Sample=frameworks::gpu::ImageTransferSample;
- using Product=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>;
- std::map<Product,std::vector<Sample>> operations;
- each(measured.operations,[&](const auto& op) {
-  operations[{op.session,op.ordinal,op.sample.revision}].push_back(op.sample);
- });
- auto& costs=report["operation_evidence"]=Json::array();
- std::map<std::string,unsigned> measured_routes;
+ overflow |= measured.operations.count.load() > measured.operations.entries.size();
+ const bool clocks = direct ? usb && usb->value("request_timing_complete", false) && usb->value("matched_sources", 0ULL) == frames.size() && origins.empty() : !missing_origin;
+ const bool complete = clocks && !frames.empty() && !lost && !overflow && !stale && !duplicates && !gaps && !invalid && !dropped && !unaccounted && !missing_ingress && !missing_ready &&
+                       !measured.incomplete_frames && !measured.mismatched_frames && !measured.display_changes && !measured.readback_failures &&
+                       !window.counters[perf::CounterMetric::overlapping_loss_reports].load() && !window.counters[perf::CounterMetric::invalid_display_clocks].load();
+ const auto interval = completions.size() > 1 ? double(*completions.rbegin() - *completions.begin()) / static_cast<double>(completions.size() - 1) : 0.0;
+ using Operation = frameworks::gpu::ImagePixelTransfer;
+ using Sample = frameworks::gpu::ImageTransferSample;
+ using Product = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
+ std::map<Product, std::vector<Sample>> operations;
+ each(measured.operations, [&](const auto& op) { operations[{op.session, op.ordinal, op.sample.revision}].push_back(op.sample); });
+ auto& costs = report["operation_evidence"] = Json::array();
+ std::map<std::string, unsigned> measured_routes;
  std::set<Product> joined_operations;
- for (const auto& [identity,confirmed_at]:confirmed_publications) {
-  const auto& receipt=released.at(identity);
-  const auto& a=receipt.arrival;
-  const auto confirmed_lag=newer_at(a,confirmed_at);
-  const auto release_lag=newer_at(a,receipt.settled);
+ for (const auto& [identity, confirmed_at] : confirmed_publications) {
+  const auto& receipt = released.at(identity);
+  const auto& a = receipt.arrival;
+  const auto confirmed_lag = newer_at(a, confirmed_at);
+  const auto release_lag = newer_at(a, receipt.settled);
   if (!receipt.source_generation) continue;
-  const auto route=treatment(receipt);
-  const Product product{a.session,a.ordinal,receipt.revision};
+  const auto route = treatment(receipt);
+  const Product product{a.session, a.ordinal, receipt.revision};
   joined_operations.insert(product);
-  const auto& samples=operations[product];
-  bool measured_ok=receipt.source_epoch && receipt.span && (!receipt.edited || receipt.sampled_revision) && receipt.independent && receipt.useful && receipt.padded>=receipt.useful &&
-    receipt.initialized && receipt.pool_resident>=receipt.padded && receipt.source_aliases;
-  const auto expected=receipt.edited?3U:receipt.sampled?0U:1U;
-  measured_ok&=samples.size()==expected;
-  auto launches=Json::array();
+  const auto& samples = operations[product];
+  bool measured_ok = receipt.source_epoch && receipt.span && (!receipt.edited || receipt.sampled_revision) && receipt.independent && receipt.useful && receipt.padded >= receipt.useful &&
+                     receipt.initialized && receipt.pool_resident >= receipt.padded && receipt.source_aliases;
+  const auto expected = receipt.edited ? 3U : receipt.sampled ? 0U : 1U;
+  measured_ok &= samples.size() == expected;
+  auto launches = Json::array();
   std::uint64_t previous_end{};
-  for (std::size_t i=0;i<samples.size();++i) {
-   const auto& op=samples[i];
-   const auto kind=op.operation;
-   const auto required=!receipt.edited ? Operation::Output : i==0 ? Operation::Snapshot : i==1 ? Operation::InPlace : Operation::Restore;
-   const auto name=kind==Operation::Output?"output":kind==Operation::Snapshot?"snapshot":kind==Operation::InPlace?"in_place":"restore";
-   const auto wall=op.completed>op.started ? op.completed-op.started : 0;
-   measured_ok&=kind==required && op.started>=a.monotonic_ns && op.started>=previous_end &&
-    wall && op.gpu_ns && op.write_bytes && op.read_bytes;
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+   const auto& op = samples[i];
+   const auto kind = op.operation;
+   const auto required = !receipt.edited ? Operation::Output : i == 0 ? Operation::Snapshot : i == 1 ? Operation::InPlace : Operation::Restore;
+   const auto name = kind == Operation::Output ? "output" : kind == Operation::Snapshot ? "snapshot" : kind == Operation::InPlace ? "in_place" : "restore";
+   const auto wall = op.completed > op.started ? op.completed - op.started : 0;
+   measured_ok &= kind == required && op.started >= a.monotonic_ns && op.started >= previous_end && wall && op.gpu_ns && op.write_bytes && op.read_bytes;
    if (receipt.edited)
-    measured_ok&=op.reserved_root && op.reserved_root==samples.front().reserved_root &&
-     op.reserved_root>=samples.front().write_bytes && std::uint64_t{op.reserved_root}+op.secondary_resident<=receipt.padded;
-   if (kind==Operation::Restore)
-    measured_ok&=op.started>=receipt.settled && op.write_bytes==samples.front().write_bytes && op.read_bytes==op.write_bytes;
-   if (kind==Operation::Snapshot) measured_ok&=op.read_bytes==op.write_bytes && op.write_bytes<=receipt.useful;
-   if (kind==Operation::InPlace) measured_ok&=op.read_bytes*3==op.write_bytes*7 && op.write_bytes<=samples.front().write_bytes;
-   if (kind==Operation::Output) measured_ok&=op.read_bytes*4==op.write_bytes*7 && op.write_bytes<=receipt.output_bytes;
-   previous_end=op.completed;
-   launches.push_back({{"kind",name},{"begin_ns",op.started},{"end_ns",time(op.completed)},{"wall_ns",time(wall)},
-     {"gpu_ns",time(op.gpu_ns)},{"timing_events_created",op.events_created},{"reserved_root_bytes",op.reserved_root},
-     {"secondary_resident_bytes",op.secondary_resident},{"read_bytes",op.read_bytes},{"write_bytes",op.write_bytes}});
+    measured_ok &= op.reserved_root && op.reserved_root == samples.front().reserved_root && op.reserved_root >= samples.front().write_bytes &&
+                   std::uint64_t{op.reserved_root} + op.secondary_resident <= receipt.padded;
+   if (kind == Operation::Restore) measured_ok &= op.started >= receipt.settled && op.write_bytes == samples.front().write_bytes && op.read_bytes == op.write_bytes;
+   if (kind == Operation::Snapshot) measured_ok &= op.read_bytes == op.write_bytes && op.write_bytes <= receipt.useful;
+   if (kind == Operation::InPlace) measured_ok &= op.read_bytes * 3 == op.write_bytes * 7 && op.write_bytes <= samples.front().write_bytes;
+   if (kind == Operation::Output) measured_ok &= op.read_bytes * 4 == op.write_bytes * 7 && op.write_bytes <= receipt.output_bytes;
+   previous_end = op.completed;
+   launches.push_back(
+    {{"kind", name}, {"begin_ns", op.started}, {"end_ns", time(op.completed)}, {"wall_ns", time(wall)}, {"gpu_ns", time(op.gpu_ns)}, {"timing_events_created", op.events_created},
+     {"reserved_root_bytes", op.reserved_root}, {"secondary_resident_bytes", op.secondary_resident}, {"read_bytes", op.read_bytes}, {"write_bytes", op.write_bytes}});
   }
   if (measured_ok) ++measured_routes[route];
-  costs.push_back({{"session",a.session},{"ordinal",a.ordinal},{"revision",receipt.revision},{"publication",receipt.publication},
-   {"allocation",receipt.allocation},{"transfer",receipt.transfer},{"route",route},{"independent",receipt.independent},
-   {"charged_bytes",receipt.padded},{"slot",receipt.slot},{"generation",receipt.source_generation},
-   {"source_epoch",receipt.source_epoch},{"sampled_generation",receipt.sampled_generation},{"sampled_revision",receipt.sampled_revision},
-   {"initialized_bytes",receipt.initialized},{"logical_aliases",receipt.source_aliases},{"callbacks_free",receipt.callbacks},
-   {"output_resident_bytes",receipt.output_bytes},{"useful_bytes",receipt.useful},{"pool_resident",receipt.pool_resident},
-   {"confirmed_ns",confirmed_at},{"newer_at_display",confirmed_lag},{"newer_at_release",release_lag},
-   {"release_ns",receipt.settled},{"complete",measured_ok},{"operations",std::move(launches)}});
+  costs.push_back(
+   {{"session", a.session}, {"ordinal", a.ordinal}, {"revision", receipt.revision}, {"publication", receipt.publication}, {"allocation", receipt.allocation}, {"transfer", receipt.transfer},
+    {"route", route}, {"independent", receipt.independent}, {"charged_bytes", receipt.padded}, {"slot", receipt.slot}, {"generation", receipt.source_generation},
+    {"source_epoch", receipt.source_epoch}, {"sampled_generation", receipt.sampled_generation}, {"sampled_revision", receipt.sampled_revision}, {"initialized_bytes", receipt.initialized},
+    {"logical_aliases", receipt.source_aliases}, {"callbacks_free", receipt.callbacks}, {"output_resident_bytes", receipt.output_bytes}, {"useful_bytes", receipt.useful},
+    {"pool_resident", receipt.pool_resident}, {"confirmed_ns", confirmed_at}, {"newer_at_display", confirmed_lag}, {"newer_at_release", release_lag}, {"release_ns", receipt.settled},
+    {"complete", measured_ok}, {"operations", std::move(launches)}});
  }
  std::size_t unpaired_operations{};
- for (const auto& [key,samples]:operations)
-  if (!joined_operations.contains(key)) unpaired_operations+=samples.size();
- report["unpaired_operations"]=unpaired_operations;
+ for (const auto& [product_key, samples] : operations)
+  if (!joined_operations.contains(product_key)) unpaired_operations += samples.size();
+ report["unpaired_operations"] = unpaired_operations;
  Json availability;
- for (const auto* name:{"direct_sample","final_output","exclusive_edit"})
-  availability[name]=measured_routes.contains(name)?"measured":routes.contains(name)?"incomplete":"unavailable";
- const auto rate=[&](std::uint64_t count) -> Json {
-  return window.end_ns>window.begin_ns?Json(1e9*count/(window.end_ns-window.begin_ns)):Json(nullptr);
+ for (const auto* name : {"direct_sample", "final_output", "exclusive_edit"}) availability[name] = measured_routes.contains(name) ? "measured" : routes.contains(name) ? "incomplete" : "unavailable";
+ const auto rate = [&](std::uint64_t count) -> Json {
+  return window.end_ns > window.begin_ns ? Json(1e9 * static_cast<double>(count) / static_cast<double>(window.end_ns - window.begin_ns)) : Json(nullptr);
  };
- report.update({{"capture_fps",rate(frames.size())},{"analysis_fps",rate(settled_in_window)},{"confirmed_fps",rate(confirmed_stamps.size())},
-   {"settled_in_window",settled_in_window},{"unaccounted_or_failed",unaccounted},{"source_dispositions",outcomes},{"cancelled_retries",retries},
-   {"first_ingress_to_settlement",duration_summary_ns(elapsed,perf::capture_deadline_ns)},{"settlement_deadline_misses",analysis_elapsed_misses},
-   {"physical_routes",routes},{"analyzed_routes",analyzed_routes},{"treatment_evidence",availability},{"submitted_reads",submitted.size()},{"released_reads",released.size()},
-   {"useful_completions",completions.size()},{"mean_useful_interval_ns",interval>0?Json(interval):Json(nullptr)},
-   {"useful_fps",interval>0?Json(1e9/interval):Json(nullptr)},{"target_interval_ns",1e9/perf::capture_target_fps},
-   {"newer_unknown",unknown_lag},{"ten_newer_misses",newer_misses},{"clock","CLOCK_MONOTONIC"},{"deadline_ns",perf::capture_deadline_ns},{"deadline_misses",misses},
-   {"first_ingress_to_confirmed",PerformanceAudit::duration_summary_ns(ages,perf::capture_deadline_ns)},
-   {"overflow",overflow},{"duplicates",duplicates},{"stale",stale},{"ordinal_gaps",gaps},{"invalid_clocks",invalid},{"unique_sources",frames.size()},
-   {"distinct_confirmed_in_window",confirmed},{"missing_feedback",missing_feedback},{"missing_ingress",missing_ingress},{"missing_source_origin",missing_origin},
-   {"missing_gpu_ready",missing_ready},{"missing_external_release",missing_release},{"unpaired_confirmations",lost},{"skipped_analysis",skipped},{"repeats",repeats},
-   {"producer_clock",direct?"uncorrelated":"source"},{"unique_origin_stamps",origins.size()},{"distinct_confirmation_stamps",confirmed_stamps.size()},{"missing_analyzed_confirmation",missing_analysis},
-   {"first_ingress_to_analyzed_confirmation",PerformanceAudit::duration_summary_ns(analyzed_ages,perf::capture_deadline_ns)},{"analyzed_deadline_misses",analyzed_misses},
-   {"input_drops",dropped},{"superseded",superseded},{"ingress_replaced_in_interval",replaced},{"coverage_complete",complete},
-   {"budget_pass",complete && !unknown_lag && !newer_misses && !misses && !analyzed_misses && !analysis_elapsed_misses && !analyzed_ages.empty() && !completions.empty()}});
+ report.update(
+  {{"capture_fps", rate(frames.size())}, {"analysis_fps", rate(settled_in_window)}, {"confirmed_fps", rate(confirmed_stamps.size())}, {"settled_in_window", settled_in_window},
+   {"unaccounted_or_failed", unaccounted}, {"source_dispositions", outcomes}, {"cancelled_retries", retries}, {"first_ingress_to_settlement", duration_summary_ns(elapsed, perf::capture_deadline_ns)},
+   {"settlement_deadline_misses", analysis_elapsed_misses}, {"physical_routes", routes}, {"analyzed_routes", analyzed_routes}, {"treatment_evidence", availability},
+   {"submitted_reads", submitted.size()}, {"released_reads", released.size()}, {"useful_completions", completions.size()}, {"mean_useful_interval_ns", interval > 0 ? Json(interval) : Json(nullptr)},
+   {"useful_fps", interval > 0 ? Json(1e9 / interval) : Json(nullptr)}, {"target_interval_ns", 1e9 / perf::capture_target_fps}, {"newer_unknown", unknown_lag}, {"ten_newer_misses", newer_misses},
+   {"clock", "CLOCK_MONOTONIC"}, {"deadline_ns", perf::capture_deadline_ns}, {"deadline_misses", misses},
+   {"first_ingress_to_confirmed", PerformanceAudit::duration_summary_ns(ages, perf::capture_deadline_ns)}, {"overflow", overflow}, {"duplicates", duplicates}, {"stale", stale}, {"ordinal_gaps", gaps},
+   {"invalid_clocks", invalid}, {"unique_sources", frames.size()}, {"distinct_confirmed_in_window", confirmed}, {"missing_feedback", missing_feedback}, {"missing_ingress", missing_ingress},
+   {"missing_source_origin", missing_origin}, {"missing_gpu_ready", missing_ready}, {"missing_external_release", missing_release}, {"unpaired_confirmations", lost}, {"skipped_analysis", skipped},
+   {"repeats", repeats}, {"producer_clock", direct ? "uncorrelated" : "source"}, {"unique_origin_stamps", origins.size()}, {"distinct_confirmation_stamps", confirmed_stamps.size()},
+   {"missing_analyzed_confirmation", missing_analysis}, {"first_ingress_to_analyzed_confirmation", PerformanceAudit::duration_summary_ns(analyzed_ages, perf::capture_deadline_ns)},
+   {"analyzed_deadline_misses", analyzed_misses}, {"input_drops", dropped}, {"superseded", superseded}, {"ingress_replaced_in_interval", replaced}, {"coverage_complete", complete},
+   {"budget_pass", complete && !unknown_lag && !newer_misses && !misses && !analyzed_misses && !analysis_elapsed_misses && !analyzed_ages.empty() && !completions.empty()}});
  return report;
 }
 namespace {
@@ -1765,7 +1791,7 @@ void report_analyzed_presentations(nlohmann::json& evidence, const perf::Analysi
  }
  window.durations.for_each([&](auto metric, const auto& sample) {
   const auto origin = perf::analysis_clocks[static_cast<std::size_t>(metric.value)].origin;
-  if (origin == perf::AnalysisOrigin::Readback || origin==perf::AnalysisOrigin::Operation || coverage == perf::AnalysisCoverage::first_source)
+  if (origin == perf::AnalysisOrigin::Readback || origin == perf::AnalysisOrigin::Operation || coverage == perf::AnalysisCoverage::first_source)
    evidence[metric.name] = distribution(sample, origin == perf::AnalysisOrigin::Source ? period : 0);
   else
    evidence[metric.name] = nullptr;
@@ -1824,60 +1850,60 @@ void report_analyzed_presentations(nlohmann::json& evidence, const perf::Analysi
  }
 }
 }  // namespace
-nlohmann::json PerformanceAudit::capture_targets(const nlohmann::json& windows,const nlohmann::json& source_rate,const nlohmann::json& outputs) {
- using Json=nlohmann::json;
- constexpr auto target=perf::capture_target_fps;
- constexpr auto minimum=target*perf::capture_analysis_seconds;
- Json source=nullptr,display=nullptr,refresh=nullptr;
- if (source_rate.is_array() && source_rate.size()==2 && source_rate[0].is_number_integer() && source_rate[1].is_number_integer() &&
-     source_rate[0]>0 && source_rate[1]>0)
-  source=source_rate[0].get<std::uint64_t>()>=target*source_rate[1].get<std::uint64_t>();
+nlohmann::json PerformanceAudit::capture_targets(const nlohmann::json& windows, const nlohmann::json& source_rate, const nlohmann::json& outputs) {
+ using Json = nlohmann::json;
+ constexpr auto target = perf::capture_target_fps;
+ constexpr auto minimum = target * perf::capture_analysis_seconds;
+ Json source = nullptr, display = nullptr, refresh = nullptr;
+ if (source_rate.is_array() && source_rate.size() == 2 && source_rate[0].is_number_integer() && source_rate[1].is_number_integer() && source_rate[0] > 0 && source_rate[1] > 0)
+  source = source_rate[0].get<std::uint64_t>() >= target * source_rate[1].get<std::uint64_t>();
  // Multiple active outputs have no verified surface-to-output association.
- if (outputs.is_array() && outputs.size()==1) {
-  const auto mode=outputs.front().value("current_mode",std::string{});
-  constexpr std::string_view key="refresh: ";
-  if (const auto position=mode.find(key);position!=std::string::npos) {
-   const auto* last=mode.data()+mode.size();
+ if (outputs.is_array() && outputs.size() == 1) {
+  const auto mode = outputs.front().value("current_mode", std::string{});
+  constexpr std::string_view key = "refresh: ";
+  if (const auto position = mode.find(key); position != std::string::npos) {
+   const auto* last = mode.data() + mode.size();
    double hz{};
-   const auto [end,ec]=std::from_chars(mode.data()+position+key.size(),last,hz);
-   if (ec==std::errc{} && std::isfinite(hz) && hz>0 && std::string_view(end,last).starts_with(" Hz")) {
-    refresh=hz;
-    display=hz>=target;
+   const auto [end, ec] = std::from_chars(mode.data() + position + key.size(), last, hz);
+   if (ec == std::errc{} && std::isfinite(hz) && hz > 0 && std::string_view(end, last).starts_with(" Hz")) {
+    refresh = hz;
+    display = hz >= target;
    }
   }
  }
- Json treatments=Json::array(),reference_route=nullptr;
- bool all=true;
- for (const auto& row:windows) {
-  if (row.at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
+ Json treatments = Json::array(), reference_route = nullptr;
+ bool all = true;
+ for (const auto& row : windows) {
+  if (row.at("stage") != requirements(WorkloadStage::Analysis).name) continue;
   const Json::json_pointer path("/native/analysis/source_to_display");
-  const bool observed=row.contains(path) && row.at(path).is_object();
-  const auto& browser=row.at("browser");
-  const auto route=row.value("capture_route",Json::object());
-  if (reference_route.is_null()) reference_route=route;
-  const auto rate=route.value("rate",Json::array());
-  const bool negotiated=route.value("width",0)==1920 && route.value("height",0)==1080 && route==reference_route && route.value("known",false) && !route.value("changed",true) &&
-    rate.is_array() && rate.size()==2 && rate[1]>0 && rate[0].get<std::uint64_t>()>=target*rate[1].get<std::uint64_t>();
-  const bool matched=negotiated && row.at("native_interval_ns")==std::uint64_t{perf::capture_analysis_seconds}*1'000'000'000 &&
-    browser.value("interval_overflow",true)==false && browser.at("product").at("display_clock")=="confirmed";
-  const auto camera=route.value("camera",std::string(frameworks::reflection::enum_name(CaptureTransport::Auto)));
-  const bool direct=usb_transport(frameworks::reflection::enum_from_name<CaptureTransport>(camera));
-  const bool sufficient=observed && row.at(path).value("useful_completions",0ULL)>0 && row.at(path).value("settled_in_window",0ULL)>0 &&
-    row.at(path).at("unique_sources")>=minimum && (direct ? row.at(path).at("unique_origin_stamps")==0 :
-      row.at(path).at("unique_origin_stamps")==row.at(path).at("unique_sources")) &&
-    row.at(path).at("distinct_confirmed_in_window")>0 && row.at(path).at("distinct_confirmation_stamps")>0;
+  const bool observed = row.contains(path) && row.at(path).is_object();
+  const auto& browser = row.at("browser");
+  const auto route = row.value("capture_route", Json::object());
+  if (reference_route.is_null()) reference_route = route;
+  const auto rate = route.value("rate", Json::array());
+  const bool negotiated = route.value("width", 0) == 1920 && route.value("height", 0) == 1080 && route == reference_route && route.value("known", false) && !route.value("changed", true) &&
+                          rate.is_array() && rate.size() == 2 && rate[1] > 0 && rate[0].get<std::uint64_t>() >= target * rate[1].get<std::uint64_t>();
+  const bool matched = negotiated && row.at("native_interval_ns") == std::uint64_t{perf::capture_analysis_seconds} * 1'000'000'000 && browser.value("interval_overflow", true) == false &&
+                       browser.at("product").at("display_clock") == "confirmed";
+  const auto camera = route.value("camera", std::string(frameworks::reflection::enum_name(CaptureTransport::Auto)));
+  const bool direct = usb_transport(frameworks::reflection::enum_from_name<CaptureTransport>(camera));
+  const bool sufficient = observed && row.at(path).value("useful_completions", 0ULL) > 0 && row.at(path).value("settled_in_window", 0ULL) > 0 && row.at(path).at("unique_sources") >= minimum &&
+                          (direct ? row.at(path).at("unique_origin_stamps") == 0 : row.at(path).at("unique_origin_stamps") == row.at(path).at("unique_sources")) &&
+                          row.at(path).at("distinct_confirmed_in_window") > 0 && row.at(path).at("distinct_confirmation_stamps") > 0;
   const Json::json_pointer usb_path("/native/usb");
-  const bool intact=direct ? observed && row.contains(usb_path) && row.at(usb_path).at("drops")==0 && row.at(usb_path).at("corrupt")==0 &&
-    row.at(usb_path).at("uvc_device_clock").at("overflow")==false && row.at(usb_path).value("request_timing_complete",false) &&
-    row.at(usb_path).at("matched_sources")==row.at(path).at("unique_sources") && row.at(usb_path).at("frames")==row.at(path).at("unique_sources") :
-    !row.contains(usb_path);
-  const bool eligible=intact && matched && sufficient && source==true && row.at(path).at("budget_pass")==true &&
-   row.at("display_evidence").is_object() && row.at("display_evidence").at("coverage_complete")==true;
-  treatments.push_back({{"matched_interval",matched},{"observed",observed},{"sufficient_distinct_stamps",sufficient},{"met",eligible}});
-  all&=eligible;
+  const bool intact = direct ? observed && row.contains(usb_path) && row.at(usb_path).at("drops") == 0 && row.at(usb_path).at("corrupt") == 0 &&
+                                row.at(usb_path).at("uvc_device_clock").at("overflow") == false && row.at(usb_path).value("request_timing_complete", false) &&
+                                row.at(usb_path).at("matched_sources") == row.at(path).at("unique_sources") && row.at(usb_path).at("frames") == row.at(path).at("unique_sources")
+                             : !row.contains(usb_path);
+  const bool eligible =
+   intact && matched && sufficient && source == true && row.at(path).at("budget_pass") == true && row.at("display_evidence").is_object() && row.at("display_evidence").at("coverage_complete") == true;
+  treatments.push_back({{"matched_interval", matched}, {"observed", observed}, {"sufficient_distinct_stamps", sufficient}, {"met", eligible}});
+  all &= eligible;
  }
- return {{"target_fps",target},{"required_distinct_per_interval",minimum},{"source_rate_supported",source},{"display_refresh_hz",refresh},
-         {"display_rate_supported",display},{"windows",treatments},{"met",all && treatments.size()==perf::capture_window_count}};
+ return {
+  {"target_fps", target}, {"required_distinct_per_interval", minimum}, {"source_rate_supported", source}, {"display_refresh_hz", refresh}, {"display_rate_supported", display}, {"windows", treatments},
+  {"met", all && treatments.size() == perf::capture_window_count}
+ };
 }
 nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
  auto result = nlohmann::json::array();
@@ -1894,23 +1920,24 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
    continue;
   }
   const auto& w = shared_->windows[i];
-  const bool known=w.route_known.load(std::memory_order_acquire);
-  const auto route=known?w.route:perf::LiveMeasurement::Route{};
-  row["capture_route"]={{"known",known},{"changed",w.route_changed.load()},{"camera",frameworks::reflection::enum_name(route.camera)},
-                        {"desktop",frameworks::reflection::enum_name(route.desktop)},{"qualification_run",route.qualification_run},
-                        {"verified",route.verified},{"active_hdmi",route.active_hdmi},{"width",route.width},{"height",route.height},
-                        {"pixel_format",route.pixel_format},{"pitch",route.pitch},{"rate",{route.numerator,route.denominator}}};
+  const bool known = w.route_known.load(std::memory_order_acquire);
+  const auto route = known ? w.route : perf::LiveMeasurement::Route{};
+  row["capture_route"] = {
+   {"known", known}, {"changed", w.route_changed.load()}, {"camera", frameworks::reflection::enum_name(route.camera)}, {"desktop", frameworks::reflection::enum_name(route.desktop)},
+   {"qualification_run", route.qualification_run}, {"verified", route.verified}, {"active_hdmi", route.active_hdmi}, {"width", route.width}, {"height", route.height},
+   {"pixel_format", route.pixel_format}, {"pitch", route.pitch}, {"rate", {route.numerator, route.denominator}}
+  };
   if (route.received) {
-   auto& desktop=row["capture_route"]["layout"];
-   desktop={{"dma",route.dma},{"spa_video_format",route.spa_format},{"planes",route.plane_count},
-    {"modifier",route.dma ? nlohmann::json(route.modifier) : nlohmann::json(nullptr)},{"offsets",route.offsets},
-    {"strides",route.strides},{"visible",route.visible},{"transform",route.transform},{"color",route.color},
-    {"buffer_extent",{route.buffer_width,route.buffer_height}},{"bgr",route.bgr},{"bytes_per_pixel",route.bytes_per_pixel}};
+   auto& desktop = row["capture_route"]["layout"];
+   desktop = {
+    {"dma", route.dma}, {"spa_video_format", route.spa_format}, {"planes", route.plane_count}, {"modifier", route.dma ? nlohmann::json(route.modifier) : nlohmann::json(nullptr)},
+    {"offsets", route.offsets}, {"strides", route.strides}, {"visible", route.visible}, {"transform", route.transform}, {"color", route.color},
+    {"buffer_extent", {route.buffer_width, route.buffer_height}}, {"bgr", route.bgr}, {"bytes_per_pixel", route.bytes_per_pixel}
+   };
   }
-  const auto* usb=usb_transport(route.camera) && usb_ && analysis_ && analysis_->attached.load() ?
-    &(probe["usb"]=report_usb(usb_->windows.at(i),analysis_->windows[i],w)) : nullptr;
-  if (windows_[i].stage==WorkloadStage::RetainedReader) {
-   if (analysis_ && analysis_->attached.load()) probe["source_to_display"]=report_source_frames(analysis_->windows[i], w, &gpu_->windows[i],&sources_->windows[i],usb);
+  const auto* usb = usb_transport(route.camera) && usb_ && analysis_ && analysis_->attached.load() ? &(probe["usb"] = report_usb(usb_->windows.at(i), analysis_->windows[i], w)) : nullptr;
+  if (windows_[i].stage == WorkloadStage::RetainedReader) {
+   if (analysis_ && analysis_->attached.load()) probe["source_to_display"] = report_source_frames(analysis_->windows[i], w, &gpu_->windows[i], &sources_->windows[i], usb);
    continue;
   }
   if (windows_[i].stage == WorkloadStage::Analysis) {
@@ -1936,8 +1963,8 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
      evidence["crops"].push_back(std::move(crop));
     }
     report_analyzed_presentations(evidence, a, analysis_->coverage, period);
-    evidence["gpu"]=report_gpu(gpu_->windows[i],a);
-    evidence["source_to_display"]=report_source_frames(a, w, &gpu_->windows[i],&sources_->windows[i],usb);
+    evidence["gpu"] = report_gpu(gpu_->windows[i], a);
+    evidence["source_to_display"] = report_source_frames(a, w, &gpu_->windows[i], &sources_->windows[i], usb);
     a.readback.for_each([&](auto name, const auto& attempted, const auto& sent, const auto& submit_ns) {
      evidence["readback_planes"][name] = {
       {"calls", attempted.count.load()}, {"attempted_bytes", attempted.bytes.load()}, {"submitted", sent.count.load()}, {"submitted_bytes", sent.bytes.load()}, {"cpu_submission_ns", submit_ns.load()}
@@ -1976,7 +2003,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
    auto& observation = copies[metric.name];
    observation = {{"bytes", bytes}, {"rectangles", count}};
    using enum backend::media::live::performance::CopyMetric;
-   if (screen_pack_ && (metric.value == screen_shm_h2d || metric.value == screen_dma_d2d || metric.value==desktop_conversion))
+   if (screen_pack_ && (metric.value == screen_shm_h2d || metric.value == screen_dma_d2d || metric.value == desktop_conversion))
     observation["mean_active_bytes_per_copy"] = count ? nlohmann::json(double(bytes) / double(count)) : nlohmann::json(nullptr);
   });
   row["display_evidence"] =

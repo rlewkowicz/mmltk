@@ -1,8 +1,8 @@
+use super::renderer::{LinearBinding, SourceSampling};
 use super::{AnnotationContent, DetailContent, FrameReady, PendingImage, Placement, Surface};
 use crate::application_codec::FromApplicationValue;
 use crate::generated::{self, WorkspaceImageProduct};
 use std::{cell::RefCell, sync::Arc};
-use super::renderer::{SourceSampling,LinearBinding};
 
 // One immutable, physically paired product travels through pending and completed
 // publication. Prepared caches share its generated native allocation.
@@ -97,8 +97,8 @@ impl Content {
 #[derive(Clone)]
 struct Image {
     frame: FrameReady,
-    sampling:Option<SourceSampling>,
-    buffers:std::cell::OnceCell<LinearBinding>,
+    sampling: Option<SourceSampling>,
+    buffers: std::cell::OnceCell<LinearBinding>,
     product: generated::VisualFrame,
     pending: PendingImage,
     #[cfg(target_arch = "wasm32")]
@@ -224,11 +224,24 @@ pub(crate) fn install(
     transfer: u64,
     bytes: &[u8],
 ) -> Result<(), String> {
-    if bytes.len()>generated::GRAPHICS_METADATA_BYTE_CAPACITY {return Err("graphics metadata envelope overflow".into());}
-    let (sampling,bytes)=SourceSampling::decode(bytes,frame.content_width,frame.content_height,frame.texture_claim(),(frame.high,frame.low),transfer)
-        .ok_or_else(||"invalid graphics source range".to_string())?;
-    if bytes.len()>generated::WORKSPACE_METADATA_BYTE_CAPACITY {return Err("graphics application payload overflow".into());}
-    if sampling.is_some() && !frame.direct_sampling {return Err("typed sample requires direct graphics ownership".into());}
+    if bytes.len() > generated::GRAPHICS_METADATA_BYTE_CAPACITY {
+        return Err("graphics metadata envelope overflow".into());
+    }
+    let (sampling, bytes) = SourceSampling::decode(
+        bytes,
+        frame.content_width,
+        frame.content_height,
+        frame.texture_claim(),
+        (frame.high, frame.low),
+        transfer,
+    )
+    .ok_or_else(|| "invalid graphics source range".to_string())?;
+    if bytes.len() > generated::WORKSPACE_METADATA_BYTE_CAPACITY {
+        return Err("graphics application payload overflow".into());
+    }
+    if sampling.is_some() && !frame.direct_sampling {
+        return Err("typed sample requires direct graphics ownership".into());
+    }
     if transfer == 0 || width < frame.content_width || height < frame.content_height {
         return Err("invalid graphics image capacity".into());
     }
@@ -427,7 +440,7 @@ pub(crate) fn install(
     let image = Image {
         frame,
         sampling,
-        buffers:Default::default(),
+        buffers: Default::default(),
         product: metadata.frame,
         pending: PendingImage {
             read: None,
@@ -653,17 +666,20 @@ pub(crate) fn surface(frame: FrameReady) -> Option<Surface> {
     })
 }
 
-pub(super) fn sampling(frame:FrameReady) -> Option<SourceSampling> {
-    IMAGES.with_borrow(|images|images.iter().find(|image| image.frame==frame)?.sampling)
+pub(super) fn sampling(frame: FrameReady) -> Option<SourceSampling> {
+    IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)?.sampling)
 }
 
 // The exact occupied publication owns the only page buffer claim, including
 // across widget duplication and shader reconstruction.
-pub(super) fn linear_binding(frame:FrameReady,create:impl FnOnce(SourceSampling)->LinearBinding) -> Option<LinearBinding> {
-    IMAGES.with_borrow(|images|{
-        let image=images.iter().find(|image| image.frame==frame)?;
-        let sampling=image.sampling?;
-        Some(image.buffers.get_or_init(||create(sampling)).clone())
+pub(super) fn linear_binding(
+    frame: FrameReady,
+    create: impl FnOnce(SourceSampling) -> LinearBinding,
+) -> Option<LinearBinding> {
+    IMAGES.with_borrow(|images| {
+        let image = images.iter().find(|image| image.frame == frame)?;
+        let sampling = image.sampling?;
+        Some(image.buffers.get_or_init(|| create(sampling)).clone())
     })
 }
 pub(super) fn pending(frame: FrameReady) -> Option<PendingImage> {

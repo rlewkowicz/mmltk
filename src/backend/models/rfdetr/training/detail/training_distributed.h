@@ -30,12 +30,12 @@ struct TrainingPublicationTiming;
 struct WorkerAdmission final {
  TrainingWorker worker;
  int pid{};
- std::uint64_t epoch{},inode{};
+ std::uint64_t epoch{}, inode{};
  TrainingTransport transport{};
- bool operator==(const WorkerAdmission&) const=default;
+ bool operator==(const WorkerAdmission&) const = default;
 };
 MMLTK_REFLECT_FIELDS(WorkerAdmission)
-}
+}  // namespace detail
 namespace testsupport {
 struct TrainingDistributedTestAccess;
 }
@@ -51,7 +51,7 @@ struct DistributedContext final {
  int rank = 0;
  int world_size = 1;
  int device_id = 0;
- void SetOrigin(std::string_view session,std::uint64_t model) const;
+ void SetOrigin(std::string_view session, std::uint64_t model) const;
 
 private:
  struct Transport;
@@ -63,13 +63,13 @@ private:
  friend class TrainingCollectiveWork;
  friend DistributedContext make_distributed_context(const TrainRequest&, std::optional<std::chrono::milliseconds>);
  friend void distributed_shutdown(const DistributedContext&);
- friend void distributed_abort(const DistributedContext&,std::exception_ptr) noexcept;
+ friend void distributed_abort(const DistributedContext&, std::exception_ptr) noexcept;
  friend void agree_training_topology(const DistributedContext&, int);
  friend TrainingFailure claim_training_failure(const DistributedContext&, const TrainingFailure&);
 };
 [[nodiscard]] DistributedContext make_distributed_context(const TrainRequest&, std::optional<std::chrono::milliseconds> timeout = {});
 void distributed_shutdown(const DistributedContext&);
-void distributed_abort(const DistributedContext&,std::exception_ptr cause=std::current_exception()) noexcept;
+void distributed_abort(const DistributedContext&, std::exception_ptr cause = std::current_exception()) noexcept;
 // Failure settlement uses the already-owned rendezvous store after ordinary
 // turns fail. The first concrete cause is claimed before peer cancellation.
 [[nodiscard]] TrainingFailure claim_training_failure(const DistributedContext&, const TrainingFailure&);
@@ -86,9 +86,9 @@ public:
  TrainingCollectiveWork& operator=(TrainingCollectiveWork&&) noexcept;
  TrainingCollectiveWork(const TrainingCollectiveWork&) = delete;
  TrainingCollectiveWork& operator=(const TrainingCollectiveWork&) = delete;
- [[nodiscard]] std::size_t all_reduce(const DistributedContext&, const torch::Tensor&,detail::TrainingPublicationTiming* timing=nullptr);
- [[nodiscard]] std::size_t card_sum(const DistributedContext&,const torch::Tensor&);
- [[nodiscard]] std::size_t hierarchical_moments(const DistributedContext&,const torch::Tensor&,int card);
+ [[nodiscard]] std::size_t all_reduce(const DistributedContext&, const torch::Tensor&, detail::TrainingPublicationTiming* timing = nullptr);
+ [[nodiscard]] std::size_t card_sum(const DistributedContext&, const torch::Tensor&);
+ [[nodiscard]] std::size_t hierarchical_moments(const DistributedContext&, const torch::Tensor&, int card);
  [[nodiscard]] std::size_t broadcast(const DistributedContext&, const torch::Tensor&);
  void retain(std::span<const torch::Tensor> tensors);
  void join(std::size_t slot);
@@ -104,7 +104,7 @@ public:
  [[nodiscard]] bool uncertain() const noexcept;
 
 private:
- std::size_t submit(const DistributedContext&, const torch::Tensor&, detail::TrainingCollective,detail::TrainingPublicationTiming* timing=nullptr);
+ std::size_t submit(const DistributedContext&, const torch::Tensor&, detail::TrainingCollective, detail::TrainingPublicationTiming* timing = nullptr);
  void clear_completed();
  struct Owner;
  std::unique_ptr<Owner> owner_;

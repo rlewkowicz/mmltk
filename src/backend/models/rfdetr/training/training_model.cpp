@@ -47,9 +47,9 @@ TrainRequest model_request(TrainRequest value, const TrainingShard& shard) {
 }
 }  // namespace
 struct TrainingModel::Impl final {
- Impl(TrainRequest request, const TrainingBatchPartition& batches, std::size_t index, RuntimeContext& context, std::unique_ptr<mmltk::backend::data::DatasetLoader> data, std::shared_ptr<NativeRfDetrModel> native,
-  const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision selected_precision, DetectionConfig criterion,
-  std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
+ Impl(TrainRequest request, const TrainingBatchPartition& batches, std::size_t index, RuntimeContext& context, std::unique_ptr<mmltk::backend::data::DatasetLoader> data,
+  std::shared_ptr<NativeRfDetrModel> native, const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision selected_precision,
+  DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
      : options(model_request(std::move(request), plan.shards().at(index))),
        shard(plan.shards().at(index)),
        runtime(context),
@@ -85,8 +85,8 @@ struct TrainingModel::Impl final {
   owner->train();
   for (auto& item : owner->named_parameters(true))
    if (options.freeze_encoder && is_encoder_param(item.key())) item.value().set_requires_grad(false);
-  normalization=std::make_unique<detail::TrainingNormalizationOwner>(owner->batch_norm_inventory(),options,partition,distributed,contributions);
-  if (normalization->has_banks()) lane_capacity=1;
+  normalization = std::make_unique<detail::TrainingNormalizationOwner>(owner->batch_norm_inventory(), options, partition, distributed, contributions);
+  if (normalization->has_banks()) lane_capacity = 1;
   optimizer_build = build_optimizer(owner->named_optimizer_parameters(), options, owner->config().backbone);
   if (!draws || draws->model_id != shard.model_id || draws->epoch != 0) throw std::logic_error("training schedule requires the admitted initial epoch");
   clock = std::make_unique<TrainingSchedule>(options.recipe, optimizer_build.base_lrs, optimizer_build.roles, options.epochs, draws->microbatches, contributions);
@@ -96,7 +96,8 @@ struct TrainingModel::Impl final {
   owner->optimize_for_inference(static_cast<int>(std::max<std::uint64_t>(1, rank_slice.count)), true, options.compilation_mode);
   ordinary = collect_module_state(*owner);
   if (normalization->has_banks()) {
-   for (const auto& entry:ordinary) if (!normalization->owns_buffer(entry.name)) merge_state.push_back(entry);
+   for (const auto& entry : ordinary)
+    if (!normalization->owns_buffer(entry.name)) merge_state.push_back(entry);
   }
  }
  TrainRequest options;
@@ -132,7 +133,7 @@ struct TrainingModel::Impl final {
  std::shared_ptr<TrainingTargetCounts> counts;
  TrainingSnapshot snapshot;
  std::vector<NormalizedModelStateEntry> ordinary, merge_state, ordinary_buffers, ema_buffers;
- bool resumed{},time_publications{};
+ bool resumed{}, time_publications{};
  detail::TrainingBatchTrial* calibration{};
  TrainingRunObservation* observation{};
  detail::TrainingContinuationValues continuation;
@@ -148,9 +149,9 @@ struct TrainingModel::Impl final {
  bool epoch_closed = false;
  bool policy_installed = false;
 };
-TrainingModel::TrainingModel(TrainRequest request, const TrainingBatchPartition& partition, std::size_t index, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, std::shared_ptr<NativeRfDetrModel> model,
- const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision precision, DetectionConfig criterion,
- std::function<void(std::uint64_t, std::exception_ptr)> failure)
+TrainingModel::TrainingModel(TrainRequest request, const TrainingBatchPartition& partition, std::size_t index, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader,
+ std::shared_ptr<NativeRfDetrModel> model, const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision precision,
+ DetectionConfig criterion, std::function<void(std::uint64_t, std::exception_ptr)> failure)
     : impl_(std::make_unique<Impl>(
        std::move(request), partition, index, runtime, std::move(loader), std::move(model), plan, std::move(admitted), std::move(group), precision, std::move(criterion), std::move(failure))) {}
 TrainingModel::~TrainingModel() = default;
@@ -162,9 +163,9 @@ void TrainingModel::stage_resume(const DecodedNativeModelState& state, const det
  detail::require_active_training_continuation(saved, p.options, p.partition);
  // Both values here are resolved against the ranks' shared capability.
  // The manifest still records the requested preference before fallback.
- if (!saved.values.batch_grant.card_peak_bytes.empty() && saved.configuration.fused_optimizer!=p.options.fused_optimizer)
+ if (!saved.values.batch_grant.card_peak_bytes.empty() && saved.configuration.fused_optimizer != p.options.fused_optimizer)
   throw std::invalid_argument("Resume optimizer differs from the profiled training memory grant");
- p.normalization->admit(saved.values.normalization,static_cast<std::uint64_t>(saved.values.epoch));
+ p.normalization->admit(saved.values.normalization, static_cast<std::uint64_t>(saved.values.epoch));
  if (saved.values.data.model_id != p.shard.model_id || saved.values.data.plan_hash != p.data_plan.hash()) throw std::invalid_argument("resume model/data identity differs");
  if (!admitted || admitted->model_id != p.shard.model_id || !std::cmp_equal(admitted->epoch, saved.values.epoch)) throw std::invalid_argument("resume schedule epoch differs");
  p.donors.restore(*p.loader, saved.values.data.donors);
@@ -192,7 +193,7 @@ void TrainingModel::stage_resume(const DecodedNativeModelState& state, const det
  if (p.precision.autocast_dtype != torch::kFloat16 && (saved.values.grad_scaler_scale != p.scaler.current_scale() || saved.values.grad_scaler_growth_tracker != 0))
   throw std::invalid_argument("saved gradient scaler requires the admitted FP16 precision");
  p.continuation = saved.values;
- p.resumed=true;
+ p.resumed = true;
  p.epoch = mmltk::common::math::checked_cast<int>(saved.values.epoch, "checkpoint epoch exceeds request range");
  p.draws = std::move(admitted);
  p.epoch_closed = saved.values.data.epoch > static_cast<std::uint64_t>(p.epoch);
@@ -220,17 +221,17 @@ void TrainingModel::commit_resume() {
  p.staged_model.reset();
  p.staged_resume.reset();
 }
-void TrainingModel::start(std::shared_ptr<mmltk::common::concurrency::WorkerPool> workers,TrainingRunObservation* observation,detail::TrainingBatchTrial* trial) {
+void TrainingModel::start(std::shared_ptr<mmltk::common::concurrency::WorkerPool> workers, TrainingRunObservation* observation, detail::TrainingBatchTrial* trial) {
  auto& p = *impl_;
  // Isolated probes need representative optimizer kernels in each scored
  // window. Do not time repeated startup loss-scale backoffs as faster work.
  if (trial) {
-  p.calibration=trial;
+  p.calibration = trial;
   if (p.resumed || p.lanes) throw std::logic_error("calibration requires an isolated trajectory");
-  p.scaler.load_state(1.F,0);
+  p.scaler.load_state(1.F, 0);
  }
- p.observation=observation;
- p.time_publications=observation && p.rank_slice.count && p.distributed.enabled;
+ p.observation = observation;
+ p.time_publications = observation && p.rank_slice.count && p.distributed.enabled;
  p.snapshot.require_inactive();
  if (p.staged_resume) throw std::logic_error("trajectory cannot start before complete session admission");
  p.continuation.execution.admitted_capacity = p.lane_capacity;
@@ -239,7 +240,7 @@ void TrainingModel::start(std::shared_ptr<mmltk::common::concurrency::WorkerPool
   broadcast_training_tensors(p.distributed, p.ema->shadow_params());
   // Scheduled EMA validation retains this backup on rank zero for every
   // trajectory. Active normalization also selects EMA on the contributors.
-  if (trial && (p.distributed.rank==0 || p.normalization->size())) p.ema->reserve_selection();
+  if (trial && (p.distributed.rank == 0 || p.normalization->size())) p.ema->reserve_selection();
  }
  agree_training_text(p.distributed, "trajectory-precision",
   std::string(p.optimizer_build.optimizer.backend_name()) + ":" + std::to_string(static_cast<int>(p.precision.autocast_dtype)) + ":" + std::to_string(p.scaler.current_scale()));
@@ -249,7 +250,7 @@ void TrainingModel::start(std::shared_ptr<mmltk::common::concurrency::WorkerPool
     evaluation_precision_name(p.precision.autocast_dtype), p.optimizer_build.optimizer.kind_name(), p.optimizer_build.optimizer.backend_name(), p.scaler.enabled() ? "on" : "off",
     p.scaler.current_scale(), p.scaler.growth_tracker(), p.continuation.execution.effective_batch_per_model);
   });
- p.normalization->start(p.resumed?&p.continuation.normalization:nullptr);
+ p.normalization->start(p.resumed ? &p.continuation.normalization : nullptr);
  ensure_train_lane_model_supported(*p.owner, p.lane_capacity);
  p.lanes = std::make_unique<TrainingLanes>(p.options, p.runtime, *p.loader, p.owner, p.optimizer_build.optimizer.parameter_names(), p.lane_capacity, p.rank_slice.count, p.augmentation_context,
   [&p](std::exception_ptr failure) { p.failure(p.shard.model_id, std::move(failure)); }, std::move(workers));
@@ -258,7 +259,7 @@ void TrainingModel::start(std::shared_ptr<mmltk::common::concurrency::WorkerPool
    p.optimizer_build.optimizer.parameter_names(), p.optimizer_build.optimizer.parameters(), p.lanes->gradient_leaves());
  p.counts = std::make_shared<TrainingTargetCounts>(p.lane_capacity, p.contributions, p.options.device_id, p.distributed);
 }
-void TrainingModel::begin_epoch(std::shared_ptr<const TrainingEpochDraws> draws,bool defer_draws) {
+void TrainingModel::begin_epoch(std::shared_ptr<const TrainingEpochDraws> draws, bool defer_draws) {
  if (!draws || draws->model_id != impl_->shard.model_id) throw std::invalid_argument("training epoch requires its model's admitted schedule");
  const auto epoch = draws->epoch;
  auto& p = *impl_;
@@ -268,15 +269,15 @@ void TrainingModel::begin_epoch(std::shared_ptr<const TrainingEpochDraws> draws,
  p.draws = std::move(draws);
  if (p.observation) {
   common::io::Sha256Hasher hash;
-  const auto add=[&](const auto& values) {
-   const auto bytes=std::as_bytes(std::span(values));
-   hash.Update({reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()});
+  const auto add = [&](const auto& values) {
+   const auto bytes = std::as_bytes(std::span(values));
+   hash.Update({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
   };
-  const auto& admitted=*p.draws->schedule;
+  const auto& admitted = *p.draws->schedule;
   add(admitted.image_indices);
   add(admitted.draw_keys);
   add(admitted.microbatch_keys);
-  p.observation->schedules.push_back({epoch,p.shard.model_id,admitted.image_indices.size(),p.draws->unused_tail,common::io::sha256_hex(hash.Finish())});
+  p.observation->schedules.push_back({epoch, p.shard.model_id, admitted.image_indices.size(), p.draws->unused_tail, common::io::sha256_hex(hash.Finish())});
  }
  p.epoch_closed = false;
  p.distribution = {
@@ -325,7 +326,7 @@ void TrainingModel::begin_epoch(std::shared_ptr<const TrainingEpochDraws> draws,
  if (!defer_draws) begin_draws();
 }
 void TrainingModel::begin_draws() {
- auto& p=*impl_;
+ auto& p = *impl_;
  p.snapshot.require_inactive();
  p.loader->begin_epoch(p.data_plan.rank_schedule(*p.draws, p.rank_slice), checked_training_product(p.cursor, p.rank_slice.count));
  p.epoch_started = std::chrono::steady_clock::now();
@@ -337,8 +338,8 @@ std::uint64_t TrainingModel::attempt() {
   p.snapshot.require_inactive();
   if (exhausted()) return 0;
   auto& optimizer = p.optimizer_build.optimizer;
-  const bool timing=p.time_publications && p.observation->attempts>=TrainingRunObservation::warmup;
-  p.reducer->begin_attempt(p.contributions,timing?p.observation:nullptr);
+  const bool timing = p.time_publications && p.observation->attempts >= TrainingRunObservation::warmup;
+  p.reducer->begin_attempt(p.contributions, timing ? p.observation : nullptr);
   p.counts->begin_attempt();
   p.metrics.begin_attempt(p.contributions);
   auto ready = record_current_stream_event(p.events.pool(), p.options.device_id, "record trajectory parameters");
@@ -349,7 +350,7 @@ std::uint64_t TrainingModel::attempt() {
   while (contributed < p.contributions) {
    const auto wave_size = std::min(static_cast<std::size_t>(p.lane_capacity), p.contributions - contributed);
    ParallelTrainingWave<TrainLaneResult> wave(wave_size, p.counts);
-   const bool synchronize=p.normalization->size()!=0;
+   const bool synchronize = p.normalization->size() != 0;
    if (synchronize) p.normalization->begin_window();
    try {
     for (std::size_t lane = 0; lane < wave_size; ++lane) {
@@ -365,14 +366,14 @@ std::uint64_t TrainingModel::attempt() {
      if (p.rank_slice.count) {
       DatasetBatchLease checkout(p.loader, p.checkout_retirement[lane]);
       mmltk::backend::data::Batch batch;
-      const auto waiting=p.observation?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+      const auto waiting = p.observation ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
       if (!p.loader->next_batch(batch)) throw std::runtime_error("global training plan ended before its admitted microbatch");
-      if (p.observation) p.observation->input_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-waiting).count();
+      if (p.observation) p.observation->input_wait_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - waiting).count();
       checkout.Adopt(std::move(batch));
       if (checkout.batch(*p.loader).num_images != p.rank_slice.count) throw std::runtime_error("rank batch differs from admitted slice");
       wave.add(p.lanes->enqueue(std::move(checkout), &*ready, p.contributions, p.scaler.enabled() ? p.scaler.current_scale() : 1.0, p.parameter_version, p.detection, p.options.device_id, p.shard.seed,
        p.epoch, p.distributed.rank, microbatch, p.precision.autocast_dtype != torch::kFloat32, p.precision.autocast_dtype, supervision_route(p.options.training_supervision), p.counts, *p.reducer,
-       lane, current_donors,synchronize));
+       lane, current_donors, synchronize));
      } else {
       p.counts->publish(lane, 0);
       p.reducer->contribute_empty();
@@ -399,7 +400,7 @@ std::uint64_t TrainingModel::attempt() {
     });
     if (synchronize) {
      p.normalization->finish_window();
-     if (contributed==p.contributions) p.reducer->enable_gradient_launch_after_counts();
+     if (contributed == p.contributions) p.reducer->enable_gradient_launch_after_counts();
     }
    } catch (...) {
     // Claim a submission/admission error before the wave cancels its peers.
@@ -413,9 +414,9 @@ std::uint64_t TrainingModel::attempt() {
   const auto& gradients = p.reducer->finish_attempt();
   mmltk::common::logging::ScopedProfile profile_optimizer{"rfdetr.train.optimizer"};
   const auto found_inf = p.scaler.check_and_unscale_gradients_(gradients, optimizer.parameters().front().device());
-  const auto waiting=p.observation?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+  const auto waiting = p.observation ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   p.last_metrics = p.metrics.complete_step(found_inf, p.contributions, p.cursor, p.distributed);
-  if (p.observation) p.observation->completion_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-waiting).count();
+  if (p.observation) p.observation->completion_wait_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - waiting).count();
   p.counts->finalize_attempt();
   if (p.normalization->size()) p.normalization->finalize_attempt();
   p.reducer->finalize_attempt();
@@ -440,10 +441,10 @@ std::uint64_t TrainingModel::attempt() {
   p.clock->finish_attempt(!overflow);
   if (p.ema) p.ema->update();
   if (p.observation) {
-   const auto& clock=p.clock->state();
-   p.observation->chronology.push_back({p.shard.model_id,clock.epoch,clock.consumed_attempts,
-    clock.consumed_microbatches,clock.successful_updates,static_cast<std::int64_t>(p.ema?p.ema->completed_updates():0),
-    p.scaler.current_scale(),clock.held_momentum,p.scaler.growth_tracker(),clock.absolute_lrs});
+   const auto& clock = p.clock->state();
+   p.observation->chronology.push_back(
+    {p.shard.model_id, clock.epoch, clock.consumed_attempts, clock.consumed_microbatches, clock.successful_updates, static_cast<std::int64_t>(p.ema ? p.ema->completed_updates() : 0),
+     p.scaler.current_scale(), clock.held_momentum, p.scaler.growth_tracker(), clock.absolute_lrs});
   }
   if (overflow)
    mmltk::common::logging::warn([&](auto& logger) { logger.warn("model {} skipped optimizer update{}", p.shard.model_id, losses.details(optimizer.parameters(), optimizer.parameter_names())); });
@@ -476,132 +477,134 @@ void TrainingModel::end_epoch() {
  p.continuation.data.next_microbatch = 0;
 }
 std::size_t TrainingModel::admitted_lanes() const { return impl_->lane_capacity; }
-std::size_t TrainingModel::active_batch_norm() const {return impl_->normalization->size();}
-void TrainingModel::admit_batch_grant(const TrainingBatchGrant& grant) {
- impl_->continuation.batch_grant=grant;
-}
+std::size_t TrainingModel::active_batch_norm() const { return impl_->normalization->size(); }
+void TrainingModel::admit_batch_grant(const TrainingBatchGrant& grant) { impl_->continuation.batch_grant = grant; }
 void TrainingModel::capture_training_banks() {
- auto& p=*impl_;
+ auto& p = *impl_;
  p.snapshot.require_inactive();
  p.normalization->capture(p.continuation.normalization);
 }
 namespace {
-using RunningBuffers=std::vector<NormalizedModelStateEntry>;
-RunningBuffers selected_buffers(NativeRfDetrModel& model,const detail::TrainingNormalizationOwner& norm) {
+using RunningBuffers = std::vector<NormalizedModelStateEntry>;
+RunningBuffers selected_buffers(NativeRfDetrModel& model, const detail::TrainingNormalizationOwner& norm) {
  RunningBuffers result;
- for (const auto& entry:model.named_buffers(true)) if (norm.owns_buffer(entry.key())) {
-  auto value=entry.value().detach().to(torch::kCPU,entry.value().scalar_type(),false,true);
-  if (!torch::isfinite(value).all().item<bool>()) throw std::runtime_error("nonfinite calibrated running buffer");
-  result.push_back({entry.key(),std::move(value)});
- }
+ for (const auto& entry : model.named_buffers(true))
+  if (norm.owns_buffer(entry.key())) {
+   auto value = entry.value().detach().to(torch::kCPU, entry.value().scalar_type(), false, true);
+   if (!torch::isfinite(value).all().item<bool>()) throw std::runtime_error("nonfinite calibrated running buffer");
+   result.push_back({entry.key(), std::move(value)});
+  }
  return result;
 }
-void install_buffers(NativeRfDetrModel& model,const RunningBuffers& values) {
+void install_buffers(NativeRfDetrModel& model, const RunningBuffers& values) {
  if (values.empty()) return;
  torch::NoGradGuard guard;
- auto buffers=model.named_buffers(true);
- for (const auto& entry:values) buffers[entry.name].copy_(entry.tensor);
+ auto buffers = model.named_buffers(true);
+ for (const auto& entry : values) buffers[entry.name].copy_(entry.tensor);
 }
-void recalibrate(NativeRfDetrModel& model,detail::TrainingNormalizationOwner& norm,const TrainingEpochDraws& draws,const TrainRequest& options,
- TrainingRankSlice slice,const std::shared_ptr<data::DatasetLoader>& loader,const std::shared_ptr<frameworks::gpu::TerminalCudaRetirementOwner>& retirement) {
+void recalibrate(NativeRfDetrModel& model, detail::TrainingNormalizationOwner& norm, const TrainingEpochDraws& draws, const TrainRequest& options, TrainingRankSlice slice,
+ const std::shared_ptr<data::DatasetLoader>& loader, const std::shared_ptr<frameworks::gpu::TerminalCudaRetirementOwner>& retirement) {
  mmltk::common::logging::ScopedProfile profile{"rfdetr.train.recalibrate_batch_norm"};
  torch::NoGradGuard guard;
  model.train();
  norm.recalibrate([&] {
- // Evenly spaced whole draws from this trajectory's admitted membership.
- // The validation split, augmentation RNG, sampler and donor history are untouched.
- const auto rounds=std::min<std::uint64_t>(8,draws.microbatches);
- const auto [begin,count]=slice;
- std::unique_ptr<GpuBatchPreprocessor> pixels;
- torch::Tensor mask;
- if (count) {
-  auto subset=std::make_shared<data::DatasetIndexSchedule>();
-  for (std::uint64_t i=0;i<rounds;++i) {
-   const auto index=checked_training_product(draws.microbatches,i)/rounds;
-   const auto draw=draws.schedule->draw_range(index,options.batch_size,begin,count);
-   if (!draw) throw std::invalid_argument("incomplete BatchNorm calibration draw");
-   subset->image_indices.append_range(draw->local.image_indices);
-   subset->draw_keys.append_range(draw->local.draw_keys);
-   if (!draws.schedule->microbatch_keys.empty()) subset->microbatch_keys.push_back(draws.schedule->microbatch_keys.at(index));
+  // Evenly spaced whole draws from this trajectory's admitted membership.
+  // The validation split, augmentation RNG, sampler and donor history are untouched.
+  const auto rounds = std::min<std::uint64_t>(8, draws.microbatches);
+  const auto [begin, count] = slice;
+  std::unique_ptr<GpuBatchPreprocessor> pixels;
+  torch::Tensor mask;
+  if (count) {
+   auto subset = std::make_shared<data::DatasetIndexSchedule>();
+   for (std::uint64_t i = 0; i < rounds; ++i) {
+    const auto index = checked_training_product(draws.microbatches, i) / rounds;
+    const auto draw = draws.schedule->draw_range(index, options.batch_size, begin, count);
+    if (!draw) throw std::invalid_argument("incomplete BatchNorm calibration draw");
+    subset->image_indices.append_range(draw->local.image_indices);
+    subset->draw_keys.append_range(draw->local.draw_keys);
+    if (!draws.schedule->microbatch_keys.empty()) subset->microbatch_keys.push_back(draws.schedule->microbatch_keys.at(index));
+   }
+   loader->begin_epoch(subset);
+   pixels = std::make_unique<GpuBatchPreprocessor>(count, loader->image_height(), loader->image_width(), options.device_id, at::kFloat);
+   mask = torch::zeros({static_cast<int64_t>(count), loader->image_height(), loader->image_width()}, torch::TensorOptions().device(ml::cuda::cuda_device(options.device_id)).dtype(torch::kBool));
   }
-  loader->begin_epoch(subset);
-  pixels=std::make_unique<GpuBatchPreprocessor>(count,loader->image_height(),loader->image_width(),options.device_id,at::kFloat);
-  mask=torch::zeros({static_cast<int64_t>(count),loader->image_height(),loader->image_width()},torch::TensorOptions().device(ml::cuda::cuda_device(options.device_id)).dtype(torch::kBool));
- }
- const auto stream=ml::cuda::getCurrentCUDAStream(ml::cuda::checked_device_index(options.device_id)).stream();
- for (std::uint64_t i=0;i<rounds;++i) {
-  norm.begin_window();
-  if (!count) norm.empty_window();
-  else {
-   DatasetBatchLease checkout(loader,retirement);
-   data::Batch batch;
-   if (!loader->next_batch(batch)) throw std::runtime_error("incomplete BatchNorm recalibration input");
-   checkout.Adopt(std::move(batch));
-   checkout.Handoff(reinterpret_cast<std::uintptr_t>(stream));
-   const auto normalized=pixels->run(checkout.batch(*loader));
-   checkout.Release();
-   (void)model.forward(NestedTensor{normalized,mask},false);
-   pixels->record_consumer(stream);
+  const auto stream = ml::cuda::getCurrentCUDAStream(ml::cuda::checked_device_index(options.device_id)).stream();
+  for (std::uint64_t i = 0; i < rounds; ++i) {
+   norm.begin_window();
+   if (!count)
+    norm.empty_window();
+   else {
+    DatasetBatchLease checkout(loader, retirement);
+    data::Batch batch;
+    if (!loader->next_batch(batch)) throw std::runtime_error("incomplete BatchNorm recalibration input");
+    checkout.Adopt(std::move(batch));
+    checkout.Handoff(reinterpret_cast<std::uintptr_t>(stream));
+    const auto normalized = pixels->run(checkout.batch(*loader));
+    checkout.Release();
+    (void)model.forward(NestedTensor{normalized, mask}, false);
+    pixels->record_consumer(stream);
+   }
+   norm.finish_window();
   }
-  norm.finish_window();
- }
- if (count) {
-  data::Batch tail;
-  while (loader->next_batch(tail)) loader->release_batch(tail);
- }
+  if (count) {
+   data::Batch tail;
+   while (loader->next_batch(tail)) loader->release_batch(tail);
+  }
  });
 }
 }  // namespace
 void TrainingModel::prepare_evaluation() {
- auto& p=*impl_;
- auto& norm=*p.normalization;
+ auto& p = *impl_;
+ auto& norm = *p.normalization;
  if (!norm.size()) return;
  if (!p.epoch_closed) throw std::logic_error("BatchNorm recalibration requires drained training");
- const auto retirement=p.checkout_retirement.empty()?nullptr:p.checkout_retirement.front();
- const auto run=[&]{recalibrate(*p.owner,norm,*p.draws,p.options,p.rank_slice,p.loader,retirement);};
+ const auto retirement = p.checkout_retirement.empty() ? nullptr : p.checkout_retirement.front();
+ const auto run = [&] { recalibrate(*p.owner, norm, *p.draws, p.options, p.rank_slice, p.loader, retirement); };
  p.ema_buffers.clear();
  // The ordinary snapshot owns the canonical ordinary bank. Preserve it
  // while deriving a separate bank on all contributors with EMA selected.
- if (norm.needs_recalibration() || p.options.lane_configuration.mode==TrainLaneMode::PeriodicAveraging)
-  detail::with_preserved_training_generators(p.options.device_id,run);
+ if (norm.needs_recalibration() || p.options.lane_configuration.mode == TrainLaneMode::PeriodicAveraging) detail::with_preserved_training_generators(p.options.device_id, run);
  if (!p.ema) return;
- p.ordinary_buffers=selected_buffers(*p.owner,norm);
- ModelEma::Selection selection(*p.ema,*p.owner);
+ p.ordinary_buffers = selected_buffers(*p.owner, norm);
+ ModelEma::Selection selection(*p.ema, *p.owner);
  try {
-  detail::with_preserved_training_generators(p.options.device_id,run);
-  p.ema_buffers=selected_buffers(*p.owner,norm);
-  install_buffers(*p.owner,p.ordinary_buffers);
+  detail::with_preserved_training_generators(p.options.device_id, run);
+  p.ema_buffers = selected_buffers(*p.owner, norm);
+  install_buffers(*p.owner, p.ordinary_buffers);
   selection.restore();
  } catch (...) {
-  try {install_buffers(*p.owner,p.ordinary_buffers);} catch (...) {}
+  try {
+   install_buffers(*p.owner, p.ordinary_buffers);
+  } catch (...) {}
   throw;
  }
 }
-void TrainingModel::calibrate_selection(NativeRfDetrModel& model,std::shared_ptr<data::DatasetLoader> loader,RunningBuffers& values) {
- auto& p=*impl_;
+void TrainingModel::calibrate_selection(NativeRfDetrModel& model, std::shared_ptr<data::DatasetLoader> loader, RunningBuffers& values) {
+ auto& p = *impl_;
  TrainRequest local;
- local.device_id=p.options.device_id;
- local.batch_size=p.options.batch_size;
+ local.device_id = p.options.device_id;
+ local.batch_size = p.options.batch_size;
  DistributedContext solo;
- solo.device_id=local.device_id;
- (void)model.load_normalized_state(values,true);
- const auto original=p.owner->batch_norm_inventory();
- auto candidate=model.batch_norm_inventory();
- for (const auto& layer:candidate) {
-  const auto found=std::ranges::find(original,layer.name,&detail::BatchNormLayer::name);
-  if (found==original.end()) throw std::invalid_argument("selection normalization inventory differs");
-  if (!found->module->active()) for (auto& parameter:layer.module->parameters()) parameter.set_requires_grad(false);
+ solo.device_id = local.device_id;
+ (void)model.load_normalized_state(values, true);
+ const auto original = p.owner->batch_norm_inventory();
+ auto candidate = model.batch_norm_inventory();
+ for (const auto& layer : candidate) {
+  const auto found = std::ranges::find(original, layer.name, &detail::BatchNormLayer::name);
+  if (found == original.end()) throw std::invalid_argument("selection normalization inventory differs");
+  if (!found->module->active())
+   for (auto& parameter : layer.module->parameters()) parameter.set_requires_grad(false);
  }
  const TrainingBatchPartition partition(local);
- detail::TrainingNormalizationOwner norm(std::move(candidate),local,partition,solo,1);
+ detail::TrainingNormalizationOwner norm(std::move(candidate), local, partition, solo, 1);
  norm.start(nullptr);
  norm.begin_epoch(0);
- auto retirement=std::make_shared<frameworks::gpu::TerminalCudaRetirementOwner>(1U);
- recalibrate(model,norm,*p.draws,local,partition.slice(solo.rank),loader,retirement);
- for (auto& buffer:selected_buffers(model,norm)) {
-  auto found=std::ranges::find(values,buffer.name,&NormalizedModelStateEntry::name);
-  if (found==values.end()) throw std::invalid_argument("missing native selection running buffer");
-  found->tensor=std::move(buffer.tensor);
+ auto retirement = std::make_shared<frameworks::gpu::TerminalCudaRetirementOwner>(1U);
+ recalibrate(model, norm, *p.draws, local, partition.slice(solo.rank), loader, retirement);
+ for (auto& buffer : selected_buffers(model, norm)) {
+  auto found = std::ranges::find(values, buffer.name, &NormalizedModelStateEntry::name);
+  if (found == values.end()) throw std::invalid_argument("missing native selection running buffer");
+  found->tensor = std::move(buffer.tensor);
  }
 }
 TrainingSnapshotPublication TrainingModel::begin_publication() {
@@ -611,7 +614,7 @@ TrainingSnapshotPublication TrainingModel::begin_publication() {
  p.continuation.epoch_policy = p.epoch_policy.state();
  p.continuation.epoch_metrics = p.metrics.state();
  p.continuation.data.donors = p.donors.state();
- return p.snapshot.begin(p.ordinary, p.optimizer_build.optimizer.eligible_parameter_names(), p.ema ? &*p.ema : nullptr,p.ema_buffers);
+ return p.snapshot.begin(p.ordinary, p.optimizer_build.optimizer.eligible_parameter_names(), p.ema ? &*p.ema : nullptr, p.ema_buffers);
 }
 TrainingMetricProgress TrainingModel::progress(TrainingPhase phase) const {
  const auto& p = *impl_;
@@ -667,17 +670,19 @@ EvalPassResult TrainingModel::evaluate(TrainingValidationRuntime& validation, Ev
  if (p.options.lane_configuration.mode != TrainLaneMode::SharedGradients)
   evaluation_options.output_dir /= "model-" + std::to_string(p.shard.model_id) + (kind == EvaluatedWeights::Ema ? "/ema" : "/ordinary");
  try {
- if (selection) install_buffers(*p.owner,p.ema_buffers);
- auto result = evaluate_model(evaluation_options, validation, *p.owner, EvaluationPurpose::ScheduledValidation, kind, p.epoch, p.parameter_version, report_progress);
- validation.drain();
- if (selection) {
-  install_buffers(*p.owner,p.ordinary_buffers);
-  selection->restore();
- }
- p.owner->train();
- return result;
+  if (selection) install_buffers(*p.owner, p.ema_buffers);
+  auto result = evaluate_model(evaluation_options, validation, *p.owner, EvaluationPurpose::ScheduledValidation, kind, p.epoch, p.parameter_version, report_progress);
+  validation.drain();
+  if (selection) {
+   install_buffers(*p.owner, p.ordinary_buffers);
+   selection->restore();
+  }
+  p.owner->train();
+  return result;
  } catch (...) {
-  if (selection) try {install_buffers(*p.owner,p.ordinary_buffers);} catch (...) {}
+  if (selection) try {
+    install_buffers(*p.owner, p.ordinary_buffers);
+   } catch (...) {}
   throw;
  }
 }
@@ -727,7 +732,7 @@ NativeRfDetrModel& TrainingModel::model() {
  impl_->snapshot.require_inactive();
  return *impl_->owner;
 }
-const std::vector<NormalizedModelStateEntry>& TrainingModel::merge_state() const { return impl_->normalization->has_banks()?impl_->merge_state:impl_->ordinary; }
+const std::vector<NormalizedModelStateEntry>& TrainingModel::merge_state() const { return impl_->normalization->has_banks() ? impl_->merge_state : impl_->ordinary; }
 std::uint64_t TrainingModel::id() const { return impl_->shard.model_id; }
 const TrainingScheduleState& TrainingModel::schedule() const { return impl_->clock->state(); }
 void TrainingModel::ordinary_changed() {

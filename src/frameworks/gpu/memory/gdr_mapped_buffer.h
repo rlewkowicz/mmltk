@@ -90,7 +90,7 @@ public:
  [[nodiscard]] bool uses_dmabuf() const noexcept;
  // False means cancelled before writing. Cancellation during the synchronous
  // copy cannot release ownership early; completion still fences all stores.
- [[nodiscard]] bool write(std::size_t offset, std::span<const std::byte>, std::stop_token = {},std::chrono::nanoseconds* wait=nullptr);
+ [[nodiscard]] bool write(std::size_t offset, std::span<const std::byte>, std::stop_token = {}, std::chrono::nanoseconds* wait = nullptr);
  [[nodiscard]] ReadLease borrow();
  // Explicit owner shutdown; fails if a CPU lease still exists. Destruction
  // retains lease-owned mappings, while this method proves complete release.

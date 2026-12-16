@@ -8,53 +8,50 @@
 #include "src/backend/models/rfdetr/augmentation/spatial_erasure.h"
 namespace mmltk::backend::imaging::explore::detail {
 namespace {
-namespace projection=models::rfdetr::compiled_annotation;
-__global__ void project_annotation_kernel(models::rfdetr::TargetProjection p,CompiledAnnotationOutput output) {
- const auto label=p.source().instance(p.ordinal);
- const auto span=p.source().joint_span(p.ordinal,p.joint_capacity);
- projection::support(p,label,[&](projection::Box box,float) {
+namespace projection = models::rfdetr::compiled_annotation;
+__global__ void project_annotation_kernel(models::rfdetr::TargetProjection p, CompiledAnnotationOutput output) {
+ const auto label = p.source().instance(p.ordinal);
+ const auto span = p.source().joint_span(p.ordinal, p.joint_capacity);
+ projection::support(p, label, [&](projection::Box box, float) {
   ExploreRenderAnnotationDescriptorAbi item{};
-  item.box_xyxy[0]=box.x0;
-  item.box_xyxy[1]=box.y0;
-  item.box_xyxy[2]=box.x1;
-  item.box_xyxy[3]=box.y1;
+  item.box_xyxy[0] = box.x0;
+  item.box_xyxy[1] = box.y0;
+  item.box_xyxy[2] = box.x1;
+  item.box_xyxy[3] = box.y1;
   // The inverse and exact source runs decide mask support. Avoid rounding
   // away transformed edge samples in this optional coarse rejection test.
-  item.mask_bounds[2]=item.mask_bounds[3]=1.F;
-  item.mask_present=(label.flags&data::kAnnotationMask) && (!p.donor || p.paste_masked);
-  for (unsigned i=0;i<6;++i) item.inverse[i]=p.inverse[i];
-  item.rle_offset=output.run_offset;
-  item.rle_count=min(output.run_count,static_cast<unsigned>(label.mask_rle_pairs));
-  item.joint_offset=output.joint_offset;
-  item.joint_count=span.count;
-  item.card_index=output.card;
-  item.class_id=label.class_id;
-  item.occluder_index=static_cast<int>(p.occluder);
-  *output.annotation=item;
+  item.mask_bounds[2] = item.mask_bounds[3] = 1.F;
+  item.mask_present = (label.flags & data::kAnnotationMask) && (!p.donor || p.paste_masked);
+  for (unsigned i = 0; i < 6; ++i) item.inverse[i] = p.inverse[i];
+  item.rle_offset = output.run_offset;
+  item.rle_count = min(output.run_count, static_cast<unsigned>(label.mask_rle_pairs));
+  item.joint_offset = output.joint_offset;
+  item.joint_count = span.count;
+  item.card_index = output.card;
+  item.class_id = label.class_id;
+  item.occluder_index = static_cast<int>(p.occluder);
+  *output.annotation = item;
  });
- for (unsigned i=threadIdx.x;i<output.run_count;i+=blockDim.x)
-  output.runs[output.run_offset+i]=p.source().run(label,i);
- for (unsigned i=threadIdx.x;i<p.joint_capacity;i+=blockDim.x) output.joints[output.joint_offset+i]={};
+ for (unsigned i = threadIdx.x; i < output.run_count; i += blockDim.x) output.runs[output.run_offset + i] = p.source().run(label, i);
+ for (unsigned i = threadIdx.x; i < p.joint_capacity; i += blockDim.x) output.joints[output.joint_offset + i] = {};
  __syncthreads();
- projection::joints(p,[&](unsigned target,float x,float y,data::catalog::KeypointVisibility visibility) {
-  output.joints[output.joint_offset+target]={x,y,visibility};
- },label,span);
+ projection::joints(p, [&](unsigned target, float x, float y, data::catalog::KeypointVisibility visibility) { output.joints[output.joint_offset + target] = {x, y, visibility}; }, label, span);
 }
-__global__ void project_edges_kernel(data::SemanticSlice slice,unsigned category,unsigned count,ExploreRenderEdgeAbi* edges) {
- for (unsigned i=threadIdx.x;i<count;i+=blockDim.x) {
-  std::uint16_t first{},second{};
-  edges[i]=slice.edge(category,count,i,first,second)?ExploreRenderEdgeAbi{first,second}:ExploreRenderEdgeAbi{UINT16_MAX,UINT16_MAX};
+__global__ void project_edges_kernel(data::SemanticSlice slice, unsigned category, unsigned count, ExploreRenderEdgeAbi* edges) {
+ for (unsigned i = threadIdx.x; i < count; i += blockDim.x) {
+  std::uint16_t first{}, second{};
+  edges[i] = slice.edge(category, count, i, first, second) ? ExploreRenderEdgeAbi{first, second} : ExploreRenderEdgeAbi{UINT16_MAX, UINT16_MAX};
  }
 }
-}
-cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection& p,CompiledAnnotationOutput output,cudaStream_t stream) {
+}  // namespace
+cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection& p, CompiledAnnotationOutput output, cudaStream_t stream) {
  if (!p.valid() || !output.annotation || (p.joint_capacity && !output.joints) || (output.run_count && !output.runs)) return cudaErrorInvalidValue;
- project_annotation_kernel<<<1,256,0,stream>>>(p,output);
+ project_annotation_kernel<<<1, 256, 0, stream>>>(p, output);
  return cudaGetLastError();
 }
-cudaError_t project_compiled_edges_cuda(const data::SemanticSlice& slice,unsigned category,unsigned count,ExploreRenderEdgeAbi* edges,cudaStream_t stream) {
- if (!slice.valid_edges(category,count) || (count && !edges)) return cudaErrorInvalidValue;
- project_edges_kernel<<<1,128,0,stream>>>(slice,category,count,edges);
+cudaError_t project_compiled_edges_cuda(const data::SemanticSlice& slice, unsigned category, unsigned count, ExploreRenderEdgeAbi* edges, cudaStream_t stream) {
+ if (!slice.valid_edges(category, count) || (count && !edges)) return cudaErrorInvalidValue;
+ project_edges_kernel<<<1, 128, 0, stream>>>(slice, category, count, edges);
  return cudaGetLastError();
 }
 namespace {
@@ -108,22 +105,24 @@ MMLTK_DEVICE_FN bool class_visible(const ExploreRenderClassDescriptor* classes, 
  return classes != nullptr && class_id < class_count && classes[class_id].visible != 0U;
 }
 MMLTK_DEVICE_FN unsigned char to_byte(const float value) noexcept { return static_cast<unsigned char>(__float2int_rn(fminf(1.0F, fmaxf(0.0F, value)) * 255.0F)); }
-MMLTK_DEVICE_FN float read_nchw(const float* pixels,const data::CompiledSlice& slice,const std::uint32_t width, const std::uint32_t height, const std::uint32_t channel, const int x, const int y) noexcept {
+MMLTK_DEVICE_FN float read_nchw(
+ const float* pixels, const data::CompiledSlice& slice, const std::uint32_t width, const std::uint32_t height, const std::uint32_t channel, const int x, const int y) noexcept {
  const int clamped_x = max(0, min(MMLTK_INT(width) - 1, x));
  const int clamped_y = max(0, min(MMLTK_INT(height) - 1, y));
  const std::size_t plane = static_cast<std::size_t>(width) * height;
- const auto index=static_cast<std::size_t>(channel)*plane+static_cast<std::size_t>(clamped_y)*width+static_cast<std::size_t>(clamped_x);
- return slice.bytes?slice.pixel(static_cast<unsigned>(index)):pixels[index];
+ const auto index = static_cast<std::size_t>(channel) * plane + static_cast<std::size_t>(clamped_y) * width + static_cast<std::size_t>(clamped_x);
+ return slice.bytes ? slice.pixel(static_cast<unsigned>(index)) : pixels[index];
 }
-MMLTK_DEVICE_FN float sample_nchw(const float* pixels,const data::CompiledSlice& slice,const std::uint32_t width, const std::uint32_t height, const std::uint32_t channel, const float x, const float y) noexcept {
+MMLTK_DEVICE_FN float sample_nchw(
+ const float* pixels, const data::CompiledSlice& slice, const std::uint32_t width, const std::uint32_t height, const std::uint32_t channel, const float x, const float y) noexcept {
  const int x0 = MMLTK_INT(floorf(x));
  const int y0 = MMLTK_INT(floorf(y));
  const float fx = x - MMLTK_FLOAT(x0);
  const float fy = y - MMLTK_FLOAT(y0);
- const float a = read_nchw(pixels,slice,width, height, channel, x0, y0);
- const float b = read_nchw(pixels,slice,width, height, channel, x0 + 1, y0);
- const float c = read_nchw(pixels,slice,width, height, channel, x0, y0 + 1);
- const float d = read_nchw(pixels,slice,width, height, channel, x0 + 1, y0 + 1);
+ const float a = read_nchw(pixels, slice, width, height, channel, x0, y0);
+ const float b = read_nchw(pixels, slice, width, height, channel, x0 + 1, y0);
+ const float c = read_nchw(pixels, slice, width, height, channel, x0, y0 + 1);
+ const float d = read_nchw(pixels, slice, width, height, channel, x0 + 1, y0 + 1);
  const float top = fmaf(fx, b - a, a);
  const float bottom = fmaf(fx, d - c, c);
  return fmaf(fy, bottom - top, top);
@@ -213,9 +212,9 @@ __global__ void atlas_tile_base_kernel(const ExploreRenderTargetView target_view
  if (view.draw_base != 0U && (card.pixels != nullptr || card.slice.bytes)) {
   const float sample_x = fminf(MMLTK_FLOAT(card.crop_x + card.crop_width - 1U), fmaxf(MMLTK_FLOAT(card.crop_x), source_x - 0.5F));
   const float sample_y = fminf(MMLTK_FLOAT(card.crop_y + card.crop_height - 1U), fmaxf(MMLTK_FLOAT(card.crop_y), source_y - 0.5F));
-  output = make_uchar4(to_byte(sample_nchw(card.pixels,card.slice, card.source_width, card.source_height, 0U, sample_x, sample_y)),
-   to_byte(sample_nchw(card.pixels,card.slice, card.source_width, card.source_height, 1U, sample_x, sample_y)), to_byte(sample_nchw(card.pixels,card.slice, card.source_width, card.source_height, 2U, sample_x, sample_y)),
-   255U);
+  output = make_uchar4(to_byte(sample_nchw(card.pixels, card.slice, card.source_width, card.source_height, 0U, sample_x, sample_y)),
+   to_byte(sample_nchw(card.pixels, card.slice, card.source_width, card.source_height, 1U, sample_x, sample_y)),
+   to_byte(sample_nchw(card.pixels, card.slice, card.source_width, card.source_height, 2U, sample_x, sample_y)), 255U);
  }
  if (semantics.show_masks != 0U && card.annotation_count != 0U && !erases_sample(card.erasure, normalized_x, normalized_y, card.source_width, card.source_height)) {
   apply_pixel_masks(
@@ -234,9 +233,9 @@ __global__ void detail_base_kernel(const ExploreRenderTargetView target_view_val
  const float source_x = MMLTK_FLOAT(view.crop_x) + normalized_x * MMLTK_FLOAT(view.crop_width) - 0.5F;
  const float source_y = MMLTK_FLOAT(view.crop_y) + normalized_y * MMLTK_FLOAT(view.crop_height) - 0.5F;
  if (view.draw_base != 0U && (view.pixels != nullptr || view.slice.bytes)) {
-  output = make_uchar4(to_byte(sample_nchw(view.pixels,view.slice, view.source_width, view.source_height, 0U, source_x, source_y)),
-   to_byte(sample_nchw(view.pixels,view.slice, view.source_width, view.source_height, 1U, source_x, source_y)), to_byte(sample_nchw(view.pixels,view.slice, view.source_width, view.source_height, 2U, source_x, source_y)),
-   255U);
+  output = make_uchar4(to_byte(sample_nchw(view.pixels, view.slice, view.source_width, view.source_height, 0U, source_x, source_y)),
+   to_byte(sample_nchw(view.pixels, view.slice, view.source_width, view.source_height, 1U, source_x, source_y)),
+   to_byte(sample_nchw(view.pixels, view.slice, view.source_width, view.source_height, 2U, source_x, source_y)), 255U);
  }
  const float mask_x = (source_x + 0.5F) / MMLTK_FLOAT(view.source_width);
  const float mask_y = (source_y + 0.5F) / MMLTK_FLOAT(view.source_height);

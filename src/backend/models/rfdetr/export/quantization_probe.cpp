@@ -263,9 +263,11 @@ void run_calibration_probe(
   check_calibration_stop(stop);
   const auto device_options = at::TensorOptions().dtype(at::kFloat).device(ml::cuda::cuda_device(device));
   const auto shape = std::array{input.graph_batch, input.channels, input.height, input.width};
+  const auto image_height = common::math::checked_cast<int>(input.height, "calibration height overflow");
+  const auto image_width = common::math::checked_cast<int>(input.width, "calibration width overflow");
   if (reader.compiled_source()) {
-   (void)reader.compiled_reader(device,stream,stop);
-   r.invalid=at::empty({1},device_options.dtype(at::kInt));
+   (void)reader.compiled_reader(device, stream, stop);
+   r.invalid = at::empty({1}, device_options.dtype(at::kInt));
    r.normalizer.emplace(input.graph_batch, input.height, input.width, device, at::kFloat);
    r.input = r.normalizer->acquire_output(input.graph_batch, stream);
   } else
@@ -286,27 +288,26 @@ void run_calibration_probe(
   for (std::size_t first = 0; first < reader.size();) {
    std::size_t real{};
    if (r.normalizer) {
-    const auto rows=reader.compiled_slots();
-    real=std::min<std::size_t>(input.graph_batch,rows.size()-first);
-    auto& route=reader.compiled_reader(device,stream,stop);
-    auto output=r.normalizer->acquire_output(input.graph_batch,stream);
-    auto* invalid=reinterpret_cast<unsigned*>(r.invalid.data_ptr());
-    ensure_cuda_ok(cudaMemsetAsync(invalid,0xff,sizeof(unsigned),stream),"clear calibration finite check");
-    route.images(rows.subspan(first,real),stream,[&](std::size_t row,const data::CompiledSlice& image) {
+    const auto rows = reader.compiled_slots();
+    real = std::min<std::size_t>(input.graph_batch, rows.size() - first);
+    auto& route = reader.compiled_reader(device, stream, stop);
+    auto output = r.normalizer->acquire_output(input.graph_batch, stream);
+    auto* invalid = reinterpret_cast<unsigned*>(r.invalid.data_ptr());
+    ensure_cuda_ok(cudaMemsetAsync(invalid, 0xff, sizeof(unsigned), stream), "clear calibration finite check");
+    route.images(rows.subspan(first, real), stream, [&](std::size_t row, const data::CompiledSlice& image) {
      check_calibration_stop(stop);
-     ensure_cuda_ok(data::check_calibration(image,static_cast<unsigned>(row),invalid,stream),"check compiled calibration values");
-     const auto end=row+1==real?static_cast<std::size_t>(input.graph_batch):row+1;
-     for (auto i=row;i<end;++i)
-      normalize_gpu_batch(nullptr,output[static_cast<std::int64_t>(i)].data_ptr(),1,1,input.height,input.width,GpuPreprocessOutputType::Float32,stream,image);
-    },stop);
-    ensure_cuda_ok(cudaMemcpyAsync(&r.first_invalid,invalid,sizeof(unsigned),cudaMemcpyDeviceToHost,stream),"compiled finite check result");
-    ensure_cuda_ok(cudaStreamSynchronize(stream),"compiled finite admission before calibration");
-    if (r.first_invalid<real) throw std::invalid_argument("nonfinite calibration sample "+std::to_string(first+r.first_invalid)+" in "+input.calibration->path.string());
+     ensure_cuda_ok(data::check_calibration(image, static_cast<unsigned>(row), invalid, stream), "check compiled calibration values");
+     const auto end = row + 1 == real ? static_cast<std::size_t>(input.graph_batch) : row + 1;
+     for (auto i = row; i < end; ++i) normalize_gpu_batch(nullptr, output[static_cast<std::int64_t>(i)].data_ptr(), 1, 1, image_height, image_width, GpuPreprocessOutputType::Float32, stream, image);
+    }, stop);
+    ensure_cuda_ok(cudaMemcpyAsync(&r.first_invalid, invalid, sizeof(unsigned), cudaMemcpyDeviceToHost, stream), "compiled finite check result");
+    ensure_cuda_ok(cudaStreamSynchronize(stream), "compiled finite admission before calibration");
+    if (r.first_invalid < real) throw std::invalid_argument("nonfinite calibration sample " + std::to_string(first + r.first_invalid) + " in " + input.calibration->path.string());
    } else {
-    const auto host=std::span(r.host_input.data_ptr<float>(),reader.batch_elements());
-    real=reader.read_batch(first,host,stop);
+    const auto host = std::span(r.host_input.data_ptr<float>(), reader.batch_elements());
+    real = reader.read_batch(first, host, stop);
     check_calibration_stop(stop);
-    ensure_cuda_ok(cudaMemcpyAsync(r.input.data_ptr<float>(),host.data(),host.size_bytes(),cudaMemcpyHostToDevice,stream),"calibration image upload");
+    ensure_cuda_ok(cudaMemcpyAsync(r.input.data_ptr<float>(), host.data(), host.size_bytes(), cudaMemcpyHostToDevice, stream), "calibration image upload");
    }
    check_calibration_stop(stop);
    run_probe_session(session, *r.bindings, r.run, stop);
@@ -319,8 +320,9 @@ void run_calibration_probe(
    progress(first);
    check_calibration_stop(stop);
   }
- } catch (const data::ReadCancelled&) { operation=std::make_exception_ptr(CalibrationCancelled{}); }
- catch (...) { operation = std::current_exception(); }
+ } catch (const data::ReadCancelled&) { operation = std::make_exception_ptr(CalibrationCancelled{}); } catch (...) {
+  operation = std::current_exception();
+ }
  const auto status = custody.settle();
  finish_calibration_probe(operation, status, custody.allocator_failure);
  check_calibration_stop(stop);

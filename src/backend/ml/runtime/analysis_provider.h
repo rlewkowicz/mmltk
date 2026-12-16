@@ -28,12 +28,10 @@ struct AnalysisImageView final {
  std::uint32_t height = 0U;
  std::uint8_t channels = 0U;
  std::int32_t device = -1;
- frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
- frameworks::gpu::SourceChannels requested_order=frameworks::gpu::SourceChannels::Bgr;
+ frameworks::gpu::SourceChannels order = frameworks::gpu::SourceChannels::Bgr;
+ frameworks::gpu::SourceChannels requested_order = frameworks::gpu::SourceChannels::Bgr;
  // Return the physical index of a component in the requested clean view.
- [[nodiscard]] constexpr unsigned component(unsigned channel) const noexcept {
-  return channel<3 && order!=requested_order ? 2U-channel : channel;
- }
+ [[nodiscard]] constexpr unsigned component(unsigned channel) const noexcept { return channel < 3 && order != requested_order ? 2U - channel : channel; }
 };
 struct AnalysisCompletion final {
  std::int32_t device = -1;
@@ -115,9 +113,7 @@ public:
  // Storage for one admitted region, including only the model's actual output heads.
  [[nodiscard]] virtual AnalysisOutputCapacity capacity(AnalysisRegion) const noexcept { return {}; }
  [[nodiscard]] virtual AnalysisInput AcquireInput(std::uintptr_t) { return {}; }
- [[nodiscard]] virtual CapturedAnalysis Capture(const AnalysisInput&, AnalysisAnnotationStorage) {
-  return {.refusal = "Provider does not supply retained TensorRT bindings"};
- }
+ [[nodiscard]] virtual CapturedAnalysis Capture(const AnalysisInput&, AnalysisAnnotationStorage) { return {.refusal = "Provider does not supply retained TensorRT bindings"}; }
  [[nodiscard]] AnalysisResult Analyze(const AnalysisRequest& request) noexcept {
   std::shared_ptr<AnalysisProvider> owner = weak_from_this().lock();
   const std::uint64_t generation = ClaimIssuing(bool(owner), request.annotations);
@@ -226,11 +222,10 @@ private:
   Closed,
  };
  [[nodiscard]] static bool ValidateRequest(const AnalysisRequest& request) noexcept {
-  if ((request.source.requested_order!=frameworks::gpu::SourceChannels::Bgr && request.source.requested_order!=frameworks::gpu::SourceChannels::Rgb) ||
-      (request.source.order!=frameworks::gpu::SourceChannels::Bgr && request.source.order!=frameworks::gpu::SourceChannels::Rgb) ||
-      !request.identity.valid() || request.source.device < 0 || request.source.width == 0U || request.source.height == 0U || (request.source.channels != 3U && request.source.channels != 4U) ||
-      !request.source_ready.valid() || request.source_ready.device != request.source.device || request.regions.empty() || request.regions.size() > kMaximumAnalysisRegions ||
-      request.annotations.size() != request.regions.size()) {
+  if ((request.source.requested_order != frameworks::gpu::SourceChannels::Bgr && request.source.requested_order != frameworks::gpu::SourceChannels::Rgb) ||
+      (request.source.order != frameworks::gpu::SourceChannels::Bgr && request.source.order != frameworks::gpu::SourceChannels::Rgb) || !request.identity.valid() || request.source.device < 0 ||
+      request.source.width == 0U || request.source.height == 0U || (request.source.channels != 3U && request.source.channels != 4U) || !request.source_ready.valid() ||
+      request.source_ready.device != request.source.device || request.regions.empty() || request.regions.size() > kMaximumAnalysisRegions || request.annotations.size() != request.regions.size()) {
    return false;
   }
   const AnalysisShape image{3, {request.source.height, request.source.width, request.source.channels}};

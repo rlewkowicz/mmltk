@@ -12,7 +12,6 @@
 #include <string_view>
 #include "src/frameworks/gpu/memory/dma_facts.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
-
 namespace mmltk::frameworks::gpu {
 struct DmaEvidence final {
  DmaIdentity identity;
@@ -36,7 +35,9 @@ MMLTK_REFLECT_FIELDS(DmaAdmission)
 // The producer re-reads its live endpoints at admission and on invalidation.
 // A lost admission never returns a pre-start legacy decision.
 [[nodiscard]] DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& verified, bool strict, bool active);
-namespace detail { class DmaReceiptWatch; }
+namespace detail {
+class DmaReceiptWatch;
+}
 struct CaptureGraphics final {
  std::string identity;
  std::stop_token withdrawn;
@@ -45,8 +46,8 @@ struct CaptureGraphics final {
 // constructs a producer nor establishes the actual negotiated mode.
 struct CaptureReceipt final {
  DmaEvidence evidence;
- std::string nonce;
- common::io::FileSnapshot publication,boot;
+ std::string nonce{};
+ common::io::FileSnapshot publication{}, boot{};
  [[nodiscard]] bool current(const CaptureGraphics&) const noexcept;
  [[nodiscard]] bool matches_exporter(const DmaCapability&) const;
 };
@@ -57,6 +58,7 @@ public:
  void Observe(std::function<void()>);
  [[nodiscard]] const std::string& graphics() const noexcept;
  [[nodiscard]] bool current() const noexcept;
+
 private:
  struct State;
  std::shared_ptr<State> state_;
@@ -64,7 +66,7 @@ private:
 class DeviceDmaPool;
 class CaptureRead;
 struct CaptureProduct final {
- std::uint64_t session{},generation{},ordinal{},model{},revision{};
+ std::uint64_t session{}, generation{}, ordinal{}, model{}, revision{};
  bool operator==(const CaptureProduct&) const = default;
 };
 // One explicitly armed physical run. The binding retains only its selected
@@ -74,12 +76,13 @@ public:
  explicit CaptureQualification(CaptureGraphics);
  void begin(DeviceDmaPool&, DmaCapability, DmaRoute, std::string consumers);
  void bind(std::string negotiated);
- [[nodiscard]] std::shared_ptr<CaptureRead> select(DeviceDmaPool*,CaptureProduct);
- void retire(std::uint64_t session,bool clean) noexcept;
+ [[nodiscard]] std::shared_ptr<CaptureRead> select(DeviceDmaPool*, CaptureProduct);
+ void retire(std::uint64_t session, bool clean) noexcept;
  void finish(bool clean) noexcept;
- void await_stop(std::stop_token,std::chrono::milliseconds timeout);
+ void await_stop(std::stop_token, std::chrono::milliseconds timeout);
  [[nodiscard]] DmaEvidence result(const std::string& session) const;
  [[nodiscard]] bool current() const noexcept;
+
 private:
  friend class CaptureRead;
  CaptureGraphics graphics_;
@@ -89,17 +92,21 @@ private:
  void signal() noexcept;
  common::io::ScopedFd signal_;
  std::atomic<DeviceDmaPool*> selected_pool_{};
- std::atomic<std::uint64_t> outstanding_{},released_{},retired_{};
+ std::atomic<std::uint64_t> outstanding_{}, released_{}, retired_{};
  std::atomic<int> finished_{};
 };
 class CaptureRead final {
  friend std::shared_ptr<CaptureRead> CaptureQualification::select(DeviceDmaPool*, CaptureProduct);
- struct Selection { explicit Selection() = default; };
+ struct Selection {
+  explicit Selection() = default;
+ };
+
 public:
  CaptureRead(Selection, CaptureProduct product) noexcept : product_(product) {}
  ~CaptureRead();
  void committed(CaptureProduct) noexcept;
- void released(std::uint64_t revision,bool success) noexcept;
+ void released(std::uint64_t revision, bool success) noexcept;
+
 private:
  std::shared_ptr<CaptureQualification> run_;
  const CaptureProduct product_;
@@ -107,12 +114,11 @@ private:
 };
 // Only a trusted, route-specific receipt may nominate a negotiated mode.
 // Selection is provisional until the producer independently supplies its actual mode.
-[[nodiscard]] DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string graphics,
- std::string consumers, std::string negotiated, bool strict, bool active);
+[[nodiscard]] DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string graphics, std::string consumers, std::string negotiated, bool strict, bool active);
 // Authenticate the live producer separately from the four exporter modules.
 [[nodiscard]] std::string verified_dma_producer(DmaRoute route);
 // Reject PRIME imports that do not resolve to a native NVKMS allocation on the consuming GPU.
-void require_local_dma_buffer(const std::string& pci,int descriptor);
+void require_local_dma_buffer(const std::string& pci, int descriptor);
 [[nodiscard]] DmaCapability inspect_dma_exporter(int device);
 [[nodiscard]] std::string_view dma_package_selection() noexcept;
 // Run the selected publication CHECK in isolation before importing a foreign mapping.

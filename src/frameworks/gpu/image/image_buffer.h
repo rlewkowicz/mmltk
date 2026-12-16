@@ -262,7 +262,7 @@ private:
  friend class ImageProductPool;
  [[nodiscard]] bool ConfigureWorkspace(std::shared_ptr<ImageWorkspace>, ImageWorkspaceFinalize);
  [[nodiscard]] bool DetachWorkspace(ImageStream&, const std::shared_ptr<ImageWorkspace>&);
- void FinalizeWorkspace(ImageWorkspaceCoverage = {},bool candidate=false);
+ void FinalizeWorkspace(ImageWorkspaceCoverage = {}, bool candidate = false);
  [[nodiscard]] std::exception_ptr EditRefusal() const noexcept;
  void CompleteWorkspace();
  void RetireEdit() noexcept;
@@ -271,7 +271,7 @@ private:
  friend class BorrowedImageProductReadView;
  friend class ImageStream;
  void MarkTransparent(std::uint64_t);
- void PublishAs(ImageStream&, std::uint32_t, std::uint32_t, std::uint64_t, bool, ProductSubmit,ImageSourceBinding source={});
+ void PublishAs(ImageStream&, std::uint32_t, std::uint32_t, std::uint64_t, bool, ProductSubmit, ImageSourceBinding source = {});
  [[nodiscard]] std::array<ImageAllocation, 2U> Allocations() const;
  [[nodiscard]] std::array<ImageCopyPath, 2U> CopyFromAs(ImageStream&, BorrowedImageProductReadView, MissingPlaneSubmit, std::uint64_t, bool preserve_clean = false,
   ImagePlanePreservation = ImagePlanePreservation::All, const ImageWorkspaceCoverage* display_coverage = nullptr);

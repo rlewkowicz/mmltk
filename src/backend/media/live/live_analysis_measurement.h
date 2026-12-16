@@ -109,38 +109,41 @@ struct AnalysisMeasurement {
   std::uint64_t readback_failures{};
   // Each stream appends independently. Every event is assigned to the original
   // ingress interval, even if the physical reader finishes in a later one.
-  template<class T,std::size_t N=capacity>
+  template <class T, std::size_t N = capacity>
   struct Inventory {
    std::atomic<std::uint32_t> count{};
-   std::array<T,N> entries{};
+   std::array<T, N> entries{};
    void add(T value) noexcept {
-    const auto index=count.fetch_add(1,std::memory_order_relaxed);
-    if (index<N) entries[index]=value;
+    const auto index = count.fetch_add(1, std::memory_order_relaxed);
+    if (index < N) entries[index] = value;
    }
   };
-  struct Ready { capture::SourceArrival arrival{}; std::uint64_t origin{},gpu{}; };
+  struct Ready {
+   capture::SourceArrival arrival{};
+   std::uint64_t origin{}, gpu{};
+  };
   struct Presentation {
    capture::SourceArrival arrival{};
-   std::uint64_t product{},revision{},detector{},stamp{},texture{};
+   std::uint64_t product{}, revision{}, detector{}, stamp{}, texture{};
    bool estimated{};
-   std::uint64_t model{},peer{};
+   std::uint64_t model{}, peer{};
    std::uint32_t surface{};
    std::uint64_t publication{};
   };
   struct Release {
    capture::SourceArrival arrival{};
-   std::uint64_t revision{},settled{},allocation{},output_bytes{},source_epoch{},source_generation{};
-   std::uint32_t slot{},offset{},span{};
-   bool sampled{},edited{},independent{};
-   std::uint64_t model{},composition{},device{},transfer{};
-   std::uint64_t sampled_epoch{},sampled_generation{},sampled_revision{},publication{};
-   std::uint32_t sampled_slot{},sampled_offset{},sampled_span{};
-   std::uint32_t useful{},padded{},initialized{},source_aliases{},callbacks{};
+   std::uint64_t revision{}, settled{}, allocation{}, output_bytes{}, source_epoch{}, source_generation{};
+   std::uint32_t slot{}, offset{}, span{};
+   bool sampled{}, edited{}, independent{};
+   std::uint64_t model{}, composition{}, device{}, transfer{};
+   std::uint64_t sampled_epoch{}, sampled_generation{}, sampled_revision{}, publication{};
+   std::uint32_t sampled_slot{}, sampled_offset{}, sampled_span{};
+   std::uint32_t useful{}, padded{}, initialized{}, source_aliases{}, callbacks{};
    std::uint64_t pool_resident{};
    bool operator==(const Release&) const = default;
   };
-  static_assert(sizeof(Presentation)==112 && offsetof(Presentation,model)==80);
-  static_assert(sizeof(Release)==200 && offsetof(Release,pool_resident)==192 && offsetof(Release,model)==96 && offsetof(Release,sampled_epoch)==128);
+  static_assert(sizeof(Presentation) == 112 && offsetof(Presentation, model) == 80);
+  static_assert(sizeof(Release) == 200 && offsetof(Release, pool_resident) == 192 && offsetof(Release, model) == 96 && offsetof(Release, sampled_epoch) == 128);
   // The version-6 mapping predates the GPU receipt. Only the submission flag
   // selects an inventory instead of occupying a field in the mapped record.
   static constexpr auto receipt_fields = frameworks::reflection::materialize<Release>([]<class, class Fields>() consteval {
@@ -170,16 +173,16 @@ struct AnalysisMeasurement {
   Inventory<capture::SourceArrival> arrivals;
   Inventory<Ready> ready;
   Inventory<Provider> settled;
-  Inventory<Presentation,2*capacity> physical;
-  Inventory<Release,2*capacity> submissions,releases;
-  Inventory<capture::SourceArrival,512> trailing;
+  Inventory<Presentation, 2 * capacity> physical;
+  Inventory<Release, 2 * capacity> submissions, releases;
+  Inventory<capture::SourceArrival, 512> trailing;
   struct Operation {
-   std::uint64_t session{},ordinal{};
+   std::uint64_t session{}, ordinal{};
    frameworks::gpu::ImageTransferSample sample{};
   };
-  Inventory<Operation,3*capacity> operations;
+  Inventory<Operation, 3 * capacity> operations;
   void observe_read(Release, const frameworks::gpu::ImageReadReceipt&, std::uint64_t stamp) noexcept;
-  void observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept;
+  void observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t completed, bool complete) noexcept;
   void presented(Frame frame, std::uint64_t produced, std::uint64_t product, std::uint64_t stamp, bool estimated) noexcept;
  };
  std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
@@ -190,71 +193,74 @@ struct AnalysisMeasurement {
  [[nodiscard]] static AnalysisMeasurement* configured() noexcept;
  [[nodiscard]] static Window* at(const LiveMeasurement::Window*) noexcept;
 };
-static_assert(sizeof(AnalysisMeasurement::Window::Provider)==56 && sizeof(AnalysisMeasurement::Window::Commit)==80);
-static_assert(sizeof(AnalysisMeasurement) == 24 + sizeof(AnalysisMeasurement::windows) && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
-              offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
+static_assert(sizeof(AnalysisMeasurement::Window::Provider) == 56 && sizeof(AnalysisMeasurement::Window::Commit) == 80);
+static_assert(sizeof(AnalysisMeasurement) == 24 + sizeof(AnalysisMeasurement::windows) && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 &&
+              offsetof(AnalysisMeasurement, attached) == 8 && offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
 // Source dispositions are independent of optional GPU timing. A cancelled
 // retry is an intermediate event and cannot stand in for a terminal outcome.
-enum class SourceDisposition : std::uint8_t {
- IngressReplaced, PendingReplaced, StalePending, ResultPressure, PreparationInterrupted,
- CancelledRetry, Cancelled, Superseded, Disabled
-};
+enum class SourceDisposition : std::uint8_t { IngressReplaced, PendingReplaced, StalePending, ResultPressure, PreparationInterrupted, CancelledRetry, Cancelled, Superseded, Disabled };
 MMLTK_REFLECT_ENUM(SourceDisposition)
 struct SourceMeasurement {
- static constexpr std::uint64_t signature=0x4d4d4c544b535201ULL;
- std::uint64_t version=signature;
- struct Entry { capture::SourceArrival arrival{}; SourceDisposition disposition{}; };
- using Window=AnalysisMeasurement::Window::Inventory<Entry,2*analysis_inventory_capacity>;
- std::array<Window,std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ static constexpr std::uint64_t signature = 0x4d4d4c544b535201ULL;
+ std::uint64_t version = signature;
+ struct Entry {
+  capture::SourceArrival arrival{};
+  SourceDisposition disposition{};
+ };
+ using Window = AnalysisMeasurement::Window::Inventory<Entry, 2 * analysis_inventory_capacity>;
+ std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
  static SourceMeasurement* configured() noexcept;
- static void record(capture::SourceArrival,SourceDisposition) noexcept;
+ static void record(capture::SourceArrival, SourceDisposition) noexcept;
 };
 // Independently versioned companion. Existing provider and presentation
 // mappings remain unchanged. Both writers use the same physical identity.
 struct GpuMeasurement {
  static constexpr std::uint64_t signature = 0x4d4d4c544b475002ULL;
  static const std::size_t source_metadata_bytes, ingress_metadata_bytes;
- std::uint64_t version=signature;
- using Provider=AnalysisMeasurement::Window::Provider;
+ std::uint64_t version = signature;
+ using Provider = AnalysisMeasurement::Window::Provider;
  struct Admission {
   ml::runtime::AnalysisActivity activity{};
-  std::uint64_t sample_ns{},result_ns{},arm_ns{},forward_ns{};
-  bool observed{},sample_requested{};
+  std::uint64_t sample_ns{}, result_ns{}, arm_ns{}, forward_ns{};
+  bool observed{}, sample_requested{};
  };
  struct Frame {
   Provider provider{};
   Admission admission{};
-  std::uint64_t queue_ns{},submit_ns{},ready_to_dispatch_ns{},elapsed_ns{},input_bytes{},output_bytes{};
-  std::uint64_t issued{},settled{},ticket{};
+  std::uint64_t queue_ns{}, submit_ns{}, ready_to_dispatch_ns{}, elapsed_ns{}, input_bytes{}, output_bytes{};
+  std::uint64_t issued{}, settled{}, ticket{};
   std::uint32_t crops{};
   LiveQualification qualification{};
-  bool nearest{},combined{},installed{},captured{},eligible{},originated_at_source{};
-  std::array<std::uint64_t,ml::runtime::kMaximumAnalysisRegions> crop_ns{};
-  std::array<std::uintptr_t,ml::runtime::kMaximumAnalysisRegions> inputs{};
+  bool nearest{}, combined{}, installed{}, captured{}, eligible{}, originated_at_source{};
+  std::array<std::uint64_t, ml::runtime::kMaximumAnalysisRegions> crop_ns{};
+  std::array<std::uintptr_t, ml::runtime::kMaximumAnalysisRegions> inputs{};
  };
  struct Device {
   int ordinal{-1};
-  std::array<char,256> name{};
-  std::array<std::uint8_t,16> uuid{};
+  std::array<char, 256> name{};
+  std::array<std::uint8_t, 16> uuid{};
  };
  struct Layout {
-  std::uint64_t slot{},source_bytes{},offset{},span{},pitch{},grant_alignment{},alignment{},aligned_input_bytes{};
-  bool pool{},independent_read{};
+  std::uint64_t slot{}, source_bytes{}, offset{}, span{}, pitch{}, grant_alignment{}, alignment{}, aligned_input_bytes{};
+  bool pool{}, independent_read{};
   bool operator==(const Layout&) const = default;
  };
- struct Decision {Provider provider{};std::uint64_t elapsed_ns{};};
+ struct Decision {
+  Provider provider{};
+  std::uint64_t elapsed_ns{};
+ };
  struct Window {
-  std::array<Frame,analysis_inventory_capacity> frames{};
+  std::array<Frame, analysis_inventory_capacity> frames{};
   std::uint64_t count{};
   Device device{};
   Layout layout{};
   std::uint64_t layout_changes{};
-  std::array<char,256> reason{};
+  std::array<char, 256> reason{};
   AnalysisMeasurement::Window::Inventory<Decision> decisions;
-  std::array<std::uint64_t,4> resize_times{};
+  std::array<std::uint64_t, 4> resize_times{};
   std::uint64_t control_bytes{};
  };
- std::array<Window,std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
  static GpuMeasurement* configured() noexcept;
  static Window* at(const LiveMeasurement::Window*) noexcept;
 };

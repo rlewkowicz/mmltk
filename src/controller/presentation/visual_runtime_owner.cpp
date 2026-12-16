@@ -199,12 +199,11 @@ VisualRuntimeOwner::Runtime::OutputCandidate VisualRuntimeOwner::TryAcquireOutpu
  if (candidate.valid()) SetOutputRetry(false);
  return candidate;
 }
-void VisualRuntimeOwner::DeferPublication(Runtime& runtime,Runtime::OutputCandidate candidate,Publication resume) {
- if (completion_ || publication_ || !candidate.valid() || !resume || runtime_.get()!=&runtime)
-  throw std::logic_error("visual publication custody unavailable");
- publishing_=std::move(candidate);
- publication_=std::move(resume);
- completion_runtime_=&runtime;
+void VisualRuntimeOwner::DeferPublication(Runtime& runtime, Runtime::OutputCandidate candidate, Publication resume) {
+ if (completion_ || publication_ || !candidate.valid() || !resume || runtime_.get() != &runtime) throw std::logic_error("visual publication custody unavailable");
+ publishing_ = std::move(candidate);
+ publication_ = std::move(resume);
+ completion_runtime_ = &runtime;
  worker_.Wake();
 }
 void VisualRuntimeOwner::DeferCompletion(Runtime& runtime, Notification completed) {
@@ -573,11 +572,11 @@ void VisualRuntimeOwner::Run(const std::stop_token worker_stop) {
  if (runtime_) runtime_->CompleteWorkspaces();
  if (publication_) {
   if (publishing_.pending()) return;
-  auto ready=std::move(publication_);
-  auto candidate=std::move(publishing_);
-  completion_runtime_=nullptr;
+  auto ready = std::move(publication_);
+  auto candidate = std::move(publishing_);
+  completion_runtime_ = nullptr;
   if (!worker_stop.stop_requested()) {
-   auto notification=ready(candidate);
+   auto notification = ready(candidate);
    if (notification) notification();
   }
  }
@@ -788,8 +787,8 @@ std::exception_ptr VisualRuntimeOwner::RetireOwned(std::unique_ptr<Runtime> reti
    // Retire establishes physical settlement or terminal custody first.
    // Only then may the deferred candidate abandon its reservation.
    completion_ = {};
-   publication_={};
-   publishing_={};
+   publication_ = {};
+   publishing_ = {};
    completion_runtime_ = nullptr;
    if (!safe && retirement.custody.deferred()) {
     const auto finished = retirement.custody.FinishRetirement();

@@ -67,27 +67,27 @@ auto discard_diagnostics_on_exit(DiagnosticsClient& diagnostics, const mmltk::te
  });
 }
 TEST_CASE("Dataset artifact requests retain one complete tensor layout across settings changes", "[controller][dma_format]") {
- auto settings=contracts::default_gui_settings_state();
- auto& train=settings.workflows.train;
- train.compile_output={.format=backend::data::CompileFormat::Tensor13,.shards=2,.destinations={"/host/one","/host/two"},.byte_budget=500000000000ULL};
- const auto request=materialize_artifact_compile(settings);
+ auto settings = contracts::default_gui_settings_state();
+ auto& train = settings.workflows.train;
+ train.compile_output = {.format = backend::data::CompileFormat::Tensor13, .shards = 2, .destinations = {"/host/one", "/host/two"}, .byte_budget = 500000000000ULL};
+ const auto request = materialize_artifact_compile(settings);
  REQUIRE(request);
- CHECK(request->layout==train.compile_output);
+ CHECK(request->layout == train.compile_output);
  {
-  const mmltk::testsupport::ScopedEnvironmentVariable scoped{"MMLTK_COMPILE_HOST_ROOT","/host"};
-  train.compile_output.destinations={"/one","/host/two"};
-  REQUIRE(materialize_artifact_compile(settings)->layout==request->layout);
-  train.compile_output.destinations[0]="/host/dev/nvme0n1";
+  const mmltk::testsupport::ScopedEnvironmentVariable scoped{"MMLTK_COMPILE_HOST_ROOT", "/host"};
+  train.compile_output.destinations = {"/one", "/host/two"};
+  REQUIRE(materialize_artifact_compile(settings)->layout == request->layout);
+  train.compile_output.destinations[0] = "/host/dev/nvme0n1";
   CHECK_FALSE(materialize_artifact_compile(settings));
-  train.compile_output.destinations={"/host/one","/host/two"};
+  train.compile_output.destinations = {"/host/one", "/host/two"};
  }
  train.compile_output.destinations.pop_back();
  REQUIRE_FALSE(materialize_artifact_compile(settings));
- train.compile_output.format=backend::data::CompileFormat::Legacy12;
- const auto legacy=materialize_artifact_compile(settings);
+ train.compile_output.format = backend::data::CompileFormat::Legacy12;
+ const auto legacy = materialize_artifact_compile(settings);
  REQUIRE(legacy);
- CHECK(legacy->layout==backend::data::CompileOutputOptions{});
- REQUIRE(request->layout.destinations.size()==2);
+ CHECK(legacy->layout == backend::data::CompileOutputOptions{});
+ REQUIRE(request->layout.destinations.size() == 2);
 }
 struct CallerDrivenDiagnosticFixture final {
  DiagnosticsClient diagnostics;
@@ -1269,23 +1269,23 @@ TEST_CASE("workspace path values reject malformed boundaries and preserve exact 
  CHECK_FALSE(noncanonical_path.valid());
 }
 TEST_CASE("Scoped selection preserves a checked tensor split name", "[gui][services][dialogs][dma_format]") {
- namespace fs=std::filesystem;
- namespace data=mmltk::backend::data;
+ namespace fs = std::filesystem;
+ namespace data = mmltk::backend::data;
  mmltk::testsupport::ScopedTempDir root{"tensor-picker"};
- data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string()};
- data::testsupport::create_compiled_fixture(spec,false);
- const auto output=root.path()/"output", volume=root.path()/"shards";
+ data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string()};
+ data::testsupport::create_compiled_fixture(spec, false);
+ const auto output = root.path() / "output", volume = root.path() / "shards";
  fs::create_directory(volume);
- const std::array inputs{data::CompiledSplitSource{"train",data::testsupport::compiled_bin_path(spec)}};
- (void)data::migrate_compiled_dataset(inputs,output,{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}});
+ const std::array inputs{data::CompiledSplitSource{"train", data::testsupport::compiled_bin_path(spec)}};
+ (void)data::migrate_compiled_dataset(inputs, output, {.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}});
  FileDialogDirectory scope(output);
- FileDialogPage page{.root=scope.root(),.location=scope.root()};
- bool replace=false;
- REQUIRE(scope.Select(page,"train.bin",false,replace)==output/"train.bin");
- fs::create_symlink("dataset.mmltk", output/"val.bin");
- REQUIRE_THROWS(scope.Select(page,"val.bin",false,replace));
- fs::create_symlink(inputs.front().path,output/"escape.bin");
- REQUIRE_THROWS(scope.Select(page,"escape.bin",false,replace));
+ FileDialogPage page{.root = scope.root(), .location = scope.root()};
+ bool replace = false;
+ REQUIRE(scope.Select(page, "train.bin", false, replace) == output / "train.bin");
+ fs::create_symlink("dataset.mmltk", output / "val.bin");
+ REQUIRE_THROWS(scope.Select(page, "val.bin", false, replace));
+ fs::create_symlink(inputs.front().path, output / "escape.bin");
+ REQUIRE_THROWS(scope.Select(page, "escape.bin", false, replace));
  const auto metadata = data::tensor::LiveManifest::open(output);
  fs::rename(metadata->manifest().paths.front(), volume / "offline");
  CHECK(scope.Select(page, "./train.bin", false, replace) == output / "train.bin");

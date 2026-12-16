@@ -192,9 +192,9 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
  stream.prepare_device(0U, stride);
  stream.prepare_reads(0U, 1U);
  REQUIRE(stream.host_storage(0U).data() == host);
- const auto identity=stream.reader().backing();
- REQUIRE(identity==training.reader().backing());
- REQUIRE(stream.device_storage(0U).data()==nullptr);
+ const auto identity = stream.reader().backing();
+ REQUIRE(identity == training.reader().backing());
+ REQUIRE(stream.device_storage(0U).data() == nullptr);
  for (std::size_t iteration = 0U; iteration < 8U; ++iteration) {
   stream.submit(0U, source, reads, {});
   REQUIRE(stream.wait_read(0U));
@@ -202,8 +202,8 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
   stream.release(0U, nullptr, {});
   stream.synchronize();
   CHECK(stream.host_storage(0U).data() == host);
-  CHECK(stream.reader().backing()==identity);
-  CHECK(stream.device_storage(0U).data()==nullptr);
+  CHECK(stream.reader().backing() == identity);
+  CHECK(stream.device_storage(0U).data() == nullptr);
   host = stream.host_images(0U).data();
   CHECK(host == prepared_host);
   CHECK(stream.label_storage(0).data() == labels);
@@ -390,7 +390,7 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  REQUIRE(loader.next_batch(batch));
  REQUIRE(std::ranges::equal(std::span{batch.image_indices, batch.num_images}, eligible));
  loader.wait_batch(batch);
- const auto source_backing=loader.reader().backing();
+ const auto source_backing = loader.reader().backing();
  REQUIRE(batch.has_images());
  const auto* host = loader.host_images(batch).data();
  const auto* views = batch.annotation_views;
@@ -413,7 +413,7 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
    REQUIRE(batch.num_images == config.batch_size);
    CHECK(batch.image_indices == repeated->image_indices.data() + (epoch + batches) * config.batch_size);
    loader.wait_batch(batch);
-   CHECK(loader.reader().backing()==source_backing);
+   CHECK(loader.reader().backing() == source_backing);
    CHECK(batch.has_images());
    CHECK(batch.annotation_views == views);
    CHECK(batch.annotations(1).labels.data() == labels);
@@ -610,7 +610,13 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  // The loader releases the source after its lane copy. While a later operation
  // on that lane is held, both slots must be available for distinct future batches.
  DatasetLoader loader(
-  {.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 7, .stage_annotations = false, .loading = data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
+  {.compiled_path = locality_path.string(),
+   .batch_size = 2,
+   .shuffle = false,
+   .prefetch_factor = 2,
+   .limit_images = 7,
+   .stage_annotations = false,
+   .loading = data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
  loader.begin_epoch();
  {
   Batch current;
@@ -1013,13 +1019,13 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  budgeted_cfg.gather_workers = 1;
  budgeted_cfg.cpu_affinity = std::to_string(cpu_set.front());
  DatasetLoader budgeted_loader(budgeted_cfg);
- const auto backing=budgeted_loader.reader().backing();
+ const auto backing = budgeted_loader.reader().backing();
  std::vector<std::uint64_t> previous_leases(static_cast<std::size_t>(budgeted_cfg.prefetch_factor));
  for (int epoch = 0; epoch < 3; ++epoch) {
   budgeted_loader.begin_epoch();
   total = 0;
   while (budgeted_loader.next_batch(batch)) {
-   CHECK(budgeted_loader.reader().backing()==backing);
+   CHECK(budgeted_loader.reader().backing() == backing);
    REQUIRE(batch.has_images());
    CHECK(batch.lease_id > previous_leases[batch.slot_index]);
    previous_leases[batch.slot_index] = batch.lease_id;
@@ -1627,7 +1633,7 @@ TEST_CASE("background-only compiled batches prepare no label allocation", "[back
   stream.submit(0, source, reads, {});
   REQUIRE(stream.wait_read(0));
   REQUIRE(stream.annotations(0).size() == 2);
-  for (const auto annotations : stream.annotations(0)) {
+  for (const auto& annotations : stream.annotations(0)) {
    CHECK(annotations.labels.empty());
    CHECK(annotations.runs.empty());
   }
@@ -1743,7 +1749,8 @@ TEST_CASE("a malformed first pixel locator settles every batch request", "[backe
  file.pwrite_all(&marker, sizeof(marker), entries[1].pixel_offset);
  const auto source = std::make_shared<const CompiledDataset>(CompiledDataset::open(path));
  REQUIRE(source->image_pixels(1)[0] == marker);
- DatasetLoader loader({.compiled_path = path.string(), .source = source, .batch_size = 1, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
+ DatasetLoader loader(
+  {.compiled_path = path.string(), .source = source, .batch_size = 1, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
  const char* error = "compiled payload offset or extent is invalid";
  const auto require_failed_batch = [&] {
   std::stop_source stop;
@@ -2154,13 +2161,9 @@ TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and
  // Fixed v13 wire oracle. The empty class pads to the first sigma boundary,
  // the marker swaps its two joints and the final single joint needs six pad bytes.
  auto compact = catalog::ClassCatalog({"plain", "marker", "point"}).record();
- compact.keypoints = std::vector{catalog::ClassKeypointSchema{},
-   catalog::ClassKeypointSchema{{"left", "right"}, {{0, 1}}, {1, 0}, {.25, .5}},
-   catalog::ClassKeypointSchema{{"tip"}, {}, {0}, {.125}}};
+ compact.keypoints = std::vector{catalog::ClassKeypointSchema{}, catalog::ClassKeypointSchema{{"left", "right"}, {{0, 1}}, {1, 0}, {.25, .5}}, catalog::ClassKeypointSchema{{"tip"}, {}, {0}, {.125}}};
  const auto table = tensor::encode_semantics(catalog::ClassCatalog(compact));
- constexpr std::array<std::uint32_t, 30> v13{
-  3, 0, 0, 0, 76, 76, 80, 1, 2, 1, 80, 84, 88, 2, 1, 0, 104, 106, 112,
-  0, 1, 0x00010000, 0, 0x3fd00000, 0, 0x3fe00000, 0, 0, 0, 0x3fc00000};
+ constexpr std::array<std::uint32_t, 30> v13{3, 0, 0, 0, 76, 76, 80, 1, 2, 1, 80, 84, 88, 2, 1, 0, 104, 106, 112, 0, 1, 0x00010000, 0, 0x3fd00000, 0, 0x3fe00000, 0, 0, 0, 0x3fc00000};
  REQUIRE(std::ranges::equal(std::as_bytes(std::span(table)), std::as_bytes(std::span(v13))));
  CHECK(tensor::semantic_layout.class_offset(3) == 76);
  const auto marker = tensor::decode<tensor::ClassJoints>(std::span(table).subspan(tensor::semantic_layout.class_offset(1)));
@@ -2252,7 +2255,8 @@ TEST_CASE("keypoint streaming borrows gathered joint payloads until batch releas
  FixtureSpec fixture{.root_dir = root.path().string(), .num_images = 3};
  create_keypoint_dataset(fixture);
  compile_existing_fixture(fixture);
- DatasetLoader loader({.compiled_path = compiled_bin_path(fixture), .batch_size = 3, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
+ DatasetLoader loader(
+  {.compiled_path = compiled_bin_path(fixture), .batch_size = 3, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
  const PackedKeypoint* retained = nullptr;
  for (int epoch = 0; epoch != 2; ++epoch) {
   loader.begin_epoch();
@@ -2301,214 +2305,212 @@ TEST_CASE("Directory keypoint admission rejects malformed late triples without r
 }
 TEST_CASE("Directory tensor compilation seals the requested logical split", "[dma_format]") {
  const mmltk::testsupport::ScopedTempDir root("directory-tensor");
- const FixtureSpec spec{.root_dir=(root.path()/"source").string(),.split="val"};
+ const FixtureSpec spec{.root_dir = (root.path() / "source").string(), .split = "val"};
  create_keypoint_dataset(spec);
- const auto volume=root.path()/"volume";
+ const auto volume = root.path() / "volume";
  fs::create_directory(volume);
- auto config=compiler_config(spec);
- config.num_workers=1;
- config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
- auto plan=DatasetCompiler::prepare(config,{spec.split});
- const auto alternate=root.path()/"alternate";
- const auto original_output=plan.config.output_dir;
- plan.config.output_dir=alternate.string();
- REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+ auto config = compiler_config(spec);
+ config.num_workers = 1;
+ config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ auto plan = DatasetCompiler::prepare(config, {spec.split});
+ const auto alternate = root.path() / "alternate";
+ const auto original_output = plan.config.output_dir;
+ plan.config.output_dir = alternate.string();
+ REQUIRE_THROWS(DatasetCompiler::compile(plan, 0));
  CHECK_FALSE(fs::exists(alternate));
- plan.config.output_dir=original_output;
+ plan.config.output_dir = original_output;
  --plan.config.layout.byte_budget;
- REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
- plan.config.layout={};
- REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+ REQUIRE_THROWS(DatasetCompiler::compile(plan, 0));
+ plan.config.layout = {};
+ REQUIRE_THROWS(DatasetCompiler::compile(plan, 0));
  REQUIRE(fs::is_empty(volume));
- plan.config.layout=config.layout;
- const auto produced=DatasetCompiler::compile(plan,0);
+ plan.config.layout = config.layout;
+ const auto produced = DatasetCompiler::compile(plan, 0);
  REQUIRE(produced);
- REQUIRE(*produced==mmltk::common::io::FileSnapshot::Read(compiled_bin_path(spec)));
- const auto source=CompiledDataset::open(compiled_bin_path(spec));
- REQUIRE(source.header().version==kTensorVersion);
- REQUIRE(source.eligible_count()==spec.num_images);
+ REQUIRE(*produced == mmltk::common::io::FileSnapshot::Read(compiled_bin_path(spec)));
+ const auto source = CompiledDataset::open(compiled_bin_path(spec));
+ REQUIRE(source.header().version == kTensorVersion);
+ REQUIRE(source.eligible_count() == static_cast<std::size_t>(spec.num_images));
  REQUIRE(source.image_labels(0).empty());
- REQUIRE(source.annotations(1).joints.size()==19);
- REQUIRE_FALSE(fs::exists(fs::path(config.output_dir)/"train.bin"));
- auto legacy=config;
- legacy.layout={};
- REQUIRE_THROWS(DatasetCompiler::prepare(legacy,{spec.split}));
- config.layout.byte_budget=source.header().total_file_size-1;
- REQUIRE_THROWS(DatasetCompiler::compile(DatasetCompiler::prepare(config,{spec.split}),0));
+ REQUIRE(source.annotations(1).joints.size() == 19);
+ REQUIRE_FALSE(fs::exists(fs::path(config.output_dir) / "train.bin"));
+ auto legacy = config;
+ legacy.layout = {};
+ REQUIRE_THROWS(DatasetCompiler::prepare(legacy, {spec.split}));
+ config.layout.byte_budget = source.header().total_file_size - 1;
+ REQUIRE_THROWS(DatasetCompiler::compile(DatasetCompiler::prepare(config, {spec.split}), 0));
  REQUIRE(source.image_labels(0).empty());
 }
-
-TEST_CASE("Directory materialization owns pixel observers, cancellation and source lengths","[dma_format]") {
+TEST_CASE("Directory materialization owns pixel observers, cancellation and source lengths", "[dma_format]") {
  mmltk::testsupport::ScopedTempDir root("tensor-materialization");
- FixtureSpec spec{.root_dir=(root.path()/"data").string(),.num_images=4};
+ FixtureSpec spec{.root_dir = (root.path() / "data").string(), .num_images = 4};
  create_synthetic_dataset(spec);
- const auto volume=root.path()/"shards";
+ const auto volume = root.path() / "shards";
  fs::create_directory(volume);
- auto config=compiler_config(spec);
- config.num_workers=1;
- config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ auto config = compiler_config(spec);
+ config.num_workers = 1;
+ config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
  struct Observer {
   std::atomic<bool> stop{};
   unsigned calls{};
-  bool fail{},cancel{};
+  bool fail{}, cancel{};
   fs::path mutate;
  } observer;
- bool success=false;
- SECTION("actual pixel observer") { success=true; }
- SECTION("observer failure") { observer.fail=true; }
- SECTION("cancellation during decode") { observer.cancel=true; }
- SECTION("length changed between admitted rows") { observer.mutate=directory::asset_path(fs::path(config.source_dir)/spec.split,1,directory::Asset::Image); }
- const DirectoryCompileObservation hooks{.context=&observer,.pixel=[](void* data,std::uint32_t,const mmltk::backend::data::detail::CompilePixelObservation&){
-  auto& value=*static_cast<Observer*>(data);
+ bool success = false;
+ SECTION("actual pixel observer") { success = true; }
+ SECTION("observer failure") { observer.fail = true; }
+ SECTION("cancellation during decode") { observer.cancel = true; }
+ SECTION("length changed between admitted rows") { observer.mutate = directory::asset_path(fs::path(config.source_dir) / spec.split, 1, directory::Asset::Image); }
+ const DirectoryCompileObservation hooks{.context = &observer, .pixel = [](void* data, std::uint32_t, const mmltk::backend::data::detail::CompilePixelObservation&) {
+  auto& value = *static_cast<Observer*>(data);
   ++value.calls;
   if (value.fail) throw std::runtime_error("materialization observer failed");
-  if (value.cancel) value.stop=true;
-  if (!value.mutate.empty()) fs::resize_file(value.mutate,1ULL<<32);
+  if (value.cancel) value.stop = true;
+  if (!value.mutate.empty()) fs::resize_file(value.mutate, 1ULL << 32);
  }};
- config.observation=&hooks;
- const auto plan=DatasetCompiler::prepare(config,{spec.split});
+ config.observation = &hooks;
+ const auto plan = DatasetCompiler::prepare(config, {spec.split});
  CompileTelemetry telemetry;
- const auto run=[&]{ DatasetCompiler::compile(plan,0,&telemetry,CancellationObservation::Atomic(observer.stop)); };
+ const auto run = [&] { DatasetCompiler::compile(plan, 0, &telemetry, CancellationObservation::Atomic(observer.stop)); };
  if (success) {
   run();
-  CHECK(telemetry.snapshot().done==telemetry.snapshot().total);
-  CHECK(observer.calls==4);
+  CHECK(telemetry.snapshot().done == telemetry.snapshot().total);
+  CHECK(observer.calls == 4);
  } else {
   REQUIRE_THROWS(run());
-  CHECK(observer.calls==1);
+  CHECK(observer.calls == 1);
   REQUIRE_FALSE(fs::exists(compiled_bin_path(spec)));
  }
 }
-
 namespace {
 CompilerConfig prepare_directory_splits(const FixtureSpec& spec) {
  create_synthetic_dataset(spec);
- auto config=compiler_config(spec);
- config.num_workers=1;
- const auto source=fs::path(config.source_dir);
- fs::copy(source/"train",source/"val",fs::copy_options::recursive);
- const auto categories=source/"categories.json";
- auto catalog=nlohmann::json::parse(std::ifstream(categories));
- catalog["splits"]["val"]=catalog.at("splits").at("train");
- std::ofstream(categories)<<catalog.dump();
+ auto config = compiler_config(spec);
+ config.num_workers = 1;
+ const auto source = fs::path(config.source_dir);
+ fs::copy(source / "train", source / "val", fs::copy_options::recursive);
+ const auto categories = source / "categories.json";
+ auto catalog = nlohmann::json::parse(std::ifstream(categories));
+ catalog["splits"]["val"] = catalog.at("splits").at("train");
+ std::ofstream(categories) << catalog.dump();
  return config;
 }
-}
-TEST_CASE("Legacy Directory splits retain their original private output until publication","[dma_format][compile]") {
+}  // namespace
+TEST_CASE("Legacy Directory splits retain their original private output until publication", "[dma_format][compile]") {
  mmltk::testsupport::ScopedTempDir root("directory-private");
- const FixtureSpec spec{.root_dir=(root.path()/"data").string(),.split="train",.num_images=3};
- auto config=prepare_directory_splits(spec);
- const auto final=root.path()/"output";
- const auto standalone=root.path()/"standalone";
+ const FixtureSpec spec{.root_dir = (root.path() / "data").string(), .split = "train", .num_images = 3};
+ auto config = prepare_directory_splits(spec);
+ const auto final = root.path() / "output";
+ const auto standalone = root.path() / "standalone";
  enum class Case { Standalone, Publish, Changed, Occupied, Before, Between };
- const auto scenario=GENERATE(Case::Standalone,Case::Publish,Case::Changed,Case::Occupied,Case::Before,Case::Between);
- if (scenario==Case::Standalone) {
-  config.output_dir=standalone.string();
-  mmltk::testsupport::write_text_file(standalone/"train.bin","old");
-  const auto plan=DatasetCompiler::prepare(config,{"train","val"});
-  REQUIRE_FALSE(DatasetCompiler::compile(plan,0));
-  CHECK(CompiledDataset::open(standalone/"train.bin").eligible_count()==spec.num_images);
+ const auto scenario = GENERATE(Case::Standalone, Case::Publish, Case::Changed, Case::Occupied, Case::Before, Case::Between);
+ if (scenario == Case::Standalone) {
+  config.output_dir = standalone.string();
+  mmltk::testsupport::write_text_file(standalone / "train.bin", "old");
+  const auto plan = DatasetCompiler::prepare(config, {"train", "val"});
+  REQUIRE_FALSE(DatasetCompiler::compile(plan, 0));
+  CHECK(CompiledDataset::open(standalone / "train.bin").eligible_count() == static_cast<std::size_t>(spec.num_images));
   return;
  }
- CompiledPublicationDirectory outer(final,config.layout,config.source_dir,true);
- config.output_dir=outer.path().string();
- auto plan=DatasetCompiler::prepare(config,{"train","val"},{},&outer);
- if (scenario==Case::Publish) {
-  REQUIRE_FALSE(DatasetCompiler::compile(plan,0));
-  REQUIRE_FALSE(DatasetCompiler::compile(plan,1));
+ CompiledPublicationDirectory outer(final, config.layout, config.source_dir, true);
+ config.output_dir = outer.path().string();
+ auto plan = DatasetCompiler::prepare(config, {"train", "val"}, {}, &outer);
+ if (scenario == Case::Publish) {
+  REQUIRE_FALSE(DatasetCompiler::compile(plan, 0));
+  REQUIRE_FALSE(DatasetCompiler::compile(plan, 1));
   outer.seal();
   (void)outer.publish(true);
-  for (const auto* split:{"train.bin","val.bin"}) CHECK(CompiledDataset::open(final/split).eligible_count()==spec.num_images);
+  for (const auto* split : {"train.bin", "val.bin"}) CHECK(CompiledDataset::open(final / split).eligible_count() == static_cast<std::size_t>(spec.num_images));
   return;
  }
- if (scenario==Case::Changed) {
-  plan.config.output_dir=standalone.string();
-  REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+ if (scenario == Case::Changed) {
+  plan.config.output_dir = standalone.string();
+  REQUIRE_THROWS(DatasetCompiler::compile(plan, 0));
   CHECK_FALSE(fs::exists(standalone));
   return;
  }
- if (scenario==Case::Occupied) {
-  const auto path=outer.path()/"train.bin";
-  mmltk::testsupport::write_text_file(path,"foreign");
-  const auto original=mmltk::common::io::FileSnapshot::Read(path);
-  REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
-  CHECK(mmltk::common::io::FileSnapshot::Read(path)==original);
+ if (scenario == Case::Occupied) {
+  const auto path = outer.path() / "train.bin";
+  mmltk::testsupport::write_text_file(path, "foreign");
+  const auto original = mmltk::common::io::FileSnapshot::Read(path);
+  REQUIRE_THROWS(DatasetCompiler::compile(plan, 0));
+  CHECK(mmltk::common::io::FileSnapshot::Read(path) == original);
   return;
  }
  {
-  const auto ordinal=scenario==Case::Between?1U:0U;
-  if (ordinal) REQUIRE_FALSE(DatasetCompiler::compile(plan,0));
-  const auto original=root.path()/"original";
-  fs::rename(outer.path(),original);
-  const auto sentinel=outer.path()/(ordinal?"val.bin":"train.bin");
-  mmltk::testsupport::write_text_file(sentinel,"foreign");
-  const auto before=mmltk::common::io::FileSnapshot::Read(sentinel);
-  REQUIRE_THROWS(DatasetCompiler::compile(plan,ordinal));
-  CHECK(mmltk::common::io::FileSnapshot::Read(sentinel)==before);
-  CHECK(mmltk::testsupport::read_text_file(sentinel)=="foreign");
-  CHECK(std::ranges::distance(fs::directory_iterator(outer.path()))==1);
-  CHECK(fs::exists(original/"train.bin")==bool(ordinal));
+  const auto ordinal = scenario == Case::Between ? 1U : 0U;
+  if (ordinal) REQUIRE_FALSE(DatasetCompiler::compile(plan, 0));
+  const auto original = root.path() / "original";
+  fs::rename(outer.path(), original);
+  const auto sentinel = outer.path() / (ordinal ? "val.bin" : "train.bin");
+  mmltk::testsupport::write_text_file(sentinel, "foreign");
+  const auto before = mmltk::common::io::FileSnapshot::Read(sentinel);
+  REQUIRE_THROWS(DatasetCompiler::compile(plan, ordinal));
+  CHECK(mmltk::common::io::FileSnapshot::Read(sentinel) == before);
+  CHECK(mmltk::testsupport::read_text_file(sentinel) == "foreign");
+  CHECK(std::ranges::distance(fs::directory_iterator(outer.path())) == 1);
+  CHECK(fs::exists(original / "train.bin") == bool(ordinal));
   CHECK_FALSE(fs::exists(final));
  }
 }
-TEST_CASE("joint Directory publication binds every sealed journal","[dma_format][compile]") {
+TEST_CASE("joint Directory publication binds every sealed journal", "[dma_format][compile]") {
  mmltk::testsupport::ScopedTempDir root("directory-joint");
- FixtureSpec spec{.root_dir=(root.path()/"data").string(),.split="train",.num_images=3};
- auto config=prepare_directory_splits(spec);
- const auto volume=root.path()/"shards";
+ FixtureSpec spec{.root_dir = (root.path() / "data").string(), .split = "train", .num_images = 3};
+ auto config = prepare_directory_splits(spec);
+ const auto volume = root.path() / "shards";
  fs::create_directory(volume);
- config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
- const auto prepare=[&]{return DatasetCompiler::prepare(config,{"train","val"});};
+ config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ const auto prepare = [&] { return DatasetCompiler::prepare(config, {"train", "val"}); };
  {
-  const auto plan=prepare();
-  REQUIRE(plan.total_steps()==19);
+  const auto plan = prepare();
+  REQUIRE(plan.total_steps() == 19);
   struct Observations {
    std::size_t done{};
-   bool monotonic=true;
+   bool monotonic = true;
   } observed;
-  CompileTelemetry telemetry{6,{.context=&observed,.report=[](void* context,const CompileProgress& p) noexcept {
-   auto& state=*static_cast<Observations*>(context);
-   state.monotonic=state.monotonic && p.done>=state.done && p.total==19 && p.done<=p.total;
-   state.done=p.done;
+  CompileTelemetry telemetry{6, {.context = &observed, .report = [](void* context, const CompileProgress& p) noexcept {
+   auto& state = *static_cast<Observations*>(context);
+   state.monotonic = state.monotonic && p.done >= state.done && p.total == 19 && p.done <= p.total;
+   state.done = p.done;
   }}};
-  REQUIRE_FALSE(DatasetCompiler::compile(plan,0,&telemetry));
+  REQUIRE_FALSE(DatasetCompiler::compile(plan, 0, &telemetry));
   telemetry.flush();
-  CHECK(telemetry.snapshot().done==3);
-  CHECK(telemetry.snapshot().total==plan.total_steps());
-  REQUIRE(DatasetCompiler::compile(plan,1,&telemetry));
+  CHECK(telemetry.snapshot().done == 3);
+  CHECK(telemetry.snapshot().total == plan.total_steps());
+  REQUIRE(DatasetCompiler::compile(plan, 1, &telemetry));
   telemetry.flush();
   CHECK(observed.monotonic);
-  CHECK(observed.done==plan.total_steps());
-  CHECK(telemetry.snapshot().phase==DatasetCompilePhase::Publishing);
+  CHECK(observed.done == plan.total_steps());
+  CHECK(telemetry.snapshot().phase == DatasetCompilePhase::Publishing);
  }
  {
-  const auto plan=prepare();
-  auto train=std::async(std::launch::async,[&]{ return DatasetCompiler::compile(plan,0); });
-  const auto validation=DatasetCompiler::compile(plan,1);
-  const auto training=train.get();
-  REQUIRE(training.has_value()!=validation.has_value());
-  const auto produced=training ? *training : *validation;
-  REQUIRE(produced==mmltk::common::io::FileSnapshot::Read(compiled_bin_path(spec)));
-  REQUIRE(produced==mmltk::common::io::FileSnapshot::Read(fs::path(config.output_dir)/"val.bin"));
+  const auto plan = prepare();
+  auto train = std::async(std::launch::async, [&] { return DatasetCompiler::compile(plan, 0); });
+  const auto validation = DatasetCompiler::compile(plan, 1);
+  const auto training = train.get();
+  REQUIRE(training.has_value() != validation.has_value());
+  const auto produced = training ? *training : *validation;
+  REQUIRE(produced == mmltk::common::io::FileSnapshot::Read(compiled_bin_path(spec)));
+  REQUIRE(produced == mmltk::common::io::FileSnapshot::Read(fs::path(config.output_dir) / "val.bin"));
  }
- const auto before=mmltk::testsupport::read_binary_file(compiled_bin_path(spec));
+ const auto before = mmltk::testsupport::read_binary_file(compiled_bin_path(spec));
  fs::path journal;
- bool substitute=false;
+ bool substitute = false;
  {
-  const auto plan=prepare();
-  DatasetCompiler::compile(plan,0);
-  for (const auto& entry:fs::directory_iterator(volume))
-   if (entry.path().filename().string().starts_with("train.bin.tmp.")) journal=entry.path();
+  const auto plan = prepare();
+  DatasetCompiler::compile(plan, 0);
+  for (const auto& entry : fs::directory_iterator(volume))
+   if (entry.path().filename().string().starts_with("train.bin.tmp.")) journal = entry.path();
   REQUIRE_FALSE(journal.empty());
   SECTION("equally shaped replacement") {
-   const auto copy=volume/"another";
-   fs::copy_file(journal,copy);
-   fs::rename(copy,journal);
-   substitute=true;
+   const auto copy = volume / "another";
+   fs::copy_file(journal, copy);
+   fs::rename(copy, journal);
+   substitute = true;
   }
-  SECTION("changed same inode") { fs::last_write_time(journal,fs::last_write_time(journal)-std::chrono::seconds(1)); }
-  REQUIRE_THROWS(DatasetCompiler::compile(plan,1));
+  SECTION("changed same inode") { fs::last_write_time(journal, fs::last_write_time(journal) - std::chrono::seconds(1)); }
+  REQUIRE_THROWS(DatasetCompiler::compile(plan, 1));
  }
- CHECK(fs::exists(journal)==substitute);
- CHECK(mmltk::testsupport::read_binary_file(compiled_bin_path(spec))==before);
+ CHECK(fs::exists(journal) == substitute);
+ CHECK(mmltk::testsupport::read_binary_file(compiled_bin_path(spec)) == before);
 }

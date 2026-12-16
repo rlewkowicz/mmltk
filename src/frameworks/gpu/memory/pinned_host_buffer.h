@@ -20,7 +20,8 @@ public:
  using Register = CUresult (*)(void*, std::size_t, unsigned);
  PinnedHostBuffer(CUcontext, const mmltk::common::system::ExecutionPlacement&, bool portable = false, Register registration = &cuMemHostRegister,
   std::shared_ptr<TerminalCudaRetirementOwner> retirement = {}, Operations operations = {});
- [[nodiscard]] static std::unique_ptr<PinnedHostBuffer> ForCurrentDevice(bool portable = true, std::shared_ptr<TerminalCudaRetirementOwner> retirement = {}, Operations operations = {}, Register registration = &cuMemHostRegister);
+ [[nodiscard]] static std::unique_ptr<PinnedHostBuffer> ForCurrentDevice(
+  bool portable = true, std::shared_ptr<TerminalCudaRetirementOwner> retirement = {}, Operations operations = {}, Register registration = &cuMemHostRegister);
  ~PinnedHostBuffer() noexcept;
  PinnedHostBuffer(const PinnedHostBuffer&) = delete;
  PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;

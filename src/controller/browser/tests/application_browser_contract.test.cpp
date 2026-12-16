@@ -1589,19 +1589,19 @@ TEST_CASE("Workspace graphics projection derives every native field offset witho
  CHECK(generated.find("pub const ABI_VERSION: u32 = " + std::to_string(mmltk::controller::presentation::detail::workspace_surface_import::kAbiVersion) + ";") != std::string::npos);
  CHECK(generated.find("pub const OPCODE_ALLOCATE: u32 = 1;") != std::string::npos);
  CHECK(generated.find("pub const ALLOCATE_DESCRIPTOR_COUNT: usize = 3;") != std::string::npos);
- namespace abi=mmltk::controller::presentation::detail::workspace_surface_import;
- CHECK(generated.find("pub const ALLOCATE_SOURCE_DESCRIPTOR: usize = "+std::to_string(abi::kAllocateSourceDescriptor)+";")!=std::string::npos);
- CHECK(generated.find("pub const MAXIMUM_DESCRIPTOR_COUNT: usize = "+std::to_string(abi::kMaximumDescriptorCount)+";")!=std::string::npos);
- CHECK(generated.find("pub const SOURCE_SLOT_COUNT: u32 = 10;")!=std::string::npos);
- CHECK(generated.find("pub const SOURCE_SLOT_BYTES: u32 = 11059200;")!=std::string::npos);
- CHECK(generated.find("pub source: [u64; 8]")!=std::string::npos);
- CHECK(generated.find("pub struct SourceSampling")!=std::string::npos);
- CHECK(generated.find("pub struct SamplingIdentity")!=std::string::npos);
- CHECK(generated.find("offset_of!(SourceSampling, range) == 28")!=std::string::npos);
- CHECK(generated.find("pub const GRAPHICS_METADATA_BYTE_CAPACITY: usize = "+std::to_string(mmltk::controller::presentation::detail::kGraphicsMetadataByteCapacity)+";")!=std::string::npos);
- CHECK(generated.find("pub source_buffer_bytes: u64")!=std::string::npos);
- CHECK(generated.find("offset_of!(WorkspaceSourceView, pitch) == 28")!=std::string::npos);
- CHECK(generated.find("offset_of!(WorkspaceFrameSignal, source) == 80")!=std::string::npos);
+ namespace abi = mmltk::controller::presentation::detail::workspace_surface_import;
+ CHECK(generated.find("pub const ALLOCATE_SOURCE_DESCRIPTOR: usize = " + std::to_string(abi::kAllocateSourceDescriptor) + ";") != std::string::npos);
+ CHECK(generated.find("pub const MAXIMUM_DESCRIPTOR_COUNT: usize = " + std::to_string(abi::kMaximumDescriptorCount) + ";") != std::string::npos);
+ CHECK(generated.find("pub const SOURCE_SLOT_COUNT: u32 = 10;") != std::string::npos);
+ CHECK(generated.find("pub const SOURCE_SLOT_BYTES: u32 = 11059200;") != std::string::npos);
+ CHECK(generated.find("pub source: [u64; 8]") != std::string::npos);
+ CHECK(generated.find("pub struct SourceSampling") != std::string::npos);
+ CHECK(generated.find("pub struct SamplingIdentity") != std::string::npos);
+ CHECK(generated.find("offset_of!(SourceSampling, range) == 28") != std::string::npos);
+ CHECK(generated.find("pub const GRAPHICS_METADATA_BYTE_CAPACITY: usize = " + std::to_string(mmltk::controller::presentation::detail::kGraphicsMetadataByteCapacity) + ";") != std::string::npos);
+ CHECK(generated.find("pub source_buffer_bytes: u64") != std::string::npos);
+ CHECK(generated.find("offset_of!(WorkspaceSourceView, pitch) == 28") != std::string::npos);
+ CHECK(generated.find("offset_of!(WorkspaceFrameSignal, source) == 80") != std::string::npos);
  CHECK(generated.find("pub const READY_MEMORY_DESCRIPTOR: usize = 0;") != std::string::npos);
  CHECK(generated.find("pub const READY_TIMELINE_DESCRIPTOR: usize = 1;") != std::string::npos);
  CHECK(generated.find("pub opcode: u32") != std::string::npos);
@@ -1620,7 +1620,6 @@ TEST_CASE("Workspace graphics projection derives every native field offset witho
  CHECK(generated.find("cbor") == std::string::npos);
  CHECK(generated.find("application_bindings") == std::string::npos);
  CHECK_FALSE(generated.contains("WGSL"));
-
  using mmltk::controller::presentation::detail::SourceSampling;
  std::ostringstream application;
  mmltk::controller::browser::ApplicationWorkspaceAbiEmitter(application).EmitApplicationSampling();
@@ -1630,16 +1629,17 @@ TEST_CASE("Workspace graphics projection derives every native field offset witho
  const auto records = sampling.substr(0, shader);
  CHECK(records.contains("pub struct SamplingIdentity"));
  CHECK(generated.contains(records));
-
  std::ostringstream rust;
  std::ostringstream wgsl;
  rust << "pub struct SourceSampling {\n";
  wgsl << "impl SourceSampling {\npub const WGSL: &'static str = r#\"struct SourceSampling {\n";
- template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^SourceSampling, std::meta::access_context::current()))) {
-  constexpr auto name = std::meta::identifier_of(field);
-  rust << "pub " << name << ": u32,\n";
-  wgsl << "    src_" << name << ": u32,\n";
- }
+ [&]<class Sampling>() {
+  template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^Sampling, std::meta::access_context::current()))) {
+   constexpr auto name = std::meta::identifier_of(field);
+   rust << "pub " << name << ": u32,\n";
+   wgsl << "    src_" << name << ": u32,\n";
+  }
+ }.template operator()<SourceSampling>();
  rust << "}\n";
  wgsl << "}\n\"#;\n}\n";
  CHECK(records.contains(rust.view()));

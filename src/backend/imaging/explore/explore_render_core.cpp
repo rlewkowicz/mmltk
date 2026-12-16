@@ -61,9 +61,9 @@ ExploreStorageStatus render_explore_atlas_tiles(const ExploreRenderAtlasView& vi
 ExploreStorageStatus render_explore_detail(const ExploreRenderDetailView& view, const ExploreRenderSemanticView& semantics, const ExploreRenderScratchView& scratch,
  const ExploreRenderTargetView& target, const std::uintptr_t stream, const detail::ExploreRenderDemand demand) noexcept {
  if (!demand.valid()) return kExploreStorageSuccess;
- if (stream == 0U || !target.valid() || !scratch.valid() || (view.draw_base && !view.pixels && !view.slice.bytes) || view.source_width == 0U || view.source_height == 0U || view.crop_width == 0U || view.crop_height == 0U ||
-     view.crop_x > view.source_width - 1U || view.crop_y > view.source_height - 1U || view.crop_width > view.source_width - view.crop_x || view.crop_height > view.source_height - view.crop_y ||
-     !semantic_storage_valid(semantics, scratch)) {
+ if (stream == 0U || !target.valid() || !scratch.valid() || (view.draw_base && !view.pixels && !view.slice.bytes) || view.source_width == 0U || view.source_height == 0U || view.crop_width == 0U ||
+     view.crop_height == 0U || view.crop_x > view.source_width - 1U || view.crop_y > view.source_height - 1U || view.crop_width > view.source_width - view.crop_x ||
+     view.crop_height > view.source_height - view.crop_y || !semantic_storage_valid(semantics, scratch)) {
   return static_cast<ExploreStorageStatus>(cudaErrorInvalidValue);
  }
  return static_cast<ExploreStorageStatus>(detail::render_explore_detail_cuda(view, semantics, to_cuda_scratch_abi(scratch), target, reinterpret_cast<cudaStream_t>(stream), demand));

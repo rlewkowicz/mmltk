@@ -21,25 +21,27 @@ struct ImagePreimage final {
  const SourceImageView crop;
  const ImagePlaneView saved;
  ImagePreimage(const ImagePreimage&) = delete;
+
 private:
  friend class ImagePixelHistory;
  ImagePreimage(std::shared_ptr<const void> memory, DeviceDmaPool* owner, DmaGrant grant, SourceImageView view, ImagePlaneView plane)
-  : storage(std::move(memory)),pool(owner),original(grant),crop(view),saved(plane) {}
+     : storage(std::move(memory)), pool(owner), original(grant), crop(view), saved(plane) {}
 };
 class ImagePixelHistory final {
  struct State;
+
 public:
  enum class Snapshot : std::uint8_t { Unavailable, Pending, Ready, Failed };
- using Draw = std::function<void(ImagePlaneView,std::uintptr_t)>;
+ using Draw = std::function<void(ImagePlaneView, std::uintptr_t)>;
  using Observe = decltype(ImageSourceBinding::observe_transfer);
- explicit ImagePixelHistory(DeviceContext,std::size_t bytes,std::size_t patch_limit=kDmaSlotBytes);
+ explicit ImagePixelHistory(DeviceContext, std::size_t bytes, std::size_t patch_limit = kDmaSlotBytes);
  ~ImagePixelHistory() noexcept;
- ImagePixelHistory(const ImagePixelHistory&)=delete;
- ImagePixelHistory& operator=(const ImagePixelHistory&)=delete;
+ ImagePixelHistory(const ImagePixelHistory&) = delete;
+ ImagePixelHistory& operator=(const ImagePixelHistory&) = delete;
  // The rendering owner serializes edit and undo requests.
  // The mutable reader stays with that owner through Finish.
- [[nodiscard]] bool Begin(DmaImageRead&, ImageRegion damage, std::uintptr_t source_ready=0, Observe=nullptr,ImageTransferProbe={});
- [[nodiscard]] bool Finish(DmaImageRead&, const Draw&,std::stop_token cancel={});
+ [[nodiscard]] bool Begin(DmaImageRead&, ImageRegion damage, std::uintptr_t source_ready = 0, Observe = nullptr, ImageTransferProbe = {});
+ [[nodiscard]] bool Finish(DmaImageRead&, const Draw&, std::stop_token cancel = {});
  [[nodiscard]] bool Undo(DmaImageRead&);
  [[nodiscard]] Snapshot status() const noexcept;
  [[nodiscard]] bool rolled_back() const noexcept;
@@ -48,6 +50,7 @@ public:
  [[nodiscard]] std::size_t patch_bytes() const noexcept;
  [[nodiscard]] std::shared_ptr<const ImagePreimage> Original() const noexcept;
  [[nodiscard]] bool Reset() noexcept;
+
 private:
  std::unique_ptr<State> state_;
 };

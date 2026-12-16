@@ -1,0 +1,16 @@
+diff --git a/include/linux/sunrpc/xdrgen/_defs.h b/include/linux/sunrpc/xdrgen/_defs.h
+--- a/include/linux/sunrpc/xdrgen/_defs.h
++++ b/include/linux/sunrpc/xdrgen/_defs.h
+@@ -10,8 +10,12 @@
+ #ifndef _SUNRPC_XDRGEN__DEFS_H_
+ #define _SUNRPC_XDRGEN__DEFS_H_
+ 
++#ifndef TRUE
+ #define TRUE	(true)
++#endif
++#ifndef FALSE
+ #define FALSE	(false)
++#endif
+ 
+ typedef struct {
+ 	u32 len;

@@ -14,7 +14,7 @@
 namespace mmltk::backend::data {
 class CompiledDataset;
 class CompiledSourceReader;
-}
+}  // namespace mmltk::backend::data
 namespace mmltk::backend::models::rfdetr::precision {
 class CalibrationCancelled final : public std::runtime_error {
 public:
@@ -25,7 +25,7 @@ inline void check_calibration_stop(std::stop_token stop) {
 }
 class CalibrationReader final {
 public:
- explicit CalibrationReader(const AdmittedDeploymentInput& input,std::stop_token stop={},std::optional<int> device={},cudaStream_t stream=nullptr);
+ explicit CalibrationReader(const AdmittedDeploymentInput& input, std::stop_token stop = {}, std::optional<int> device = {}, cudaStream_t stream = nullptr);
  ~CalibrationReader();
  CalibrationReader(const CalibrationReader&) = delete;
  CalibrationReader& operator=(const CalibrationReader&) = delete;
@@ -34,7 +34,7 @@ public:
  [[nodiscard]] const AdmittedDeploymentInput& input() const noexcept;
  [[nodiscard]] const std::map<std::filesystem::path, common::io::FileSnapshot>& source_files() const noexcept;
  [[nodiscard]] const data::CompiledDataset* compiled_source() const noexcept;
- [[nodiscard]] data::CompiledSourceReader& compiled_reader(int device,cudaStream_t stream,std::stop_token stop={});
+ [[nodiscard]] data::CompiledSourceReader& compiled_reader(int device, cudaStream_t stream, std::stop_token stop = {});
  [[nodiscard]] std::span<const std::uint32_t> compiled_slots() const noexcept;
  // Directory and array rows are normalized FP32. Compiled rows are the stored
  // unit RGB planes, normalized by the native GPU preprocessor on the probe stream.

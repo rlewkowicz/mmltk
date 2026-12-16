@@ -21,7 +21,7 @@ struct BenchCommandRequest final : data::DataLoadingOptions {
 struct MigrationRequest final {
  MMLTK_MAX_PATH_BYTES std::string source_dir;
  MMLTK_MAX_PATH_BYTES std::string output_dir;
- data::CompileOutputOptions layout{.format=data::CompileFormat::Tensor13};
+ data::CompileOutputOptions layout{.format = data::CompileFormat::Tensor13};
 };
 MMLTK_REFLECT_FIELDS(MigrationRequest)
 struct InfoCommandRequest final {
@@ -39,16 +39,15 @@ MMLTK_REFLECT_FIELDS(BenchCommandRequest)
 MMLTK_REFLECT_FIELDS(InfoCommandRequest)
 MMLTK_REFLECT_FIELDS(DatasetExportRequest)
 using Compile = reflection::CliScope<data::CompilerConfig>;
-using Migrate=reflection::CliScope<MigrationRequest>;
-inline constexpr auto kMigrationOptions=with_compile_layout(std::array{
- MMLTK_CLI_OPTION(Migrate, source_dir, "Directory containing format-12 splits", "Dataset", {}, {}, true),
- MMLTK_CLI_OPTION(Migrate, output_dir, "Tensor coordinator directory", "Dataset", {}, {}, true)
+using Migrate = reflection::CliScope<MigrationRequest>;
+inline constexpr auto kMigrationOptions = with_compile_layout(std::array{
+ MMLTK_CLI_OPTION(Migrate, source_dir, "Directory containing format-12 splits", "Dataset", {}, {}, true), MMLTK_CLI_OPTION(Migrate, output_dir, "Tensor coordinator directory", "Dataset", {}, {}, true)
 });
-static_assert((reflection::audit_descriptors(kMigrationOptions),true));
+static_assert((reflection::audit_descriptors(kMigrationOptions), true));
 using Bench = reflection::CliScope<BenchCommandRequest>;
 using Info = reflection::CliScope<InfoCommandRequest>;
 using DatasetExport = reflection::CliScope<DatasetExportRequest>;
-inline constexpr auto kCompileOptions=mmltk::entrypoints::cli::with_compile_layout(std::array{
+inline constexpr auto kCompileOptions = mmltk::entrypoints::cli::with_compile_layout(std::array{
  MMLTK_CLI_OPTION(Compile, resize_method, "RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Dataset"),
  MMLTK_CLI_OPTION(Compile, resize_mode, "Image geometry: Stretch or Letterbox", "Dataset"), MMLTK_CLI_OPTION(Compile, perceptual_downscale, "Perceptual shrinking", "Dataset"),
  MMLTK_CLI_OPTION(Compile, source_dir, "Source dataset directory", "Dataset", "source_dir", {}, true),
@@ -58,8 +57,8 @@ inline constexpr auto kCompileOptions=mmltk::entrypoints::cli::with_compile_layo
  MMLTK_CLI_NAMED(Compile, num_workers, "--workers", "CPU worker budget", "Execution")
 });
 inline constexpr std::array kBenchOptions{
- source_transfer_option<BenchCommandRequest>(),
- MMLTK_CLI_OPTION(Bench, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"), MMLTK_CLI_NAMED(Bench, compiled_path, "--compiled", "Compiled dataset binary", "Dataset", "compiled", {}, true),
+ source_transfer_option<BenchCommandRequest>(), MMLTK_CLI_OPTION(Bench, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"),
+ MMLTK_CLI_NAMED(Bench, compiled_path, "--compiled", "Compiled dataset binary", "Dataset", "compiled", {}, true),
  MMLTK_CLI_OPTION(Bench, batch_size, "Streaming batch size", "Execution", "batch_size"), MMLTK_CLI_OPTION(Bench, epochs, "Number of epochs", "Execution", "num_epochs"),
  MMLTK_CLI_NAMED(Bench, device_id, "--gpu", "CUDA-visible device index", "Execution")
 };

@@ -52,6 +52,6 @@ void write_training_continuation(torch::serialize::OutputArchive&, const TrainRe
 // continuation; the caller admits the optimizer and ordered EMA tensor state.
 [[nodiscard]] std::optional<TrainingContinuation> read_training_continuation(torch::serialize::InputArchive&);
 void require_active_training_continuation(const TrainingContinuation&, const TrainRequest&, const TrainingBatchPartition&);
-void require_training_capacity(const TrainingBatchGrant&,int rank,int workers,std::string_view test_identity);
+void require_training_capacity(const TrainingBatchGrant&, int rank, int workers, std::string_view test_identity);
 }  // namespace detail
 }  // namespace mmltk::backend::models::rfdetr

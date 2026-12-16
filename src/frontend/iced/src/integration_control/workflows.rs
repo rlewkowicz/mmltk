@@ -1472,23 +1472,37 @@ mod tests {
 
     #[test]
     fn explore_selection_keeps_focus_eligibility_across_grid_reflow() {
-        use iced::advanced::{Layout, layout, renderer::Headless, widget};
-        use iced::advanced::widget::Operation;
         use iced::Size;
-        let renderer=iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            Default::default(),Some("wgpu"),
-        )).expect("Explore controls require the container renderer");
-        let settings=crate::view::settings::installed_settings_model();
-        let fields=crate::generated::data_loading_binding(FeatureId::Explore,settings.draft.as_ref().unwrap()).unwrap();
-        let mut view=crate::view::workflow::loading::view(FeatureId::Explore,&settings,true);
-        let mut tree=widget::Tree::new(&view);
-        for width in [420.0,180.0,420.0] {
-            let limits=layout::Limits::new(Size::ZERO,Size::new(width,900.0));
-            let node=view.as_widget_mut().layout(&mut tree,&renderer,&limits);
-            let mut layout=super::TransferLayout::new(&fields.sourcetransfer,false);
-            view.as_widget_mut().operate(&mut tree,Layout::new(&node),&renderer,&mut widget::operation::black_box(&mut layout));
-            assert!(matches!(layout.finish(),widget::operation::Outcome::Some(true)));
-            assert_eq!(layout.cells[0].1.y==layout.cells[1].1.y,width>300.0);
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, layout, renderer::Headless, widget};
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("Explore controls require the container renderer");
+        let settings = crate::view::settings::installed_settings_model();
+        let fields = crate::generated::data_loading_binding(
+            FeatureId::Explore,
+            settings.draft.as_ref().unwrap(),
+        )
+        .unwrap();
+        let mut view = crate::view::workflow::loading::view(FeatureId::Explore, &settings, true);
+        let mut tree = widget::Tree::new(&view);
+        for width in [420.0, 180.0, 420.0] {
+            let limits = layout::Limits::new(Size::ZERO, Size::new(width, 900.0));
+            let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let mut layout = super::TransferLayout::new(&fields.sourcetransfer, false);
+            view.as_widget_mut().operate(
+                &mut tree,
+                Layout::new(&node),
+                &renderer,
+                &mut widget::operation::black_box(&mut layout),
+            );
+            assert!(matches!(
+                layout.finish(),
+                widget::operation::Outcome::Some(true)
+            ));
+            assert_eq!(layout.cells[0].1.y == layout.cells[1].1.y, width > 300.0);
         }
     }
 
@@ -1500,24 +1514,35 @@ mod tests {
             workflow::{fields, gpu},
         };
         use iced::advanced::{Layout, Shell, layout, renderer::Headless, widget};
-        use iced::{Event, Rectangle, Size, mouse, keyboard};
+        use iced::{Event, Rectangle, Size, keyboard, mouse};
         struct Target(widget::Id, Option<Rectangle>);
         impl widget::Operation for Target {
-            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) { visit(self); }
-            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
-                if id == Some(&self.0) { self.1 = Some(bounds); }
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                visit(self);
             }
-            fn text_input(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _: &mut dyn widget::operation::TextInput) {
+            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+                if id == Some(&self.0) {
+                    self.1 = Some(bounds);
+                }
+            }
+            fn text_input(
+                &mut self,
+                id: Option<&widget::Id>,
+                bounds: Rectangle,
+                _: &mut dyn widget::operation::TextInput,
+            ) {
                 self.container(id, bounds);
             }
         }
         let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            Default::default(), Some("wgpu"),
-        )).expect("worker input requires the container renderer");
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("worker input requires the container renderer");
         let snapshot = model.settings_snapshot.as_mut().unwrap();
         let request = &mut snapshot.settingsstate.workflows.train.request;
-        request.deviceids = vec![0,1];
-        request.workerdevices = training_worker_devices(&request.deviceids,true);
+        request.deviceids = vec![0, 1];
+        request.workerdevices = training_worker_devices(&request.deviceids, true);
         request.transport = TrainingTransport::CudaStore;
         request.batchsize = 30;
         request.rankbatches.clear();
@@ -1526,15 +1551,24 @@ mod tests {
         request.normalization = TrainingNormalization::Global;
         let mut settings = crate::view::settings::SettingsModel::default();
         settings.install(snapshot);
-        let input = |settings: &mut crate::view::settings::SettingsModel, id: &str, replacement: Option<&str>| -> Result<(), String> {
+        let input = |settings: &mut crate::view::settings::SettingsModel,
+                     id: &str,
+                     replacement: Option<&str>|
+         -> Result<(), String> {
             let request = &settings.draft.as_ref().unwrap().workflows.train.request;
             let enabled = !settings.execution_edit_locked[0];
-            let mut element = lanes::execution(request,settings,enabled,None);
+            let mut element = lanes::execution(request, settings, enabled, None);
             let mut tree = widget::Tree::new(&element);
-            let size = Size::new(650.0,1150.0);
-            let node = element.as_widget_mut().layout(&mut tree,&renderer,&layout::Limits::new(Size::ZERO,size));
-            let mut target = Target(widget::Id::from(id.to_owned()),None);
-            element.as_widget_mut().operate(&mut tree,Layout::new(&node),&renderer,&mut target);
+            let size = Size::new(650.0, 1150.0);
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, size),
+            );
+            let mut target = Target(widget::Id::from(id.to_owned()), None);
+            element
+                .as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut target);
             let bounds = target.1.ok_or("Not available")?;
             let mut messages = Vec::new();
             let mut events = vec![
@@ -1542,69 +1576,105 @@ mod tests {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             ];
             if let Some(value) = replacement {
-                for (index,character) in std::iter::once('a').chain(value.chars()).enumerate() {
+                for (index, character) in std::iter::once('a').chain(value.chars()).enumerate() {
                     let text = character.to_string();
-                    let modifiers = if index == 0 { keyboard::Modifiers::CTRL } else { keyboard::Modifiers::default() };
-                    events.push(Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)));
+                    let modifiers = if index == 0 {
+                        keyboard::Modifiers::CTRL
+                    } else {
+                        keyboard::Modifiers::default()
+                    };
+                    events.push(Event::Keyboard(keyboard::Event::ModifiersChanged(
+                        modifiers,
+                    )));
                     let key = keyboard::Key::Character(text.as_str().into());
                     events.push(Event::Keyboard(keyboard::Event::KeyPressed {
-                        key: key.clone(), modified_key: key, location: keyboard::Location::Standard,
+                        key: key.clone(),
+                        modified_key: key,
+                        location: keyboard::Location::Standard,
                         physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
-                        modifiers, text: modifiers.is_empty().then(||text.as_str().into()), repeat: false,
+                        modifiers,
+                        text: modifiers.is_empty().then(|| text.as_str().into()),
+                        repeat: false,
                     }));
                 }
             }
             for event in events {
-                element.as_widget_mut().update(&mut tree,&event,Layout::new(&node),mouse::Cursor::Available(bounds.center()),
-                    &renderer,&mut Shell::new(&iced::window::Headless,iced_runtime::core::shell::Waker::noop(),&mut messages),
-                    &Rectangle::with_size(size));
+                element.as_widget_mut().update(
+                    &mut tree,
+                    &event,
+                    Layout::new(&node),
+                    mouse::Cursor::Available(bounds.center()),
+                    &renderer,
+                    &mut Shell::new(
+                        &iced::window::Headless,
+                        iced_runtime::core::shell::Waker::noop(),
+                        &mut messages,
+                    ),
+                    &Rectangle::with_size(size),
+                );
             }
             drop(element);
             let message = messages.pop().ok_or("Locked")?;
-            lanes::update(settings,message).map(|_| ())
+            lanes::update(settings, message).map(|_| ())
         };
-        input(&mut settings,"train.batch.counts",Some("10,?,5,5")).unwrap();
-        assert!(input(&mut settings,"train.batch.apply",None).is_err());
+        input(&mut settings, "train.batch.counts", Some("10,?,5,5")).unwrap();
+        assert!(input(&mut settings, "train.batch.apply", None).is_err());
         assert!(!settings.has_local_edits());
-        input(&mut settings,"train.batch.counts",Some("10,10,5,5")).unwrap();
-        input(&mut settings,"train.batch.caps",Some("11,11,6,6")).unwrap();
-        input(&mut settings,"train.batch.apply",None).unwrap();
+        input(&mut settings, "train.batch.counts", Some("10,10,5,5")).unwrap();
+        input(&mut settings, "train.batch.caps", Some("11,11,6,6")).unwrap();
+        input(&mut settings, "train.batch.apply", None).unwrap();
         settings.settle_failure(Some(snapshot));
-        assert_eq!(settings.worker_counts.as_deref(),Some("10,10,5,5"));
-        input(&mut settings,"train.batch.apply",None).unwrap();
-        input(&mut settings,"train.batch.automatic",None).unwrap();
-        input(&mut settings,"train.batch.alternate",None).unwrap();
-        assert!(gpu::update(FeatureId::Train,&mut settings,gpu::Message::Paired(false)).is_err());
-        assert!(gpu::update(FeatureId::Train,&mut settings,gpu::Message::Transport(TrainingTransport::NativeMultiRank)).is_err());
-        let changes = settings.take_request([true;3]).unwrap();
-        assert_eq!(changes.updates.len(),4);
+        assert_eq!(settings.worker_counts.as_deref(), Some("10,10,5,5"));
+        input(&mut settings, "train.batch.apply", None).unwrap();
+        input(&mut settings, "train.batch.automatic", None).unwrap();
+        input(&mut settings, "train.batch.alternate", None).unwrap();
+        assert!(gpu::update(FeatureId::Train, &mut settings, gpu::Message::Paired(false)).is_err());
+        assert!(
+            gpu::update(
+                FeatureId::Train,
+                &mut settings,
+                gpu::Message::Transport(TrainingTransport::NativeMultiRank)
+            )
+            .is_err()
+        );
+        let changes = settings.take_request([true; 3]).unwrap();
+        assert_eq!(changes.updates.len(), 4);
         snapshot.settingsstate = settings.draft.clone().unwrap();
         snapshot.revision += 1;
         settings.settle_success(snapshot);
         settings.install(snapshot);
         let restored = &settings.draft.as_ref().unwrap().workflows.train.request;
-        assert_eq!(restored.rankbatches,[10,10,5,5]);
-        assert_eq!(restored.rankcaps,[11,11,6,6]);
+        assert_eq!(restored.rankbatches, [10, 10, 5, 5]);
+        assert_eq!(restored.rankcaps, [11, 11, 6, 6]);
         assert!(restored.automaticbatches);
-        assert_eq!(restored.normalization,TrainingNormalization::AlternateCardGlobal);
+        assert_eq!(
+            restored.normalization,
+            TrainingNormalization::AlternateCardGlobal
+        );
         settings.execution_edit_locked[0] = true;
-        assert!(input(&mut settings,"train.batch.apply",None).is_err());
+        assert!(input(&mut settings, "train.batch.apply", None).is_err());
         let training = model.workflow.training.as_mut().unwrap();
         training.local.active = true;
         training.local.generationfrontier = 17;
         let facts = training.sources.execution.as_mut().unwrap();
         facts.training.operationgeneration = 17;
         facts.training.settingsrevision = snapshot.revision;
-        facts.rankbatches = vec![11,9,6,4];
-        facts.cardbatches = vec![20,10];
-        let admitted = fields::admitted_training(&model,&settings).unwrap();
-        assert_eq!(admitted.rankbatches,[11,9,6,4]);
-        assert_eq!(admitted.cardbatches,[20,10]);
+        facts.rankbatches = vec![11, 9, 6, 4];
+        facts.cardbatches = vec![20, 10];
+        let admitted = fields::admitted_training(&model, &settings).unwrap();
+        assert_eq!(admitted.rankbatches, [11, 9, 6, 4]);
+        assert_eq!(admitted.cardbatches, [20, 10]);
         model.settings_snapshot.as_mut().unwrap().revision += 1;
-        assert!(fields::admitted_training(&model,&settings).is_none());
+        assert!(fields::admitted_training(&model, &settings).is_none());
         model.settings_snapshot.as_mut().unwrap().revision -= 1;
-        model.workflow.training.as_mut().unwrap().local.generationfrontier += 1;
-        assert!(fields::admitted_training(&model,&settings).is_none());
+        model
+            .workflow
+            .training
+            .as_mut()
+            .unwrap()
+            .local
+            .generationfrontier += 1;
+        assert!(fields::admitted_training(&model, &settings).is_none());
         settings.execution_edit_locked[0] = false;
         let snapshot = model.settings_snapshot.as_mut().unwrap();
         let edited = |source: &SettingsUiState| {
@@ -1622,12 +1692,20 @@ mod tests {
             assert!(controls.worker_counts.is_none());
             assert!(controls.worker_caps.is_none());
             let installed = &controls.draft.as_ref().unwrap().workflows.train.request;
-            assert_eq!(installed.rankbatches, [10,10,5,5]);
-            assert_eq!(installed.rankcaps, [11,11,6,6]);
+            assert_eq!(installed.rankbatches, [10, 10, 5, 5]);
+            assert_eq!(installed.rankcaps, [11, 11, 6, 6]);
             input(controls, "train.batch.apply", None).unwrap();
             let changes = controls.take_request([true; 3]).unwrap();
-            assert!(changes.updates.contains(&update_workflowstrainrequestrankbatches(vec![10,10,5,5])));
-            assert!(changes.updates.contains(&update_workflowstrainrequestrankcaps(vec![11,11,6,6])));
+            assert!(
+                changes
+                    .updates
+                    .contains(&update_workflowstrainrequestrankbatches(vec![10, 10, 5, 5]))
+            );
+            assert!(
+                changes
+                    .updates
+                    .contains(&update_workflowstrainrequestrankcaps(vec![11, 11, 6, 6]))
+            );
         };
         let mut explicit = snapshot.clone();
         let train = &mut explicit.settingsstate.workflows.train;
@@ -1637,45 +1715,88 @@ mod tests {
         train.request.testcompiledpath = "/a/test.bin".into();
         let mut unchanged = edited(&explicit);
         explicit.revision += 1;
-        explicit.settingsstate.workflows.train.overwritecompileddataset = true;
+        explicit
+            .settingsstate
+            .workflows
+            .train
+            .overwritecompileddataset = true;
         unchanged.install(&explicit);
         assert_retained(&unchanged);
-        dataset::update(&mut unchanged, dataset::Message::TrainSplitChanged("/a/train.bin".into())).unwrap();
+        dataset::update(
+            &mut unchanged,
+            dataset::Message::TrainSplitChanged("/a/train.bin".into()),
+        )
+        .unwrap();
         assert_retained(&unchanged);
         let mut inferred = explicit.clone();
-        inferred.settingsstate.workflows.train.usecompileddirectorydefaults = true;
+        inferred
+            .settingsstate
+            .workflows
+            .train
+            .usecompileddirectorydefaults = true;
         let mut refreshed = inferred.clone();
         refreshed.revision += 1;
-        refreshed.settingsstate.workflows.train.request.traincompiledpath = "/derived/train.bin".into();
-        refreshed.settingsstate.workflows.train.request.valcompiledpath = "/derived/val.bin".into();
+        refreshed
+            .settingsstate
+            .workflows
+            .train
+            .request
+            .traincompiledpath = "/derived/train.bin".into();
+        refreshed
+            .settingsstate
+            .workflows
+            .train
+            .request
+            .valcompiledpath = "/derived/val.bin".into();
         let mut pending = edited(&inferred);
         pending.install(&refreshed);
         assert_retained(&pending);
         input(&mut pending, "train.batch.apply", None).unwrap();
         let submitted = pending.take_request([true; 3]).unwrap();
-        assert_eq!(submitted.updates, vec![
-            update_workflowstrainrequestrankbatches(vec![9,11,5,5]),
-            update_workflowstrainrequestrankcaps(vec![10,12,7,7]),
-        ]);
+        assert_eq!(
+            submitted.updates,
+            vec![
+                update_workflowstrainrequestrankbatches(vec![9, 11, 5, 5]),
+                update_workflowstrainrequestrankcaps(vec![10, 12, 7, 7]),
+            ]
+        );
         pending.settle_failure(Some(&refreshed));
         assert_retained(&pending);
         // A later successful unrelated revision cannot acknowledge rejected text.
         dataset::update(&mut pending, dataset::Message::OverwriteChanged(false)).unwrap();
         pending.take_request([true; 3]).unwrap();
         refreshed.revision += 1;
-        refreshed.settingsstate.workflows.train.overwritecompileddataset = false;
+        refreshed
+            .settingsstate
+            .workflows
+            .train
+            .overwritecompileddataset = false;
         pending.settle_success(&refreshed);
         assert_retained(&pending);
-        pending.edit_fields(EditCadence::Debounced, [(
-            constraint_workflowstrainrequesttraincompiledpath().stable_field_id,
-            SettingsFieldValue::String("/b/train.bin".into()),
-        )]).unwrap();
+        pending
+            .edit_fields(
+                EditCadence::Debounced,
+                [(
+                    constraint_workflowstrainrequesttraincompiledpath().stable_field_id,
+                    SettingsFieldValue::String("/b/train.bin".into()),
+                )],
+            )
+            .unwrap();
         assert_installed(&mut pending);
 
         for (source, change) in [
-            (&explicit, dataset::Message::TrainSplitChanged("/b/train.bin".into())),
-            (&explicit, dataset::Message::ValidationSplitChanged("/b/val.bin".into())),
-            (&explicit, dataset::Message::TestSplitChanged("/b/test.bin".into())),
+            (
+                &explicit,
+                dataset::Message::TrainSplitChanged("/b/train.bin".into()),
+            ),
+            (
+                &explicit,
+                dataset::Message::ValidationSplitChanged("/b/val.bin".into()),
+            ),
+            (
+                &explicit,
+                dataset::Message::TestSplitChanged("/b/test.bin".into()),
+            ),
             (&explicit, dataset::Message::InferSplitsChanged(true)),
             (&inferred, dataset::Message::InferSplitsChanged(false)),
             (&inferred, dataset::Message::TestSplitChanged(String::new())),
@@ -1685,8 +1806,10 @@ mod tests {
             let mut replacement = source.clone();
             replacement.revision += 1;
             replacement.settingsstate = local.draft.clone().unwrap();
-            assert_eq!(replacement.settingsstate.workflows.train.compileddatasetdir,
-                       source.settingsstate.workflows.train.compileddatasetdir);
+            assert_eq!(
+                replacement.settingsstate.workflows.train.compileddatasetdir,
+                source.settingsstate.workflows.train.compileddatasetdir
+            );
             assert_installed(&mut local);
             let mut remote = edited(source);
             remote.install(&replacement);
@@ -1697,14 +1820,17 @@ mod tests {
             rejected.settle_failure(Some(&replacement));
             assert_installed(&mut rejected);
         }
-        input(&mut settings,"train.batch.counts",Some("unsaved")).unwrap();
+        input(&mut settings, "train.batch.counts", Some("unsaved")).unwrap();
         snapshot.settingsstate.workflows.train.request.weightspath = "another.pt".into();
         settings.install(snapshot);
         assert!(settings.worker_counts.is_none());
         let request = &mut settings.draft.as_mut().unwrap().workflows.train.request;
         request.transport = TrainingTransport::NativeMultiRank;
         request.normalization = TrainingNormalization::Global;
-        assert_eq!(input(&mut settings,"train.batch.alternate",None).unwrap_err(),"Not available");
+        assert_eq!(
+            input(&mut settings, "train.batch.alternate", None).unwrap_err(),
+            "Not available"
+        );
     }
 
     #[test]
@@ -2981,7 +3107,10 @@ impl State {
             return;
         }
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
-            if matches!(step, Step::SavingControl(_) | Step::ResizeMethod(_) | Step::ExploreTransfer(0)) {
+            if matches!(
+                step,
+                Step::SavingControl(_) | Step::ResizeMethod(_) | Step::ExploreTransfer(0)
+            ) {
                 // A newly opened disclosure exposes only its current clip.
                 // The next redraw retries discovery; the phase deadline stays armed.
                 return;
@@ -3286,7 +3415,7 @@ impl State {
             Step::ReturnTrain => Step::Trained,
             Step::PrepareExplore => Step::LoadingOptions,
             Step::LoadingOptions => Step::ExploreTransfer(0),
-            Step::ExploreTransfer(index) if index < 3 => Step::ExploreTransfer(index+1),
+            Step::ExploreTransfer(index) if index < 3 => Step::ExploreTransfer(index + 1),
             Step::ExploreTransfer(_) => Step::LoadingClose,
             Step::LoadingClose => Step::OpenGallery,
             Step::OpenGallery => Step::GalleryReady,
@@ -3328,8 +3457,14 @@ impl State {
                 return;
             }
         });
-        if matches!(step,Step::ExploreTransfer(1 | 2) | Step::SystemInfo | Step::SystemClose) {
-            driver.activate_with_keyboard(control, matches!(step,Step::ExploreTransfer(1) | Step::SystemClose));
+        if matches!(
+            step,
+            Step::ExploreTransfer(1 | 2) | Step::SystemInfo | Step::SystemClose
+        ) {
+            driver.activate_with_keyboard(
+                control,
+                matches!(step, Step::ExploreTransfer(1) | Step::SystemClose),
+            );
         } else if let Step::PrecisionSelect(_, stage) = step {
             driver.activate_with_keyboard(control, stage % 2 == 0);
         } else if matches!(step, Step::CloseSample | Step::ValidationOriginal) {
@@ -4130,51 +4265,75 @@ impl State {
                 widgets.arm(driver, "workflow.workspace.aspect")
             }
             Step::SystemInfo => widgets.arm(driver, crate::view::status::INFO_ID),
-            Step::SystemCheck if model.system_info.is_some() && !model.has_pending(crate::generated::ApplicationIntentEndpoint::SettingsSetup) => {
-                widgets.arm_revealed(driver,"system_info.Check")
+            Step::SystemCheck
+                if model.system_info.is_some()
+                    && !model.has_pending(
+                        crate::generated::ApplicationIntentEndpoint::SettingsSetup,
+                    ) =>
+            {
+                widgets.arm_revealed(driver, "system_info.Check")
             }
             Step::SystemSlots => {
-                let Some(info)=model.system_info.as_ref() else {return Task::none()};
-                use crate::generated::{SetupAction,SetupPhase};
-                if info.action!=SetupAction::Check || !matches!(info.phase,SetupPhase::Complete | SetupPhase::Failed) {
+                let Some(info) = model.system_info.as_ref() else {
+                    return Task::none();
+                };
+                use crate::generated::{SetupAction, SetupPhase};
+                if info.action != SetupAction::Check
+                    || !matches!(info.phase, SetupPhase::Complete | SetupPhase::Failed)
+                {
                     return Task::none();
                 }
-                if info.kernel.is_empty() || info.operation==0 || info.slotcount==0 || info.slotbytes==0 ||
-                    (info.phase==SetupPhase::Failed && info.detail.is_empty()) {
+                if info.kernel.is_empty()
+                    || info.operation == 0
+                    || info.slotcount == 0
+                    || info.slotbytes == 0
+                    || (info.phase == SetupPhase::Failed && info.detail.is_empty())
+                {
                     driver.fail("System Info lacks native setup results or source capacity");
                     return Task::none();
                 }
-                widgets.arm_revealed(driver,"system_info.slots")
+                widgets.arm_revealed(driver, "system_info.slots")
             }
-            Step::SystemClose => widgets.arm(driver,crate::view::settings::CLOSE_ID),
+            Step::SystemClose => widgets.arm(driver, crate::view::settings::CLOSE_ID),
             Step::PrepareExplore => self.workflow_control(
                 widgets,
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Explore),
             ),
-            Step::LoadingOptions | Step::LoadingClose if active==FeatureId::Explore && settled => {
-                if step==Step::LoadingClose && explore_transfer(model)!=Some(crate::generated::SourceTransfer::H2d) {
+            Step::LoadingOptions | Step::LoadingClose
+                if active == FeatureId::Explore && settled =>
+            {
+                if step == Step::LoadingClose
+                    && explore_transfer(model) != Some(crate::generated::SourceTransfer::H2d)
+                {
                     return Task::none();
                 }
-                widgets.arm_revealed(driver,"explore.dataset.loading.toggle")
+                widgets.arm_revealed(driver, "explore.dataset.loading.toggle")
             }
-            Step::ExploreTransfer(stage) if active==FeatureId::Explore && settled => {
-                use crate::generated::SourceTransfer::{Auto,DmaRequired,H2d};
-                let Some(fields)=model.settings_snapshot.as_ref().and_then(|s|
-                    crate::generated::data_loading_binding(active,&s.settingsstate)) else {return Task::none()};
-                let (expected,target)=match stage {
-                    0=>(H2d,DmaRequired),
-                    1=>(DmaRequired,DmaRequired),
-                    2=>(DmaRequired,Auto),
-                    _=>(Auto,H2d),
+            Step::ExploreTransfer(stage) if active == FeatureId::Explore && settled => {
+                use crate::generated::SourceTransfer::{Auto, DmaRequired, H2d};
+                let Some(fields) = model
+                    .settings_snapshot
+                    .as_ref()
+                    .and_then(|s| crate::generated::data_loading_binding(active, &s.settingsstate))
+                else {
+                    return Task::none();
                 };
-                if fields.sourcetransfer.value!=expected {return Task::none();}
-                transfer_control(widgets,driver,&fields.sourcetransfer,false,Some(target))
+                let (expected, target) = match stage {
+                    0 => (H2d, DmaRequired),
+                    1 => (DmaRequired, DmaRequired),
+                    2 => (DmaRequired, Auto),
+                    _ => (Auto, H2d),
+                };
+                if fields.sourcetransfer.value != expected {
+                    return Task::none();
+                }
+                transfer_control(widgets, driver, &fields.sourcetransfer, false, Some(target))
             }
             Step::OpenGallery
                 if active == FeatureId::Explore && settled && model.explore_open_available() =>
             {
-                widgets.arm_revealed(driver,crate::view::explore::OPEN_ID)
+                widgets.arm_revealed(driver, crate::view::explore::OPEN_ID)
             }
             Step::GalleryReady if ready_gallery_tile(model).is_some() => {
                 self.workflow_step(driver, Step::Validate)
@@ -4699,7 +4858,7 @@ impl State {
                 crate::view::navigation::stable_id(FeatureId::Explore),
             ),
             Step::Gallery if active == FeatureId::Explore && settled => {
-                if explore_transfer(model)!=Some(crate::generated::SourceTransfer::H2d) {
+                if explore_transfer(model) != Some(crate::generated::SourceTransfer::H2d) {
                     driver.fail("Explore transfer changed after leaving the page");
                     return Task::none();
                 }
@@ -5377,83 +5536,142 @@ impl State {
     }
 }
 
-fn explore_transfer(model:&ApplicationModel)->Option<crate::generated::SourceTransfer> {
-    crate::generated::data_loading_binding(FeatureId::Explore,&model.settings_snapshot.as_ref()?.settingsstate)
-        .map(|fields|fields.sourcetransfer.value)
+fn explore_transfer(model: &ApplicationModel) -> Option<crate::generated::SourceTransfer> {
+    crate::generated::data_loading_binding(
+        FeatureId::Explore,
+        &model.settings_snapshot.as_ref()?.settingsstate,
+    )
+    .map(|fields| fields.sourcetransfer.value)
 }
 
 // Inspect actual mounted buttons before input. The selected calibration
 // transfer carries a check mark and is outside the Tab cycle.
 #[derive(Clone)]
 struct TransferLayout {
-    cells: Vec<(String,Rectangle,bool,bool)>,
+    cells: Vec<(String, Rectangle, bool, bool)>,
     selected: String,
     calibration: bool,
 }
 impl TransferLayout {
-    fn new(field:&crate::generated::WorkflowSettingsField<crate::generated::SourceTransfer>,calibration:bool)->Self {
-        let name=|value|format!("{}.{value:?}",field.constraint.stable_field_id);
+    fn new(
+        field: &crate::generated::WorkflowSettingsField<crate::generated::SourceTransfer>,
+        calibration: bool,
+    ) -> Self {
+        let name = |value| format!("{}.{value:?}", field.constraint.stable_field_id);
         Self {
-            cells:crate::generated::SOURCE_TRANSFER_VALUES.iter().map(|&value|(name(value),Rectangle::default(),false,false)).collect(),
-            selected:name(field.value),calibration,
+            cells: crate::generated::SOURCE_TRANSFER_VALUES
+                .iter()
+                .map(|&value| (name(value), Rectangle::default(), false, false))
+                .collect(),
+            selected: name(field.value),
+            calibration,
         }
     }
 }
 impl iced::advanced::widget::Operation<bool> for TransferLayout {
-    fn traverse(&mut self,visit:&mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<bool>)) {visit(self)}
-    fn container(&mut self,id:Option<&iced::widget::Id>,bounds:Rectangle) {
-        if let Some(id)=id && let Some(cell)=self.cells.iter_mut().find(|cell|cell.0==id.to_string()) {
-            cell.1=bounds;
+    fn traverse(
+        &mut self,
+        visit: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<bool>),
+    ) {
+        visit(self)
+    }
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if let Some(id) = id
+            && let Some(cell) = self.cells.iter_mut().find(|cell| cell.0 == id.to_string())
+        {
+            cell.1 = bounds;
         }
     }
-    fn focusable(&mut self,id:Option<&iced::widget::Id>,bounds:Rectangle,_:&mut dyn iced::advanced::widget::operation::Focusable) {
-        if let Some(id)=id && let Some(cell)=self.cells.iter_mut().find(|cell|cell.0==id.to_string()) {
-            cell.2=cell.1==bounds;
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        _: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if let Some(id) = id
+            && let Some(cell) = self.cells.iter_mut().find(|cell| cell.0 == id.to_string())
+        {
+            cell.2 = cell.1 == bounds;
         }
     }
-    fn text(&mut self,_:Option<&iced::widget::Id>,bounds:Rectangle,text:&str) {
-        if text.starts_with("✓ ") && let Some(cell)=self.cells.iter_mut().find(|cell|cell.1.contains(bounds.center())) {
-            cell.3=true;
+    fn text(&mut self, _: Option<&iced::widget::Id>, bounds: Rectangle, text: &str) {
+        if text.starts_with("✓ ")
+            && let Some(cell) = self
+                .cells
+                .iter_mut()
+                .find(|cell| cell.1.contains(bounds.center()))
+        {
+            cell.3 = true;
         }
     }
-    fn finish(&self)->iced::advanced::widget::operation::Outcome<bool> {
-        let mut columns=0;
-        let valid=self.cells.iter().enumerate().all(|(index,(name,bounds,enabled,checked))|{
-            let selected=self.calibration && name==&self.selected;
-            if bounds.width<=0.0 || bounds.height<=0.0 || *enabled==selected || *checked!=selected {return false;}
-            if index==0 {return true;}
-            let previous=self.cells[index-1].1;
-            let same_row=(bounds.y-previous.y).abs()<0.5;
-            if index==1 {columns=if same_row {2}else{1};}
-            if index%columns==0 {
-                (bounds.x-self.cells[0].1.x).abs()<0.5 && bounds.y>=previous.y+previous.height-0.5
-            } else {
-                same_row && bounds.x>=previous.x+previous.width-0.5
-            }
-        });
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<bool> {
+        let mut columns = 0;
+        let valid =
+            self.cells
+                .iter()
+                .enumerate()
+                .all(|(index, (name, bounds, enabled, checked))| {
+                    let selected = self.calibration && name == &self.selected;
+                    if bounds.width <= 0.0
+                        || bounds.height <= 0.0
+                        || *enabled == selected
+                        || *checked != selected
+                    {
+                        return false;
+                    }
+                    if index == 0 {
+                        return true;
+                    }
+                    let previous = self.cells[index - 1].1;
+                    let same_row = (bounds.y - previous.y).abs() < 0.5;
+                    if index == 1 {
+                        columns = if same_row { 2 } else { 1 };
+                    }
+                    if index % columns == 0 {
+                        (bounds.x - self.cells[0].1.x).abs() < 0.5
+                            && bounds.y >= previous.y + previous.height - 0.5
+                    } else {
+                        same_row && bounds.x >= previous.x + previous.width - 0.5
+                    }
+                });
         iced::advanced::widget::operation::Outcome::Some(valid)
     }
 }
 
 fn transfer_control(
-    widgets:&mut widget_ops::RevealState,driver:&Driver,
-    field:&crate::generated::WorkflowSettingsField<crate::generated::SourceTransfer>,calibration:bool,
-    target:Option<crate::generated::SourceTransfer>,
-)->Task<RootMessage>{
-    if !widgets.begin_location(){return Task::none();}
-    let control=target.map(|value|format!("{}.{value:?}",field.constraint.stable_field_id))
-        .unwrap_or_else(||"deployment.source.NormalizedArray".into());
-    let layout=TransferLayout::new(field,calibration);
-    let generation=driver.generation;
-    widget_ops::after_presentation(()).then(move|()|iced::advanced::widget::operate(layout.clone())).then(move|valid|{
-        if valid {reveal_control(control.clone(),generation,AnnotationReveal::Control)}
-        else {Task::done(RootMessage::Integration(super::Message::Scoped{
-            generation,receipt:None,message:Box::new(super::Message::Located{
-                control:format!("{} (transfer grid, check mark or focus eligibility invalid)",control),
-                bounds:Rectangle::default(),
-            }),
-        }))}
-    })
+    widgets: &mut widget_ops::RevealState,
+    driver: &Driver,
+    field: &crate::generated::WorkflowSettingsField<crate::generated::SourceTransfer>,
+    calibration: bool,
+    target: Option<crate::generated::SourceTransfer>,
+) -> Task<RootMessage> {
+    if !widgets.begin_location() {
+        return Task::none();
+    }
+    let control = target
+        .map(|value| format!("{}.{value:?}", field.constraint.stable_field_id))
+        .unwrap_or_else(|| "deployment.source.NormalizedArray".into());
+    let layout = TransferLayout::new(field, calibration);
+    let generation = driver.generation;
+    widget_ops::after_presentation(())
+        .then(move |()| iced::advanced::widget::operate(layout.clone()))
+        .then(move |valid| {
+            if valid {
+                reveal_control(control.clone(), generation, AnnotationReveal::Control)
+            } else {
+                Task::done(RootMessage::Integration(super::Message::Scoped {
+                    generation,
+                    receipt: None,
+                    message: Box::new(super::Message::Located {
+                        control: format!(
+                            "{} (transfer grid, check mark or focus eligibility invalid)",
+                            control
+                        ),
+                        bounds: Rectangle::default(),
+                    }),
+                }))
+            }
+        })
 }
 
 struct ValidationLayout {

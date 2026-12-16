@@ -101,7 +101,7 @@ private:
  int height_ = 0;
  int width_ = 0;
  int device_id_ = -1;
- std::int64_t mask_words_ = 0;
+ unsigned mask_words_ = 0;
  bool cache_ready_pending_ = false;
  bool batch_run_pending_ = false;
  bool cache_consumer_prepared_ = false;

@@ -40,7 +40,6 @@ static_assert(alignof(DeviceFrameAdmission) >= alignof(DeviceFrameGeneration) &&
 static_assert(offsetof(DeviceFrameGeneration, visible) == 40);
 static_assert(offsetof(DeviceFrameContinuation, source) == 0 && offsetof(DeviceFrameContinuation, session) == 8);
 static_assert(offsetof(DeviceFrameContinuation, publication) == 80 && offsetof(DeviceFrameContinuation, observe) == 88 && sizeof(DeviceFrameContinuation) == 96);
-
 cudaError_t produce_frame(DeviceFrameGeneration*, DeviceFrameGeneration, bool, cudaStream_t);
 cudaError_t arm_frame(DeviceFrameContinuation*, DeviceFrameAdmission*, unsigned long long, std::uint64_t, std::uint64_t, std::uint64_t, cudaStream_t);
 cudaError_t withdraw_frame(DeviceFrameAdmission*, unsigned long long, cudaStream_t);

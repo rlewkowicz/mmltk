@@ -1071,15 +1071,14 @@ class Wrapper {
   require(donor == canonical && std::regex_search(donor, std::regex("@sha256:[[:xdigit:]]{64}$")), "MMLTK_NVIDIA_DONOR_IMAGE must match the canonical immutable donor in docker/nvidia-payload.json");
   require(manifest_value("platform") == "linux/amd64", "NVIDIA payload requires Linux/amd64");
   const auto order = payload_manifest().at("library_order").get<Args>();
-  require(order.size() == 4 && std::set<std::string>(order.begin(), order.end()) == std::set<std::string>{"cuda_root", "torch_root", "native_root", "tensorrt_root"},
-   "unexpected NVIDIA library order");
+  require(
+   order.size() == 4 && std::set<std::string>(order.begin(), order.end()) == std::set<std::string>{"cuda_root", "torch_root", "native_root", "tensorrt_root"}, "unexpected NVIDIA library order");
   Args roots;
   for (const auto& key : order) roots.push_back(manifest_value(key) + (key == "cuda_root" ? "/lib64" : "/lib"));
   nvidia_configuration = {
-   "--build-arg", "MMLTK_NVCC_VERSION=" + payload_manifest().at("donor_metadata").at("nvcc_version").get<std::string>(),
-   "--build-arg", "MMLTK_CUDA_ROOT=" + manifest_value("cuda_root"), "--build-arg", "MMLTK_PYTHON_ROOT=" + manifest_value("python_root"), "--build-arg",
-   "MMLTK_NVIDIA_LIBRARY_PATH=" + joined(roots, ":"), "--build-arg", "MMLTK_CUDA_VERSION=" + manifest_value("cuda"), "--build-arg", "MMLTK_TORCH_VERSION=" + manifest_value("torch"), "--build-arg",
-   "MMLTK_TENSORRT_VERSION=" + manifest_value("tensorrt")
+   "--build-arg", "MMLTK_NVCC_VERSION=" + payload_manifest().at("donor_metadata").at("nvcc_version").get<std::string>(), "--build-arg", "MMLTK_CUDA_ROOT=" + manifest_value("cuda_root"), "--build-arg",
+   "MMLTK_PYTHON_ROOT=" + manifest_value("python_root"), "--build-arg", "MMLTK_NVIDIA_LIBRARY_PATH=" + joined(roots, ":"), "--build-arg", "MMLTK_CUDA_VERSION=" + manifest_value("cuda"), "--build-arg",
+   "MMLTK_TORCH_VERSION=" + manifest_value("torch"), "--build-arg", "MMLTK_TENSORRT_VERSION=" + manifest_value("tensorrt")
   };
  }
  void verify_payload() {
@@ -1094,11 +1093,15 @@ class Wrapper {
  }
  void ensure_payload() {
   nvidia_inputs();
-  const auto gcc=image_id(gcc_image), alias=image_alias("gcc16",gcc);
-  const auto input = fingerprint({"nvidia-payload", donor, gcc}, {"docker/Dockerfile.nvidia", "docker/patches/gcc16-nvcc-string-substr.patch", "platform/gpu-dma/licenses/NCCL", "platform/gpu-dma/licenses/NCCL-ThirdParty", "platform/gpu-dma/licenses/VRAMShare", "docker/nvidia-payload.json", "platform/gpu-dma/sources.lock.json", "platform/gpu-dma/nccl_source.py", "platform/gpu-dma/nccl_publication_check.cpp", "platform/gpu-dma/patches/nccl-distributed.patch", "platform/gpu-dma/patches/nccl-write-publication.patch", "platform/gpu-dma/provenance/nccl-source.sha256", "docker/materialize_nvidia_payload.py", "docker/nvidia_payload.py"});
+  const auto gcc = image_id(gcc_image), alias = image_alias("gcc16", gcc);
+  const auto input = fingerprint(
+   {"nvidia-payload", donor, gcc}, {"docker/Dockerfile.nvidia", "docker/patches/gcc16-nvcc-string-substr.patch", "platform/gpu-dma/licenses/NCCL", "platform/gpu-dma/licenses/NCCL-ThirdParty",
+                                    "platform/gpu-dma/licenses/VRAMShare", "docker/nvidia-payload.json", "platform/gpu-dma/sources.lock.json", "platform/gpu-dma/nccl_source.py",
+                                    "platform/gpu-dma/nccl_publication_check.cpp", "platform/gpu-dma/patches/nccl-distributed.patch", "platform/gpu-dma/patches/nccl-write-publication.patch",
+                                    "platform/gpu-dma/provenance/nccl-source.sha256", "docker/materialize_nvidia_payload.py", "docker/nvidia_payload.py"});
   cached_image("default", "payload", payload_image, repo + "/docker/Dockerfile.nvidia", "nvidia-payload", input, repo,
    {"--platform", manifest_value("platform"), "--build-context", "mmltk_gcc16=docker-image://" + alias, "--build-arg", "MMLTK_NVIDIA_DONOR_IMAGE=" + donor});
-  verify_alias(alias,gcc);
+  verify_alias(alias, gcc);
   verify_payload();
  }
  void ensure_gcc() {
@@ -1214,14 +1217,15 @@ class Wrapper {
   const auto alias = image_alias("dma-development", base);
   const auto builder_image = build_image + "-dma";
   const auto input = fingerprint({"dma-builder", base}, {"platform/gpu-dma/Dockerfile"});
-  cached_image("default", "-", builder_image, repo + "/platform/gpu-dma/Dockerfile", "dma-builder", input, repo,
-   {"--build-context", "mmltk_build=docker-image://" + alias});
+  cached_image("default", "-", builder_image, repo + "/platform/gpu-dma/Dockerfile", "dma-builder", input, repo, {"--build-context", "mmltk_build=docker-image://" + alias});
   verify_alias(alias, base);
   const auto output = repo + "/build/gpu-dma";
   owned_dirs({output});
   const auto name = release_container + "-dma";
-  Args args{"run", "--rm", "--init", "--name", name, "--user", user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:exec,nosuid,nodev",
-   "--env", "HOME=/tmp", "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source/platform/gpu-dma:ro", "--volume", repo + "/docker:/source/docker:ro"};
+  Args args{
+   "run", "--rm", "--init", "--name", name, "--user", user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:exec,nosuid,nodev", "--env", "HOME=/tmp",
+   "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source/platform/gpu-dma:ro", "--volume", repo + "/docker:/source/docker:ro"
+  };
   for (const auto& [path, expected] : lock.at("prerequisites").items()) {
    require(fs::is_regular_file(path) && fs::canonical(path) == path, "missing DMA build input " + path);
    append(args, {"--volume", path + ":" + path + ":ro"});
@@ -1238,32 +1242,32 @@ class Wrapper {
    std::cout << commands::gpu_dma_help;
    return arguments.empty() ? 2 : 0;
   }
-  if (first(arguments)=="capture-prerequisite") {
-   require(arguments.size()==1,"capture-prerequisite takes no arguments");
-   return run(tool_arguments(Command::diagnose_gpu_dma,arguments,self)).status;
+  if (first(arguments) == "capture-prerequisite") {
+   require(arguments.size() == 1, "capture-prerequisite takes no arguments");
+   return run(tool_arguments(Command::diagnose_gpu_dma, arguments, self)).status;
   }
-  if (first(arguments)=="peer-path") {
-   require(arguments.size()==3,"peer-path requires two PCI BDFs");
-   return run(tool_arguments(Command::diagnose_gpu_dma,arguments,self)).status;
+  if (first(arguments) == "peer-path") {
+   require(arguments.size() == 3, "peer-path requires two PCI BDFs");
+   return run(tool_arguments(Command::diagnose_gpu_dma, arguments, self)).status;
   }
-  if (first(arguments)=="storage") {
-   require(arguments.size()==1,"storage takes no arguments");
-   return run(tool_arguments(Command::prepare_dma_dataset,{repo},self)).status;
+  if (first(arguments) == "storage") {
+   require(arguments.size() == 1, "storage takes no arguments");
+   return run(tool_arguments(Command::prepare_dma_dataset, {repo}, self)).status;
   }
-  if (first(arguments)=="admit-raw-target") {
-   require(arguments.size()==2 && geteuid()==0 && matches(arguments[1],"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"),"root and an exact dedicated PARTUUID required");
-   return run({"/usr/bin/python3","-I","/usr/local/lib/mmltk-dma/host/admit-raw-target","--admit-dedicated-target",arguments[1]}).status;
+  if (first(arguments) == "admit-raw-target") {
+   require(arguments.size() == 2 && geteuid() == 0 && matches(arguments[1], "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"), "root and an exact dedicated PARTUUID required");
+   return run({"/usr/bin/python3", "-I", "/usr/local/lib/mmltk-dma/host/admit-raw-target", "--admit-dedicated-target", arguments[1]}).status;
   }
   const auto action = support::dma::parse(first(arguments));
-  require(action==Action::enroll ? (arguments.size()==2 || arguments.size()==3) : arguments.size()==1, "unexpected GPU DMA setup argument");
+  require(action == Action::enroll ? (arguments.size() == 2 || arguments.size() == 3) : arguments.size() == 1, "unexpected GPU DMA setup argument");
   if (action == Action::enroll) {
    require(geteuid() == 0 && matches(arguments[1], "[a-f0-9]{64}"), "root and reviewed package digest required");
    Args enroll{"/usr/bin/python3", "-I", repo + "/platform/gpu-dma/host/install", "enroll", arguments[1]};
-   if (arguments.size()==3) {
-    require(package_complete(release_stage) && matches(arguments[2],"[a-f0-9]{64}"),"capture enrollment requires a complete staged release and reviewed browser-host SHA-256");
-    append(enroll,{arguments[2],release_stage+"/bin/mmltk-browser-host"});
+   if (arguments.size() == 3) {
+    require(package_complete(release_stage) && matches(arguments[2], "[a-f0-9]{64}"), "capture enrollment requires a complete staged release and reviewed browser-host SHA-256");
+    append(enroll, {arguments[2], release_stage + "/bin/mmltk-browser-host"});
    }
-   return run(timeout(enroll,600)).status;
+   return run(timeout(enroll, 600)).status;
   }
   if (action == Action::build) {
    acquire_mutation();
@@ -1275,9 +1279,8 @@ class Wrapper {
    return 0;
   }
   if (action == Action::qualify) {
-   const auto result = support::dma::request(action, repo, [&] {
-   return run(timeout({self, "--test", "application-systems", "--executable", "mmltk_frameworks_gpu_tests", "--", "[dma_slots][dma_memory]"}, 600)).status;
-   });
+   const auto result = support::dma::request(
+    action, repo, [&] { return run(timeout({self, "--test", "application-systems", "--executable", "mmltk_frameworks_gpu_tests", "--", "[dma_slots][dma_memory]"}, 600)).status; });
    std::cout << result.dump() << "\n";
    return 0;
   }
@@ -1342,21 +1345,22 @@ class Wrapper {
  void rewrite_args() {
   rewritten.clear();
   raw_endpoints.clear();
-  compilation_container=!gui && runtime_program.empty() && support::dma::compiler_role(passthrough);
+  compilation_container = !gui && runtime_program.empty() && support::dma::compiler_role(passthrough);
   if (gui) {
-   for (const auto& item:fs::directory_iterator("/dev")) {
-    if (!starts(item.path().filename().string(),"mmltk-nvme-") || item.path().filename()=="mmltk-nvme-admit") continue;
+   for (const auto& item : fs::directory_iterator("/dev")) {
+    if (!starts(item.path().filename().string(), "mmltk-nvme-") || item.path().filename() == "mmltk-nvme-admit") continue;
     try {
-     const auto endpoint=support::dma::shard_destination(item.path());
-     if (starts(endpoint,"/dev/")) raw_endpoints.push_back(endpoint);
-    } catch (const std::exception&) { /* unavailable to this user */ }
+     const auto endpoint = support::dma::shard_destination(item.path());
+     if (starts(endpoint, "/dev/")) raw_endpoints.push_back(endpoint);
+    } catch (const std::exception&) { /* unavailable to this user */
+    }
    }
    std::ranges::sort(raw_endpoints);
   }
   bool expect_path = false, expect_cache = false, expect_files = false;
-  for (std::size_t i=0;i<passthrough.size();++i) {
-   if (support::dma::project_destination(passthrough,i,host_workdir,compilation_container,raw_endpoints,rewritten)) continue;
-   const auto& arg=passthrough[i];
+  for (std::size_t i = 0; i < passthrough.size(); ++i) {
+   if (support::dma::project_destination(passthrough, i, host_workdir, compilation_container, raw_endpoints, rewritten)) continue;
+   const auto& arg = passthrough[i];
    if (expect_cache) {
     rewritten.push_back(benchmark_cache(arg));
     expect_cache = false;
@@ -1414,7 +1418,7 @@ class Wrapper {
  }
  void settle_local_capture(bool* clean_refusal = nullptr) {
   if (local_capture_run.empty()) return;
-  support::capture_rt::CaptureRun::settle(fs::path(repository_cache) / "locks" / local_capture_run,capture_custody,clean_refusal);
+  support::capture_rt::CaptureRun::settle(fs::path(repository_cache) / "locks" / local_capture_run, capture_custody, clean_refusal);
   capture_custody.reset();
   local_capture_run.clear();
  }
@@ -1436,7 +1440,7 @@ class Wrapper {
   require(local_capture_run.empty(), "previous capture run still holds wrapper custody");
   const auto token = "capture-" + std::to_string(wrapper_pid) + "-" + wrapper_start + "-" + std::to_string(++capture_launch_sequence) + ".lease";
   const auto path = repository_cache + "/locks/" + token;
-  capture_custody=support::capture_rt::CaptureRun::create(path);
+  capture_custody = support::capture_rt::CaptureRun::create(path);
   local_capture_run = token;
   const auto& registration = test_registration.empty() ? runtime_registration : test_registration;
   require(!registration.empty(), "capture run has no wrapper owner registration");
@@ -1612,7 +1616,8 @@ class Wrapper {
    // Keep devtmpfs live across camera reconnects. The devices controller
    // authorizes opens by type and number, including through alternate names.
    bind("/dev");
-  } else if (!compilation_container) bind("/dev");
+  } else if (!compilation_container)
+   bind("/dev");
   if (!gui && !workspace) return;
   if (workspace && headless) {
    gui_platform = "wayland";
@@ -1640,16 +1645,19 @@ class Wrapper {
   for (const auto* name : {"MMLTK_GUI_TRACE_FILE", "MMLTK_FIREFOX_LOG_FILE"})
    if (!env(name).empty()) append(args, {"--env", std::string(name) + "=" + host_path(env(name))});
  }
- void compiler_devices(Args& args,bool graphical) {
-  commands::compiler_devices(args,graphical,capture_rt,raw_endpoints,capture_rt && fs::is_directory("/sys/bus/usb/drivers/uvcvideo"),!capture_usb || capture_usb == CaptureTransport::UsbVramDma,ordinary_capture);
+ void compiler_devices(Args& args, bool graphical) {
+  commands::compiler_devices(
+   args, graphical, capture_rt, raw_endpoints, capture_rt && fs::is_directory("/sys/bus/usb/drivers/uvcvideo"), !capture_usb || capture_usb == CaptureTransport::UsbVramDma, ordinary_capture);
  }
  Args runtime_args() {
   Args args{
-   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--gpus", "all", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home",
-   "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--label", "com.mmltk.runtime=" + runtime_label, "--volume", "/:/host:rw", "--workdir", "/host" + repo
+   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--gpus", "all", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home", "--env",
+   "NVIDIA_DRIVER_CAPABILITIES=all", "--label", "com.mmltk.runtime=" + runtime_label, "--volume", "/:/host:rw", "--workdir", "/host" + repo
   };
-  if (compilation_container || gui) compiler_devices(args,gui);
-  else args.push_back("--privileged");
+  if (compilation_container || gui)
+   compiler_devices(args, gui);
+  else
+   args.push_back("--privileged");
   diagnostic_tools(args);
   if (capture_rt) capture_mounts(args);
   execution_policy(args);
@@ -1670,10 +1678,10 @@ class Wrapper {
    append(specs, {"gui=1", "gui_platform=" + gui_platform, "tmpfs=" + tmpfs()});
   else
    specs.push_back("gui=0");
-  for (const auto& endpoint:raw_endpoints) {
+  for (const auto& endpoint : raw_endpoints) {
    struct stat st{};
-   require(!::lstat(endpoint.c_str(),&st) && S_ISCHR(st.st_mode) && st.st_uid==uid,"enrolled endpoint changed");
-   specs.push_back("partition="+endpoint+"/"+std::to_string(st.st_rdev)+"/"+std::to_string(st.st_ino));
+   require(!::lstat(endpoint.c_str(), &st) && S_ISCHR(st.st_mode) && st.st_uid == uid, "enrolled endpoint changed");
+   specs.push_back("partition=" + endpoint + "/" + std::to_string(st.st_rdev) + "/" + std::to_string(st.st_ino));
   }
   for (const auto& mount : mounts) specs.push_back("mount=" + mount);
   if (capture_rt) specs.push_back("capture-rt=1");
@@ -1717,7 +1725,7 @@ class Wrapper {
   if (gui) {
    resolve_gui();
    append_gui_environment(environment);
-   append(environment,{"-e","MMLTK_DMA_STORAGE_LAYOUT=/host"+repo+"/platform/gpu-dma/storage-layout.json"});
+   append(environment, {"-e", "MMLTK_DMA_STORAGE_LAYOUT=/host" + repo + "/platform/gpu-dma/storage-layout.json"});
    require(!docker({"exec", runtime_instance.id, "/bin/sh", "-lc", std::string(commands::contract), "mmltk-contract-check", "/opt/mmltk/share/mmltk/browser-app"}).status,
     "runtime image is missing the packaged browser host, browser-bundle verifier, Firefox runtime, GUI assets, or native protocol marker; rebuild with ./mmltk --build");
    require(
@@ -1727,7 +1735,7 @@ class Wrapper {
   }
   execution_args = {"exec", "-i"};
   if (capture_rt) append(execution_args, {"--user", "0"});
-  if (ordinary_capture) append(execution_args,{"--env","MMLTK_CAPTURE_ORDINARY=1"});
+  if (ordinary_capture) append(execution_args, {"--env", "MMLTK_CAPTURE_ORDINARY=1"});
   if (capture_desktop) transport_environment(execution_args, *capture_desktop);
   if (capture_usb) transport_environment(execution_args, *capture_usb);
   qualification_environment(execution_args);
@@ -2532,11 +2540,11 @@ class Wrapper {
     return status;
    }
    append(args, {"--env-file", cmake + "/benchmark-image-release/benchmark-image-diagnostics.env"});
-   append(args,{"--volume",repo+":/host"+repo+":ro"});
+   append(args, {"--volume", repo + ":/host" + repo + ":ro"});
    if (requirement.starts_with("native:compiled") && present("/run/mmltk-dma/verified.json")) {
-    for (const auto& member:support::dma::optional_profile(repo)) {
-     const auto path=member.at("directory").get<std::string>();
-     append(args,{"--volume",path.substr(5)+":"+path+":ro"});
+    for (const auto& member : support::dma::optional_profile(repo)) {
+     const auto path = member.at("directory").get<std::string>();
+     append(args, {"--volume", path.substr(5) + ":" + path + ":ro"});
     }
    }
   }
@@ -3021,21 +3029,21 @@ class Wrapper {
   owned_dirs({cache + "/tests/rfdetr"});
   common_groups();
   Args args{
-   "run", "--rm", "--init", "-i", "--name", test_run_container, "--gpus", "all", "--ipc", "host", "--network", "host", "--user", user(), "--env",
-   "HOME=" + container_cache + "/container-home", "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--env", "GBM_BACKENDS_PATH=/usr/lib64/gbm", "--env", "MMLTK_REPO_ROOT=/workspace", "--env",
+   "run", "--rm", "--init", "-i", "--name", test_run_container, "--gpus", "all", "--ipc", "host", "--network", "host", "--user", user(), "--env", "HOME=" + container_cache + "/container-home",
+   "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--env", "GBM_BACKENDS_PATH=/usr/lib64/gbm", "--env", "MMLTK_REPO_ROOT=/workspace", "--env",
    "MMLTK_RFDETR_TEST_CACHE_DIR=" + container_cache + "/tests/rfdetr", "--volume", repo + ":/workspace:rw", "--volume", "/:/host:rw", "--workdir", "/workspace"
   };
   if (capture_desktop) {
-   commands::compiler_devices(args,true,false,{},false,true);
+   commands::compiler_devices(args, true, false, {}, false, true);
    qualification_environment(args);
    transport_environment(args, *capture_desktop);
   } else if (capture_rt) {
-   commands::compiler_devices(args,true,true,{},fs::is_directory("/sys/bus/usb/drivers/uvcvideo"),true);
+   commands::compiler_devices(args, true, true, {}, fs::is_directory("/sys/bus/usb/drivers/uvcvideo"), true);
    // devtmpfs follows UVC detach/reattach and makes the authenticated
    // supervisor's USB node visible under the same rules as packaged runs.
-   append(args,{"--volume","/dev:/dev"});
-  }
-  else append(args,{"--security-opt","seccomp=unconfined"});
+   append(args, {"--volume", "/dev:/dev"});
+  } else
+   append(args, {"--security-opt", "seccomp=unconfined"});
   execution_policy(args);
   labels(args, mode);
   const bool tty = isatty(0) && isatty(1);
@@ -3050,31 +3058,27 @@ class Wrapper {
   }
   const auto program = fs::path(executable_path).filename();
   const bool physical_inputs = program == "mmltk_backend_data_tests" || program == "mmltk_acceptance" || program == "mmltk_entrypoints_cli_tests" ||
-   program == "mmltk_backend_models_rfdetr_training_tests" || program == "mmltk_backend_models_rfdetr_inference_tests" || program == "mmltk_backend_models_rfdetr_export_tests";
+                               program == "mmltk_backend_models_rfdetr_training_tests" || program == "mmltk_backend_models_rfdetr_inference_tests" ||
+                               program == "mmltk_backend_models_rfdetr_export_tests";
   if (physical_inputs || program == "mmltk_backend_imaging_explore_tests") {
    try {
-    const auto paths=test_environment_value("MMLTK_DMA_RAW_TARGETS").value_or(env("MMLTK_DMA_RAW_TARGETS"));
+    const auto paths = test_environment_value("MMLTK_DMA_RAW_TARGETS").value_or(env("MMLTK_DMA_RAW_TARGETS"));
     if (!paths.empty()) {
      Args devices;
-     for (const auto& entry:support::split(paths,':')) {
-      const auto device=support::dma::shard_destination(entry);
-      require(starts(device,"/dev/"),"raw fixture requires enrolled partition endpoints");
-      append(devices,{"--device",device+":"+device+":rw"});
+     for (const auto& entry : support::split(paths, ':')) {
+      const auto device = support::dma::shard_destination(entry);
+      require(starts(device, "/dev/"), "raw fixture requires enrolled partition endpoints");
+      append(devices, {"--device", device + ":" + device + ":rw"});
      }
-     append(args,devices);
-     append(args,{"--env","MMLTK_DMA_RAW_TARGETS="+paths});
+     append(args, devices);
+     append(args, {"--env", "MMLTK_DMA_RAW_TARGETS=" + paths});
     }
-   } catch (const std::exception& failure) {
-    append(args,{"--env","MMLTK_DMA_RAW_UNAVAILABLE="+std::string(failure.what())});
-   }
+   } catch (const std::exception& failure) { append(args, {"--env", "MMLTK_DMA_RAW_UNAVAILABLE=" + std::string(failure.what())}); }
   }
   if (physical_inputs) {
    try {
-    if (present("/run/mmltk-dma/verified.json"))
-     append(args,{"--env","MMLTK_DMA_TEST_VOLUMES="+support::dma::dataset_profile(repo).dump()});
-   } catch (const std::exception& failure) {
-    append(args,{"--env","MMLTK_DMA_FILE_UNAVAILABLE="+std::string(failure.what())});
-   }
+    if (present("/run/mmltk-dma/verified.json")) append(args, {"--env", "MMLTK_DMA_TEST_VOLUMES=" + support::dma::dataset_profile(repo).dump()});
+   } catch (const std::exception& failure) { append(args, {"--env", "MMLTK_DMA_FILE_UNAVAILABLE=" + std::string(failure.what())}); }
   }
   logging_environment(args, "test", arguments);
   forwarded_test_environment(args);
@@ -3086,12 +3090,12 @@ class Wrapper {
    transport_environment(args, *capture_usb);
    append(args, {"--env", "MMLTK_CAPTURE_RT_OBSERVE=1", "--user", "0"});
    Args case_program{executable_path};
-   append(case_program,arguments);
-   const auto wrapped=supervised(std::move(case_program));
-   const auto result=owned_container(test_run_container,[&] {
+   append(case_program, arguments);
+   const auto wrapped = supervised(std::move(case_program));
+   const auto result = owned_container(test_run_container, [&] {
     capture_mounts(args);
-    append(args,{"--entrypoint",wrapped.front(),build_image});
-    append(args,tail(wrapped));
+    append(args, {"--entrypoint", wrapped.front(), build_image});
+    append(args, tail(wrapped));
     return docker(std::move(args));
    });
    settle_local_capture();
@@ -3120,13 +3124,14 @@ class Wrapper {
    "MMLTK_RFDETR_TEST_CACHE_DIR=" + container_cache + "/tests/rfdetr", "--env", "MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION=1", "--volume", repo + ":/workspace:rw", "--volume", "/:/host:rw", "--workdir",
    "/workspace"
   };
-  commands::compiler_devices(args,true,capture_rt && !ordinary_baseline && !capture_output,{},capture_rt && fs::is_directory("/sys/bus/usb/drivers/uvcvideo"),!usb_baseline && (!capture_usb || capture_usb == CaptureTransport::UsbVramDma));
+  commands::compiler_devices(args, true, capture_rt && !ordinary_baseline && !capture_output, {}, capture_rt && fs::is_directory("/sys/bus/usb/drivers/uvcvideo"),
+   !usb_baseline && (!capture_usb || capture_usb == CaptureTransport::UsbVramDma));
   execution_policy(args);
   native_environment(args);
   labels(args, mode);
   if (isatty(0) && isatty(1) && !capture_output) args.push_back("-t");
   append_gui_environment(args);
-  append(args,{"--env","MMLTK_DMA_STORAGE_LAYOUT=/workspace/platform/gpu-dma/storage-layout.json"});
+  append(args, {"--env", "MMLTK_DMA_STORAGE_LAYOUT=/workspace/platform/gpu-dma/storage-layout.json"});
   logging_environment(args, "wayland", arguments);
   explicit_test_environment(args);
   append(args, groups);
@@ -3194,9 +3199,8 @@ class Wrapper {
    require(comparison.at("requested_baseline_id") == comparison_runtime && comparison.at("baseline_id") == comparison_runtime, "resume comparison baseline differs");
    const auto& completed = comparison.at("pairs");
    require(completed.is_array() && !completed.empty() && completed.size() < 5, "resume comparison requires one to four qualified pairs");
-   require(bool(capture_desktop)==comparison.contains("desktop_treatment") &&
-            bool(selection_crops) == comparison.contains("selection_reference") && bool(capture_usb) == comparison.contains("usb_reference") &&
-            bool(capture_rt && !capture_usb) == comparison.contains("scheduling_treatments"),
+   require(bool(capture_desktop) == comparison.contains("desktop_treatment") && bool(selection_crops) == comparison.contains("selection_reference") &&
+            bool(capture_usb) == comparison.contains("usb_reference") && bool(capture_rt && !capture_usb) == comparison.contains("scheduling_treatments"),
     "resume comparison requires the original selector and capture treatment options");
    image_name = comparison.at("candidate_id").get<std::string>();
    require(matches(image_name, "sha256:[[:xdigit:]]{64}"), "resume comparison candidate is not immutable");
@@ -3233,15 +3237,18 @@ class Wrapper {
    comparison["baseline_id"] = baseline_id;
    comparison["candidate_id"] = candidate_id;
    if (baseline_id.empty() || candidate_id.empty()) return stop(Outcome::unavailable, "requested immutable runtime is unavailable");
-   const auto screen_rate=test_environment_value("MMLTK_WAYLAND_SCREEN_DMA_RATE").value_or("");
-   const bool desktop_pair=capture_desktop.has_value() || !screen_rate.empty();
+   const auto screen_rate = test_environment_value("MMLTK_WAYLAND_SCREEN_DMA_RATE").value_or("");
+   const bool desktop_pair = capture_desktop.has_value() || !screen_rate.empty();
    if (capture_desktop) {
-    const support::json treatment{{"baseline",reflection::enum_name(DesktopTransport::PipeWire)},{"candidate",reflection::enum_name(*capture_desktop)},
-      {"rate",screen_rate.empty()?"120/1":screen_rate},{"different_packages",candidate_id!=baseline_id}};
-    if (!comparison_resume.empty() && comparison.at("desktop_treatment")!=treatment) return stop(Outcome::ineligible,"desktop comparison treatment changed");
-    comparison["desktop_treatment"]=treatment;
+    const support::json treatment{
+     {"baseline", reflection::enum_name(DesktopTransport::PipeWire)}, {"candidate", reflection::enum_name(*capture_desktop)}, {"rate", screen_rate.empty() ? "120/1" : screen_rate},
+     {"different_packages", candidate_id != baseline_id}
+    };
+    if (!comparison_resume.empty() && comparison.at("desktop_treatment") != treatment) return stop(Outcome::ineligible, "desktop comparison treatment changed");
+    comparison["desktop_treatment"] = treatment;
    }
-   if (baseline_id != comparison_runtime || (!capture_rt && !capture_desktop && !selection_crops && candidate_id == baseline_id)) return stop(Outcome::ineligible, "two distinct immutable packages are required");
+   if (baseline_id != comparison_runtime || (!capture_rt && !capture_desktop && !selection_crops && candidate_id == baseline_id))
+    return stop(Outcome::ineligible, "two distinct immutable packages are required");
    const std::array ids{baseline_id, candidate_id};
    std::array<std::string, 2> validations;
    for (unsigned variant = 0; variant < 2; ++variant) {
@@ -3425,11 +3432,10 @@ class Wrapper {
      const auto measured_stage = wayland::parse_workload_stage(stage);
      require(
       measured_stage && wayland::requirements(*measured_stage).reported() && a.at("instrumented") == wayland::requirements(*measured_stage).instrumented(), "invalid reported performance stage");
-     if (*measured_stage==wayland::WorkloadStage::Analysis) {
-      if (++analysis_sample>1) stage+="-"+std::to_string(analysis_sample);
-      for (const auto* matched:{&a,&b}) {
-       if (matched->at("native_interval_ns")!=60'000'000'000ULL || matched->at("browser").value("interval_overflow",true))
-        return stop(Outcome::ineligible,"incomplete 60-second matched interval");
+     if (*measured_stage == wayland::WorkloadStage::Analysis) {
+      if (++analysis_sample > 1) stage += "-" + std::to_string(analysis_sample);
+      for (const auto* matched : {&a, &b}) {
+       if (matched->at("native_interval_ns") != 60'000'000'000ULL || matched->at("browser").value("interval_overflow", true)) return stop(Outcome::ineligible, "incomplete 60-second matched interval");
       }
      }
      auto paired = [&](const std::string& field, const support::json& left, const support::json& right) {
@@ -3471,75 +3477,71 @@ class Wrapper {
      }
      if (*measured_stage == wayland::WorkloadStage::Analysis) {
       const auto& native = b.at("native");
-      const auto& previous_native=a.at("native");
-      const auto& treatment=change[stage]["routes"]={{"baseline",a.value("capture_route",support::json(nullptr))},
-                                                       {"candidate",b.value("capture_route",support::json(nullptr))}};
-      if (capture_desktop && (baseline.at("screen")!=true || treatment.at("baseline").is_null() || treatment.at("candidate").is_null() ||
-         treatment.at("baseline").at("desktop")!=reflection::enum_name(DesktopTransport::PipeWire) ||
-         treatment.at("candidate").at("desktop")!=reflection::enum_name(*capture_desktop)))
-       return stop(Outcome::unavailable,"both observed desktop routes must match the selected treatment");
-      if (capture_usb && (!treatment.at("baseline").is_object() || !treatment.at("candidate").is_object() ||
-          treatment.at("baseline").at("camera") != reflection::enum_name(CaptureTransport::V4l2) ||
-          treatment.at("candidate").at("camera") != reflection::enum_name(*capture_usb)))
-       return stop(Outcome::unavailable,"observed camera routes differ from the selected V4L2 and USB treatments");
-      if ((capture_desktop || capture_usb==CaptureTransport::UsbVramDma) &&
-          (treatment.at("baseline").value("qualification_run",false) || treatment.at("candidate").at("qualification_run")!=qualify_capture))
-       return stop(Outcome::ineligible,"qualification mode differs from the requested comparison");
-      if (capture_desktop || capture_usb==CaptureTransport::UsbVramDma) {
-       const auto& before=treatment.at("baseline");
-       const auto& after=treatment.at("candidate");
+      const auto& previous_native = a.at("native");
+      const auto& treatment = change[stage]["routes"] = {{"baseline", a.value("capture_route", support::json(nullptr))}, {"candidate", b.value("capture_route", support::json(nullptr))}};
+      if (capture_desktop &&
+          (baseline.at("screen") != true || treatment.at("baseline").is_null() || treatment.at("candidate").is_null() ||
+           treatment.at("baseline").at("desktop") != reflection::enum_name(DesktopTransport::PipeWire) || treatment.at("candidate").at("desktop") != reflection::enum_name(*capture_desktop)))
+       return stop(Outcome::unavailable, "both observed desktop routes must match the selected treatment");
+      if (capture_usb && (!treatment.at("baseline").is_object() || !treatment.at("candidate").is_object() || treatment.at("baseline").at("camera") != reflection::enum_name(CaptureTransport::V4l2) ||
+                          treatment.at("candidate").at("camera") != reflection::enum_name(*capture_usb)))
+       return stop(Outcome::unavailable, "observed camera routes differ from the selected V4L2 and USB treatments");
+      if ((capture_desktop || capture_usb == CaptureTransport::UsbVramDma) &&
+          (treatment.at("baseline").value("qualification_run", false) || treatment.at("candidate").at("qualification_run") != qualify_capture))
+       return stop(Outcome::ineligible, "qualification mode differs from the requested comparison");
+      if (capture_desktop || capture_usb == CaptureTransport::UsbVramDma) {
+       const auto& before = treatment.at("baseline");
+       const auto& after = treatment.at("candidate");
        try {
-        support::capture_rt::require_retained_reader(reports[1],after);
+        support::capture_rt::require_retained_reader(reports[1], after);
        } catch (const support::ToolError& error) {
-        comparison["retained_reader"]=reports[1].value("retained_reader",support::json(nullptr));
-        return stop(static_cast<Outcome>(error.status),error.what());
+        comparison["retained_reader"] = reports[1].value("retained_reader", support::json(nullptr));
+        return stop(static_cast<Outcome>(error.status), error.what());
        }
-       if (!before.value("known",false) || !after.value("known",false) || before.value("changed",true) || after.value("changed",true) ||
-           after.value("verified",false)==qualify_capture)
-        return stop(Outcome::unavailable,"capture route missing, changed or not admitted for this exact measurement window");
-       if (capture_desktop && (!before.contains("layout") || !after.contains("layout") || before.at("layout")!=after.at("layout")))
-        return stop(Outcome::ineligible,"received desktop planes, visible region or color differ");
-       if (!after.value("pitch",0U) || !after.value("pixel_format",0U))
-        return stop(Outcome::unavailable,"received pixel format or pitch unavailable");
-       for (const auto* field:{"width","height","rate","pixel_format","pitch"})
-        if (!before.contains(field) || !after.contains(field) || before.at(field)!=after.at(field))
-         return stop(Outcome::ineligible,"negotiated frame geometry, layout or cadence differs between capture treatments");
+       if (!before.value("known", false) || !after.value("known", false) || before.value("changed", true) || after.value("changed", true) || after.value("verified", false) == qualify_capture)
+        return stop(Outcome::unavailable, "capture route missing, changed or not admitted for this exact measurement window");
+       if (capture_desktop && (!before.contains("layout") || !after.contains("layout") || before.at("layout") != after.at("layout")))
+        return stop(Outcome::ineligible, "received desktop planes, visible region or color differ");
+       if (!after.value("pitch", 0U) || !after.value("pixel_format", 0U)) return stop(Outcome::unavailable, "received pixel format or pitch unavailable");
+       for (const auto* field : {"width", "height", "rate", "pixel_format", "pitch"})
+        if (!before.contains(field) || !after.contains(field) || before.at(field) != after.at(field))
+         return stop(Outcome::ineligible, "negotiated frame geometry, layout or cadence differs between capture treatments");
       }
       if (previous_native.contains("copies") && native.contains("copies")) {
-       for (const auto& [name,current_copy]:native.at("copies").items()) {
+       for (const auto& [name, current_copy] : native.at("copies").items()) {
         if (!previous_native.at("copies").contains(name)) continue;
-        const auto& earlier=previous_native.at("copies").at(name);
-        for (const auto* field:{"bytes","rectangles","mean_active_bytes_per_copy"}) {
-         const auto path="/copies/"+name+"/"+field;
-         if (!change[stage].contains(path) && current_copy.contains(field) && earlier.contains(field)) paired(path,earlier.at(field),current_copy.at(field));
+        const auto& earlier = previous_native.at("copies").at(name);
+        for (const auto* field : {"bytes", "rectangles", "mean_active_bytes_per_copy"}) {
+         const auto path = "/copies/" + name + "/" + field;
+         if (!change[stage].contains(path) && current_copy.contains(field) && earlier.contains(field)) paired(path, earlier.at(field), current_copy.at(field));
         }
        }
       }
       const support::json::json_pointer frames("/analysis/source_to_display");
       if (native.contains(frames) && previous_native.contains(frames)) {
-       const auto& earlier=previous_native.at(frames);
-       const auto& later=native.at(frames);
-       if (earlier.value("overflow",true) || later.value("overflow",true)) return stop(Outcome::ineligible,"native capture observation capacity exceeded");
-       if (capture_desktop || capture_usb==CaptureTransport::UsbVramDma) {
-        for (const auto* observed:{&earlier,&later}) {
-         if (!observed->value("coverage_complete",false) || observed->value("unaccounted_or_failed",1U) ||
-             !observed->value("settled_in_window",0U) || !observed->value("useful_completions",0U))
-          return stop(Outcome::failed,"capture observation lacks complete source dispositions or analyzed confirmations");
-         if (!observed->value("distinct_confirmed_in_window",0U) || observed->value("unpaired_confirmations",1U) ||
-             observed->value("duplicates",1U) || observed->value("stale",1U) || observed->value("invalid_clocks",1U))
-          return stop(Outcome::unavailable,"physical source confirmations are missing, ambiguous or lack exact release evidence");
+       const auto& earlier = previous_native.at(frames);
+       const auto& later = native.at(frames);
+       if (earlier.value("overflow", true) || later.value("overflow", true)) return stop(Outcome::ineligible, "native capture observation capacity exceeded");
+       if (capture_desktop || capture_usb == CaptureTransport::UsbVramDma) {
+        for (const auto* observed : {&earlier, &later}) {
+         if (!observed->value("coverage_complete", false) || observed->value("unaccounted_or_failed", 1U) || !observed->value("settled_in_window", 0U) || !observed->value("useful_completions", 0U))
+          return stop(Outcome::failed, "capture observation lacks complete source dispositions or analyzed confirmations");
+         if (!observed->value("distinct_confirmed_in_window", 0U) || observed->value("unpaired_confirmations", 1U) || observed->value("duplicates", 1U) || observed->value("stale", 1U) ||
+             observed->value("invalid_clocks", 1U))
+          return stop(Outcome::unavailable, "physical source confirmations are missing, ambiguous or lack exact release evidence");
         }
        }
-       for (const auto& [field,value]:later.items()) {
+       for (const auto& [field, value] : later.items()) {
         if (!earlier.contains(field)) continue;
-        const auto prefix="source_to_display/"+field;
+        const auto prefix = "source_to_display/" + field;
         if (value.is_object()) {
-         for (const auto& [stat,current_value]:value.items())
-          if (earlier.at(field).contains(stat)) paired(prefix+"/"+stat,earlier.at(field).at(stat),current_value);
-        } else paired(prefix,earlier.at(field),value);
+         for (const auto& [stat, current_value] : value.items())
+          if (earlier.at(field).contains(stat)) paired(prefix + "/" + stat, earlier.at(field).at(stat), current_value);
+        } else
+         paired(prefix, earlier.at(field), value);
        }
-      } else if (capture_desktop || capture_usb==CaptureTransport::UsbVramDma) {
-       return stop(Outcome::unavailable,"both source-to-display observation sets are required");
+      } else if (capture_desktop || capture_usb == CaptureTransport::UsbVramDma) {
+       return stop(Outcome::unavailable, "both source-to-display observation sets are required");
       }
       const auto left_age = support::capture_rt::analyzed_ages(previous_native);
       const auto right_age = support::capture_rt::analyzed_ages(native);
@@ -3554,8 +3556,8 @@ class Wrapper {
        const auto& usb = native.at("usb");
        for (auto key : {"first_chunk_to_write", "write_before_final_request", "final_request_to_ready", "first_chunk_to_physical_completion", "physical_completion_before_final_request"})
         if (!usb.contains(key) || !usb.at(key).value("count", 0u) || usb.at(key).value("overflow", true)) return stop(Outcome::unavailable, "matched USB request-to-frame timing unavailable");
-       if (!native.contains(frames) || !support::capture_rt::complete_usb_transfer(usb,native.at(frames)))
-        return stop(Outcome::failed,"missing physical request completion, GPU visibility or complete frame accounting");
+       if (!native.contains(frames) || !support::capture_rt::complete_usb_transfer(usb, native.at(frames)))
+        return stop(Outcome::failed, "missing physical request completion, GPU visibility or complete frame accounting");
        change[stage]["candidate_usb"] = usb;
        const auto overlap = support::capture_rt::usb_overlap(usb);
        if (overlap.is_null()) return stop(Outcome::unavailable, "USB submission or physical completion matched counts unavailable");
@@ -3652,7 +3654,7 @@ class Wrapper {
       paired(field, a.at(path), b.at(path));
      }
     }
-    if (!measured_analysis || analysis_sample!=3) return stop(Outcome::failed, "three matched analysis intervals required");
+    if (!measured_analysis || analysis_sample != 3) return stop(Outcome::failed, "three matched analysis intervals required");
     const auto& baseline_interactions = reports[0].at("interaction_roundtrip");
     const auto& candidate_interactions = reports[1].at("interaction_roundtrip");
     for (const auto* groups : {&baseline_interactions, &candidate_interactions}) {
@@ -3688,10 +3690,9 @@ class Wrapper {
      }
     }
     comparison["pairs"].push_back(
-     {{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"display_coverage", display_coverage},
-      {"interaction_coverage", interaction_coverage}, {"fixture_sha256", comparison.at("fixture_sha256")},
-      {"capture_targets",{{"baseline",reports[0].value("capture_targets",support::json(nullptr))},
-                          {"candidate",reports[1].value("capture_targets",support::json(nullptr))}}}});
+     {{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"display_coverage", display_coverage}, {"interaction_coverage", interaction_coverage},
+      {"fixture_sha256", comparison.at("fixture_sha256")},
+      {"capture_targets", {{"baseline", reports[0].value("capture_targets", support::json(nullptr))}, {"candidate", reports[1].value("capture_targets", support::json(nullptr))}}}});
     write();
    }
    for (auto& [metric, values] : deltas) {
@@ -3894,16 +3895,15 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   return suites;
  }
  int run_tests(const std::string& selected, Args arguments) {
-  const bool native_reader=selected=="application-systems" && test_executable=="mmltk_controller_live_tests" &&
-   arguments==Args{"[live_retained_physical]"} && qualify_capture && !debugger;
-  require(!capture_desktop || selected=="workspace-wayland" ||
-   (native_reader && !capture_rt && test_environment.empty() && *capture_desktop==DesktopTransport::DesktopVramDma),
+  const bool native_reader = selected == "application-systems" && test_executable == "mmltk_controller_live_tests" && arguments == Args{"[live_retained_physical]"} && qualify_capture && !debugger;
+  require(!capture_desktop || selected == "workspace-wayland" || (native_reader && !capture_rt && test_environment.empty() && *capture_desktop == DesktopTransport::DesktopVramDma),
    "desktop capture tests require workspace-wayland or the scoped physical Live reader");
-  const bool native_usb=(native_reader || (selected=="application-systems" && test_executable=="mmltk_backend_media_live_tests" &&
-   arguments==Args{"[usb_vram_physical]"})) && capture_usb==CaptureTransport::UsbVramDma && qualify_capture &&
-   !debugger && test_environment.size()==1 && matches(test_environment_value("MMLTK_LIVE_CAMERA_PATH").value_or(""),"/dev/video[0-9]+");
-  require(!capture_rt || native_usb || selected=="workspace-wayland" || selected=="headless-compositor",
-   "native USB fixture requires application-systems with mmltk_backend_media_live_tests [usb_vram_physical] or mmltk_controller_live_tests [live_retained_physical], --env MMLTK_LIVE_CAMERA_PATH=/dev/videoN --capture-usb=UsbVramDma --qualify-capture");
+  const bool native_usb = (native_reader || (selected == "application-systems" && test_executable == "mmltk_backend_media_live_tests" && arguments == Args{"[usb_vram_physical]"})) &&
+                          capture_usb == CaptureTransport::UsbVramDma && qualify_capture && !debugger && test_environment.size() == 1 &&
+                          matches(test_environment_value("MMLTK_LIVE_CAMERA_PATH").value_or(""), "/dev/video[0-9]+");
+  require(!capture_rt || native_usb || selected == "workspace-wayland" || selected == "headless-compositor",
+   "native USB fixture requires application-systems with mmltk_backend_media_live_tests [usb_vram_physical] or mmltk_controller_live_tests [live_retained_physical], --env "
+   "MMLTK_LIVE_CAMERA_PATH=/dev/videoN --capture-usb=UsbVramDma --qualify-capture");
   require(!headless || selected == "workspace-wayland", "--headless-compositor is only valid with --test workspace-wayland");
   require(!(upstream_tests || encoder_pretraining_tests || quantization_tests) || selected == "rfdetr" || selected == "all", "--with-upstream is only valid with --test rfdetr or all");
   if (selected == "list" || selected == "help" || selected == "-h" || selected == "--help") {
@@ -4045,29 +4045,32 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    release_mutation();
    return status;
   }
-  const bool full_capture=(selected=="all" || (workspace && headless)) && test_executable.empty() && arguments.empty() &&
-    comparison_runtime.empty() && !capture_rt && !capture_desktop && !debugger;
+  const bool full_capture =
+   (selected == "all" || (workspace && headless)) && test_executable.empty() && arguments.empty() && comparison_runtime.empty() && !capture_rt && !capture_desktop && !debugger;
   support::json prerequisite;
-  int first_failure=0;
+  int first_failure = 0;
   if (full_capture) {
    try {
-    prerequisite=support::capture_rt::capture_prerequisite();
-    std::cout<<"Capture prerequisite "<<prerequisite.dump()<<std::endl;
+    prerequisite = support::capture_rt::capture_prerequisite();
+    std::cout << "Capture prerequisite " << prerequisite.dump() << std::endl;
     if (prerequisite.contains("absence")) {
-     std::cout<<"Physical USB timing unmeasured. Alternative requires the current GPU-completed NVMe baseline and production capture assembly, bounds, lifecycle and failure results. No camera admission.\n";
-     test_environment.push_back("MMLTK_CAMERA_ABSENCE="+prerequisite.at("absence").get<std::string>());
+     std::cout
+      << "Physical USB timing unmeasured. Alternative requires the current GPU-completed NVMe baseline and production capture assembly, bounds, lifecycle and failure results. No camera admission.\n";
+     test_environment.push_back("MMLTK_CAMERA_ABSENCE=" + prerequisite.at("absence").get<std::string>());
     } else {
-     const auto camera=prerequisite.at("camera").get<std::string>();
-     require(!test_environment_value("MMLTK_LIVE_CAMERA_PATH") || *test_environment_value("MMLTK_LIVE_CAMERA_PATH")==camera,"physical camera differs from selected device");
-     if (workspace) test_environment.push_back("MMLTK_LIVE_CAMERA_PATH="+camera);
+     const auto camera = prerequisite.at("camera").get<std::string>();
+     require(!test_environment_value("MMLTK_LIVE_CAMERA_PATH") || *test_environment_value("MMLTK_LIVE_CAMERA_PATH") == camera, "physical camera differs from selected device");
+     if (workspace) test_environment.push_back("MMLTK_LIVE_CAMERA_PATH=" + camera);
     }
    } catch (const std::exception& error) {
-    std::cerr<<"Camera prerequisite failed: "<<error.what()<<'\n';
-    first_failure=1;
+    std::cerr << "Camera prerequisite failed: " << error.what() << '\n';
+    first_failure = 1;
    }
   }
-  const auto measured_camera=[&]{return full_capture && prerequisite.contains("camera") && !prerequisite.contains("absence");};
-  const auto retain=[&](int status){if (!first_failure) first_failure=status;};
+  const auto measured_camera = [&] { return full_capture && prerequisite.contains("camera") && !prerequisite.contains("absence"); };
+  const auto retain = [&](int status) {
+   if (!first_failure) first_failure = status;
+  };
   if (workspace) {
    if (headless) ensure_validation_image();
    quiet_log("enumerating " + executables[0] + " hardware cases");
@@ -4088,14 +4091,14 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    quiet_log("running " + executables[0]);
    retain(comparison_runtime.empty() ? workspace_program(executable_path, arguments).status : compare_wayland_runtime(executable_path));
    if (measured_camera()) {
-    capture_usb=CaptureTransport::UsbVramDma;
-    capture_rt=qualify_capture=true;
-    retain(workspace_program(executable_path,{"workspace_wayland_performance","--section","external HDMI"}).status);
+    capture_usb = CaptureTransport::UsbVramDma;
+    capture_rt = qualify_capture = true;
+    retain(workspace_program(executable_path, {"workspace_wayland_performance", "--section", "external HDMI"}).status);
    }
    release_mutation();
    return first_failure;
   }
-  bool storage_passed=false,capture_passed=false;
+  bool storage_passed = false, capture_passed = false;
   for (const auto& executable_name : executables) {
    quiet_log("running " + executable_name);
    const bool oracle_target = !oracle_attempt.empty() && std::ranges::contains(oracle_targets, executable_name);
@@ -4124,8 +4127,8 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     oracle_record(receipt_path, receipt);
    }
    if (!status) {
-    if (executable_name=="mmltk_backend_data_tests") storage_passed=true;
-    if (executable_name=="mmltk_backend_media_live_tests") capture_passed=true;
+    if (executable_name == "mmltk_backend_data_tests") storage_passed = true;
+    if (executable_name == "mmltk_backend_media_live_tests") capture_passed = true;
     continue;
    }
    if (!first_failure) first_failure = status;
@@ -4136,28 +4139,29 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    }
   }
   if (full_capture) {
-   const auto program=[&](const char* test,const char* filter) {
-    retain(test_program(container_cache+"/cmake/"+test_config+"/"+test,{filter}));
-   };
-   qualify_capture=true;
-   capture_desktop=DesktopTransport::DesktopVramDma;
-   program("mmltk_controller_live_tests","[live_retained_physical]");
+   const auto program = [&](const char* test, const char* filter) { retain(test_program(container_cache + "/cmake/" + test_config + "/" + test, {filter})); };
+   qualify_capture = true;
+   capture_desktop = DesktopTransport::DesktopVramDma;
+   program("mmltk_controller_live_tests", "[live_retained_physical]");
    capture_desktop.reset();
-   qualify_capture=false;
+   qualify_capture = false;
    if (prerequisite.contains("absence")) {
-    const bool alternative=storage_passed && capture_passed;
-    std::cout<<support::json{{"prerequisite",prerequisite},{"nvme_suite_passed",storage_passed},{"capture_path_suite_passed",capture_passed},
-      {"absent_card_alternative_passed",alternative},{"physical_usb_timing",nullptr},{"camera_qualified",false}}.dump()<<std::endl;
+    const bool alternative = storage_passed && capture_passed;
+    std::cout
+     << support::
+         json{{"prerequisite", prerequisite}, {"nvme_suite_passed", storage_passed}, {"capture_path_suite_passed", capture_passed}, {"absent_card_alternative_passed", alternative}, {"physical_usb_timing", nullptr}, {"camera_qualified", false}}
+          .dump()
+     << std::endl;
     if (!alternative) retain(1);
    }
    if (measured_camera()) {
-    test_environment.push_back("MMLTK_LIVE_CAMERA_PATH="+prerequisite.at("camera").get<std::string>());
-    program("mmltk_backend_media_live_tests","Live hardware camera delivers 1080p120 BGR through restart");
-    capture_usb=CaptureTransport::UsbVramDma;
-    capture_rt=qualify_capture=true;
-    program("mmltk_backend_media_live_tests","[usb_vram_physical]");
-    program("mmltk_controller_live_tests","[live_retained_physical]");
-    capture_rt=qualify_capture=false;
+    test_environment.push_back("MMLTK_LIVE_CAMERA_PATH=" + prerequisite.at("camera").get<std::string>());
+    program("mmltk_backend_media_live_tests", "Live hardware camera delivers 1080p120 BGR through restart");
+    capture_usb = CaptureTransport::UsbVramDma;
+    capture_rt = qualify_capture = true;
+    program("mmltk_backend_media_live_tests", "[usb_vram_physical]");
+    program("mmltk_controller_live_tests", "[live_retained_physical]");
+    capture_rt = qualify_capture = false;
     capture_usb.reset();
     test_environment.pop_back();
    }
@@ -4266,10 +4270,9 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   require(comparison_resume.empty() || (suite == "workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty()),
    "--resume-comparison requires workspace-wayland --headless-compositor --compare-runtime ID without a case filter or debugger");
   if (!comparison_runtime.empty()) {
-   require(!capture_desktop || (*capture_desktop==DesktopTransport::DesktopVramDma && !capture_rt && !selection_crops),
-    "desktop comparisons use --capture-desktop=DesktopVramDma as the single treatment");
-   require(!capture_rt || test_environment_value("MMLTK_WAYLAND_SCREEN_DMA_RATE").value_or("").empty(),
-    "select the camera scheduling or transport comparison independently from the desktop rate");
+   require(
+    !capture_desktop || (*capture_desktop == DesktopTransport::DesktopVramDma && !capture_rt && !selection_crops), "desktop comparisons use --capture-desktop=DesktopVramDma as the single treatment");
+   require(!capture_rt || test_environment_value("MMLTK_WAYLAND_SCREEN_DMA_RATE").value_or("").empty(), "select the camera scheduling or transport comparison independently from the desktop rate");
   }
   if (selection_crops) {
    require(suite == "workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty() && !capture_rt,
@@ -4285,19 +4288,22 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    {"--update-gui-lock", &update_gui}, {"--update-firefox-lock", &update_firefox}, {"--tidy", &tidy}, {"--build-tools", &build_tools}, {"--tidy-tools", &tidy_tools}, {"--third_party", &third_party}
   };
   for (const auto& argument : original) {
-   if (argument=="--qualify-capture") { qualify_capture=true; continue; }
-   if (starts(argument,"--capture-desktop=")) {
-    const auto name=std::string_view(argument).substr(std::string_view("--capture-desktop=").size());
-    require(!capture_desktop,"--capture-desktop requires only one route");
-    capture_desktop=reflection::try_enum_from_name<DesktopTransport>(name);
-    require(capture_desktop.has_value(),"unsupported --capture-desktop route: "+std::string(name));
+   if (argument == "--qualify-capture") {
+    qualify_capture = true;
+    continue;
+   }
+   if (starts(argument, "--capture-desktop=")) {
+    const auto name = std::string_view(argument).substr(std::string_view("--capture-desktop=").size());
+    require(!capture_desktop, "--capture-desktop requires only one route");
+    capture_desktop = reflection::try_enum_from_name<DesktopTransport>(name);
+    require(capture_desktop.has_value(), "unsupported --capture-desktop route: " + std::string(name));
     continue;
    }
    if (argument == "--capture-usb") die("--capture-usb requires a route in the form --capture-usb=ROUTE");
    if (starts(argument, "--capture-usb=")) {
     const auto name = std::string_view(argument).substr(std::string_view("--capture-usb=").size());
     capture_usb = reflection::try_enum_from_name<CaptureTransport>(name);
-    require(capture_usb && *capture_usb != CaptureTransport::V4l2 && *capture_usb!=CaptureTransport::Auto, "unsupported --capture-usb route: " + std::string(name));
+    require(capture_usb && *capture_usb != CaptureTransport::V4l2 && *capture_usb != CaptureTransport::Auto, "unsupported --capture-usb route: " + std::string(name));
     capture_rt = true;
     continue;
    }
@@ -4608,7 +4614,7 @@ public:
    gui_build();
    if (!gui) return 0;
   }
-  require(!capture_desktop || gui,"desktop capture requires --gui or --test workspace-wayland");
+  require(!capture_desktop || gui, "desktop capture requires --gui or --test workspace-wayland");
   require(!capture_rt || gui, "capture RT launch requires --gui or --test workspace-wayland");
   mode = gui ? "gui" : "raw";
   acquire_runtime();
@@ -4626,7 +4632,7 @@ public:
   }
   const auto invoke = [&] {
    auto args = execution_args;
-   append(args,container_command);
+   append(args, container_command);
    interrupted();
    return docker(args).status;
   };

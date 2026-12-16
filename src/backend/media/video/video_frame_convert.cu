@@ -61,10 +61,10 @@ __global__ void convert(VideoColorConversion input, unsigned width, unsigned hei
    target[2U * plane + offset] = third;
   } else {
    const auto offset = static_cast<std::size_t>(target_y) * pitch + static_cast<std::size_t>(target_x) * 3;
-   const bool rgb=input.order==frameworks::gpu::SourceChannels::Rgb;
-   target[offset+(rgb ? 2 : 0)] = static_cast<std::uint8_t>(roundf(third * 255));
+   const bool rgb = input.order == frameworks::gpu::SourceChannels::Rgb;
+   target[offset + (rgb ? 2 : 0)] = static_cast<std::uint8_t>(roundf(third * 255));
    target[offset + 1] = static_cast<std::uint8_t>(roundf(second * 255));
-   target[offset+(rgb ? 0 : 2)] = static_cast<std::uint8_t>(roundf(first * 255));
+   target[offset + (rgb ? 0 : 2)] = static_cast<std::uint8_t>(roundf(first * 255));
   }
  }
 }
@@ -74,8 +74,7 @@ int convert_video_chw(VideoColorConversion input, std::uint32_t width, std::uint
  return cudaGetLastError();
 }
 int convert_video_packed(VideoColorConversion input, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept {
- if (!target || !width || !height || pitch<3ULL*width ||
-     (input.order!=frameworks::gpu::SourceChannels::Rgb && input.order!=frameworks::gpu::SourceChannels::Bgr)) return cudaErrorInvalidValue;
+ if (!target || !width || !height || pitch < 3ULL * width || (input.order != frameworks::gpu::SourceChannels::Rgb && input.order != frameworks::gpu::SourceChannels::Bgr)) return cudaErrorInvalidValue;
  const dim3 grid((width + 15U) / 16U, std::min((height + 15U) / 16U, 65535U));
  const auto kernel = input.source_width && input.source_height ? convert<true, std::uint8_t> : convert<false, std::uint8_t>;
  void* arguments[] = {&input, &width, &height, static_cast<void*>(&target), &pitch};

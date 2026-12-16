@@ -101,35 +101,35 @@ struct LiveMeasurement final {
   }
  };
  struct Route {
-  std::uint32_t width{},height{},pixel_format{},pitch{},numerator{},denominator{};
+  std::uint32_t width{}, height{}, pixel_format{}, pitch{}, numerator{}, denominator{};
   capture::CaptureTransport camera{capture::CaptureTransport::Auto};
   capture::DesktopTransport desktop{capture::DesktopTransport::Auto};
-  bool qualification_run{},verified{},active_hdmi{};
+  bool qualification_run{}, verified{}, active_hdmi{};
   std::uint64_t modifier{};
-  std::array<std::uint32_t,4> offsets{};
-  std::array<std::int32_t,4> strides{};
-  std::array<std::uint32_t,4> color{},visible{};
-  std::uint32_t buffer_width{},buffer_height{},transform{},plane_count{},spa_format{};
-  bool dma{},bgr{};
+  std::array<std::uint32_t, 4> offsets{};
+  std::array<std::int32_t, 4> strides{};
+  std::array<std::uint32_t, 4> color{}, visible{};
+  std::uint32_t buffer_width{}, buffer_height{}, transform{}, plane_count{}, spa_format{};
+  bool dma{}, bgr{};
   std::uint8_t bytes_per_pixel{};
   bool received{};
   bool operator==(const Route&) const = default;
  };
- static_assert(sizeof(Route)==128);
+ static_assert(sizeof(Route) == 128);
  struct Window {
   std::uint64_t begin_ns{}, end_ns{};
   bool instrumented{};
-  std::atomic<bool> route_known{},route_changed{};
+  std::atomic<bool> route_known{}, route_changed{};
   MetricValues<DurationMetric, Samples> durations;
   MetricValues<CounterMetric, std::atomic<std::uint64_t>> counters;
   MetricValues<CopyMetric, Rectangles> copies;
   Route route{};
   void observe_route(Route current) noexcept {
    if (route_known.load(std::memory_order_acquire)) {
-    if (route!=current) route_changed.store(true,std::memory_order_release);
+    if (route != current) route_changed.store(true, std::memory_order_release);
    } else {
-    route=current;
-    route_known.store(true,std::memory_order_release);
+    route = current;
+    route_known.store(true, std::memory_order_release);
    }
   }
  };
@@ -189,7 +189,12 @@ enum class UsbDuration : std::uint8_t {
  final_request_to_ready,
  first_chunk_to_physical_completion,
  physical_completion_before_final_request,
- first_mapped_store_wall, queue_empty_after_reap, reap, visibility, assembly_wall, assembly_gpu
+ first_mapped_store_wall,
+ queue_empty_after_reap,
+ reap,
+ visibility,
+ assembly_wall,
+ assembly_gpu
 };
 MMLTK_REFLECT_ENUM(UsbDuration)
 // Admission records are immutable to fixture readers after the video node detaches.
@@ -208,15 +213,15 @@ struct UsbCaptureMeasurement final {
  struct Window {
   struct Clock {
    capture::SourceArrival arrival{};
-   std::uint64_t ready_ns{},last_request_ns{};
-   std::uint32_t pts{},scr{},discarded{};
+   std::uint64_t ready_ns{}, last_request_ns{};
+   std::uint32_t pts{}, scr{}, discarded{};
    std::uint16_t sof{};
-   bool pts_present{},scr_present{},corrupt{},dropped{};
-   std::uint32_t batches{},rounds{},peak_queued{};
-   std::uint64_t first_chunk_ns{},dispatched_bytes{};
+   bool pts_present{}, scr_present{}, corrupt{}, dropped{};
+   std::uint32_t batches{}, rounds{}, peak_queued{};
+   std::uint64_t first_chunk_ns{}, dispatched_bytes{};
   };
-  static_assert(sizeof(Clock)==96 && offsetof(Clock,first_chunk_ns)==80 && offsetof(Clock,batches)==68 && offsetof(Clock,pts)==48 && offsetof(Clock,sof)==60);
-  std::array<Clock,analysis_inventory_capacity> clocks{};
+  static_assert(sizeof(Clock) == 96 && offsetof(Clock, first_chunk_ns) == 80 && offsetof(Clock, batches) == 68 && offsetof(Clock, pts) == 48 && offsetof(Clock, sof) == 60);
+  std::array<Clock, analysis_inventory_capacity> clocks{};
   std::atomic<std::uint32_t> clock_count{};
   MetricValues<UsbDuration, LiveMeasurement::Samples> timing;
   std::atomic<std::uint64_t> frames{}, corrupt{}, drops{}, bytes{};
@@ -252,6 +257,6 @@ static_assert(sizeof(LiveMeasurement::Window) == 918088 && alignof(LiveMeasureme
               offsetof(LiveMeasurement::Window, end_ns) == 8 && offsetof(LiveMeasurement::Window, instrumented) == 16 && offsetof(LiveMeasurement::Window, durations) == 24 &&
               offsetof(LiveMeasurement::Window, counters) == 917584 && offsetof(LiveMeasurement::Window, copies) == 917752);
 static_assert(sizeof(LiveMeasurement) == 9180904 && alignof(LiveMeasurement) == 8 && offsetof(LiveMeasurement, version) == 0 && offsetof(LiveMeasurement, attached) == 8 &&
-              offsetof(LiveMeasurement::Window,route)==917960 &&
-              offsetof(LiveMeasurement, published) == 12 && offsetof(LiveMeasurement, selected) == 16 && offsetof(LiveMeasurement, windows) == 24);
+              offsetof(LiveMeasurement::Window, route) == 917960 && offsetof(LiveMeasurement, published) == 12 && offsetof(LiveMeasurement, selected) == 16 &&
+              offsetof(LiveMeasurement, windows) == 24);
 }  // namespace mmltk::backend::media::live::performance

@@ -112,7 +112,8 @@ nlohmann::json WorkflowWaylandInputs::ConfigureSelection(contracts::GuiSettingsS
  live.request.preset_name = config.preset_name;
  live.request.resolution = config.resolution;
  namespace media = backend::media::live;
- live.capture_regions = crops == 3 ? std::vector<media::LiveCropPlacement>{{0,0,{256,256}}, {-256,0,{256,256}}, {256,0,{256,256}}} : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
+ live.capture_regions =
+  crops == 3 ? std::vector<media::LiveCropPlacement>{{0, 0, {256, 256}}, {-256, 0, {256, 256}}, {256, 0, {256, 256}}} : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
  const auto& proof = *admitted.model_state.class_artifact;
  const auto digest = [](const auto& value) -> nlohmann::json { return value ? nlohmann::json(common::io::sha256_hex(*value)) : nlohmann::json(nullptr); };
  const rfdetr::RfdetrRuntimeLaneOptions lane;
@@ -157,12 +158,8 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
  } else
   data::testsupport::create_synthetic_dataset(fixture_);
  const auto compile_fixture = [](const data::testsupport::FixtureSpec& fixture) {
-  const auto plan = data::DatasetCompiler::prepare({.source_dir = data::testsupport::dataset_dir(fixture),
-                                                    .output_dir = data::testsupport::compiled_dir(fixture),
-                                                    .split = fixture.split,
-                                                    .target_width = 64,
-                                                    .target_height = 64,
-                                                    .worker_cpus = {}},
+  const auto plan = data::DatasetCompiler::prepare(
+   {.source_dir = data::testsupport::dataset_dir(fixture), .output_dir = data::testsupport::compiled_dir(fixture), .split = fixture.split, .target_width = 64, .target_height = 64, .worker_cpus = {}},
    {fixture.split});
   data::DatasetCompiler::compile(plan, 0U);
   return data::testsupport::compiled_bin_path(fixture);

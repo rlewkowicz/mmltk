@@ -2701,6 +2701,7 @@ impl Driver {
                         | "live-screen-host"
                         | "live-screen-dma"
                         | "live-screen-permission"
+                        | "live-screen-refused"
                 ) {
                     return self.advance_to(Phase::Workflows(workflows::Step::Screen(
                         workflows::live_screen::Stage::Page,

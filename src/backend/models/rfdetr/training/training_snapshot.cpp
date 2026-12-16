@@ -63,8 +63,8 @@ void save_snapshot_checkpoint(const std::filesystem::path& path, const NativeChe
  for (std::size_t index = 0; index < ordinary.size(); ++index) {
   auto entry = ordinary[index];
   const auto found = shadows.find(entry.name);
-  const auto candidate=std::ranges::find(calibrated,entry.name,&NormalizedModelStateEntry::name);
-  entry.tensor = candidate==calibrated.end()?readback.Stage(found == shadows.end() ? index : found->second):candidate->tensor;
+  const auto candidate = std::ranges::find(calibrated, entry.name, &NormalizedModelStateEntry::name);
+  entry.tensor = candidate == calibrated.end() ? readback.Stage(found == shadows.end() ? index : found->second) : candidate->tensor;
   entries.push_back(std::move(entry));
  }
  readback.Complete();
@@ -153,7 +153,8 @@ void TrainingSnapshot::require_inactive() const {
 void TrainingSnapshot::require_active() const {
  if (!active_) throw std::logic_error("training snapshot publication is not active");
 }
-TrainingSnapshotPublication TrainingSnapshot::begin(std::span<const NormalizedModelStateEntry> ordinary, const std::vector<std::string>& names, const ModelEma* ema,std::span<const NormalizedModelStateEntry> calibrated_ema) {
+TrainingSnapshotPublication TrainingSnapshot::begin(
+ std::span<const NormalizedModelStateEntry> ordinary, const std::vector<std::string>& names, const ModelEma* ema, std::span<const NormalizedModelStateEntry> calibrated_ema) {
  require_inactive();
  readback_.Begin();
  active_ = true;
@@ -165,13 +166,12 @@ TrainingSnapshotPublication TrainingSnapshot::begin(std::span<const NormalizedMo
   ema_.clear();
  // Candidate buffers are frozen separately. They have no optimizer slot
  // and never extend the parameter-only EMA continuation.
- for (const auto& entry:calibrated_ema) {
-  auto target=std::ranges::find(ordinary_,entry.name,&NormalizedModelStateEntry::name);
-  if (!ema || target==ordinary_.end() || target->tensor.sizes()!=entry.tensor.sizes() ||
-      target->tensor.scalar_type()!=entry.tensor.scalar_type() || std::ranges::find(names,entry.name)!=names.end() ||
-      std::ranges::find(calibrated_ema_,entry.name,&NormalizedModelStateEntry::name)!=calibrated_ema_.end())
+ for (const auto& entry : calibrated_ema) {
+  auto target = std::ranges::find(ordinary_, entry.name, &NormalizedModelStateEntry::name);
+  if (!ema || target == ordinary_.end() || target->tensor.sizes() != entry.tensor.sizes() || target->tensor.scalar_type() != entry.tensor.scalar_type() ||
+      std::ranges::find(names, entry.name) != names.end() || std::ranges::find(calibrated_ema_, entry.name, &NormalizedModelStateEntry::name) != calibrated_ema_.end())
    throw std::invalid_argument("invalid calibrated EMA running buffer");
-  calibrated_ema_.push_back({entry.name,entry.tensor.detach().to(torch::kCPU,entry.tensor.scalar_type(),false,true)});
+  calibrated_ema_.push_back({entry.name, entry.tensor.detach().to(torch::kCPU, entry.tensor.scalar_type(), false, true)});
  }
  detail::reserve_state_archive(ordinary_, readback_, 0);
  detail::reserve_state_archive(ema_, readback_, ordinary_.size());
@@ -184,7 +184,7 @@ void TrainingSnapshot::save_weights(const std::filesystem::path& path, const Nat
  require_active();
  if (selected && ema_.empty()) throw std::logic_error("EMA snapshot was not admitted");
  static const std::vector<NormalizedModelStateEntry> no_ema;
- save_snapshot_checkpoint(path, metadata, ordinary_, selected ? ema_ : no_ema, readback_, descriptor,selected?calibrated_ema_:no_ema);
+ save_snapshot_checkpoint(path, metadata, ordinary_, selected ? ema_ : no_ema, readback_, descriptor, selected ? calibrated_ema_ : no_ema);
 }
 void TrainingSnapshot::save_resume(const std::filesystem::path& path, const NativeCheckpointMetadata& metadata, const NativeOptimizer& optimizer, const GradScaler& scaler, const TrainRequest& options,
  int epoch, int64_t ema_completed_updates, std::string_view attempt_id, const std::filesystem::path& original_descriptor, const std::filesystem::path& publication_descriptor,

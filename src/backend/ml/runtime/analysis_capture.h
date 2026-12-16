@@ -10,7 +10,7 @@ namespace mmltk::backend::ml::runtime {
 // worker settles every branch before borrowing any of these destinations again.
 struct AnalysisInput final {
  RuntimeTensorBuffer tensor{};
- std::array<float,3> mean{}, stddev{};
+ std::array<float, 3> mean{}, stddev{};
 };
 struct CapturedAnalysis final {
  std::uintptr_t inference{}, selection{};

@@ -16,13 +16,13 @@ import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
 namespace raster = imaging::raster;
 namespace {
-cudaError_t expand_clean(gpu::ImagePlaneView source,CUdeviceptr output,std::size_t output_pitch,cudaStream_t stream) noexcept {
- const auto& input=source.descriptor;
- const auto width=static_cast<int>(input.width),height=static_cast<int>(input.height);
- const auto status=static_cast<cudaError_t>(raster::scale_bgr_to_rgba(reinterpret_cast<const std::uint8_t*>(source.data),input.pitch_bytes,width,height,
-   reinterpret_cast<std::uint8_t*>(output),output_pitch,width,height,reinterpret_cast<std::uintptr_t>(stream),input));
- if (status==cudaSuccess)
-  if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::clean_conversion].add(std::size_t(width)*4,height);
+cudaError_t expand_clean(gpu::ImagePlaneView source, CUdeviceptr output, std::size_t output_pitch, cudaStream_t stream) noexcept {
+ const auto& input = source.descriptor;
+ const auto width = static_cast<int>(input.width), height = static_cast<int>(input.height);
+ const auto status = static_cast<cudaError_t>(raster::scale_bgr_to_rgba(reinterpret_cast<const std::uint8_t*>(source.data), input.pitch_bytes, width, height, reinterpret_cast<std::uint8_t*>(output),
+  output_pitch, width, height, reinterpret_cast<std::uintptr_t>(stream), input));
+ if (status == cudaSuccess)
+  if (auto* window = performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::clean_conversion].add(std::size_t(width) * 4, height);
  return status;
 }
 bool draws_instances(const LiveAnalyzedInput& input) noexcept {
@@ -199,53 +199,53 @@ void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
 }
 gpu::ImageSourceBinding LiveInstanceDrawing::RetainSource(const DeviceFrameLease& frame) {
  if (!frame || !frame->source) return {};
- const auto& source=*frame->source;
- if (!source || !frame->valid() || frame->pixels<source.address) throw std::invalid_argument("Live source reader expired");
- const auto& request=source.lease.grant().request;
- if (frame->pixels-source.address<request.view.offset || frame->pitch_bytes!=request.view.shape.row_bytes ||
-     request.view.shape.channels!=frame->clean_order) throw std::invalid_argument("Live frame layout differs from the captured source");
- const auto delta=frame->pixels-source.address-request.view.offset;
- const auto stride=frame->pixel_stride();
- if (delta>=request.key.useful_bytes || (delta%frame->pitch_bytes)%stride) throw std::invalid_argument("Live source is not pixel aligned");
- const auto cropped=request.view.crop({static_cast<unsigned>((delta%frame->pitch_bytes)/stride),static_cast<unsigned>(delta/frame->pitch_bytes),frame->width,frame->height},request.key.useful_bytes);
+ const auto& source = *frame->source;
+ if (!source || !frame->valid() || frame->pixels < source.address) throw std::invalid_argument("Live source reader expired");
+ const auto& request = source.lease.grant().request;
+ if (frame->pixels - source.address < request.view.offset || frame->pitch_bytes != request.view.shape.row_bytes || request.view.shape.channels != frame->clean_order)
+  throw std::invalid_argument("Live frame layout differs from the captured source");
+ const auto delta = frame->pixels - source.address - request.view.offset;
+ const auto stride = frame->pixel_stride();
+ if (delta >= request.key.useful_bytes || (delta % frame->pitch_bytes) % stride) throw std::invalid_argument("Live source is not pixel aligned");
+ const auto cropped =
+  request.view.crop({static_cast<unsigned>((delta % frame->pitch_bytes) / stride), static_cast<unsigned>(delta / frame->pitch_bytes), frame->width, frame->height}, request.key.useful_bytes);
  if (!cropped) throw std::invalid_argument("Live crop exceeds the original capture grant");
- gpu::ImageSourceBinding result{.read={frame,frame->source},.view=*cropped,
-  .convert=[](gpu::ImagePlaneView src,gpu::ImagePlaneView dst,std::uintptr_t stream) {
-   if (!src.valid() || !dst.valid() || dst.descriptor.format!=gpu::ImageFormat::Rgba8 ||
-      src.descriptor.width!=dst.descriptor.width || src.descriptor.height!=dst.descriptor.height)
-    throw std::invalid_argument("Live clean conversion has incompatible planes");
-   gpu::ensure_cuda_ok(expand_clean(src,dst.data,dst.descriptor.pitch_bytes,reinterpret_cast<cudaStream_t>(stream)), "convert retained clean image");
-  },
-  .compose=[](gpu::ImagePlaneView clean,gpu::ImagePlaneView overlay,gpu::ImagePlaneView target,std::uintptr_t stream) {
-   if (!clean.valid() || !overlay.valid() || !target.valid() || overlay.descriptor.format!=gpu::ImageFormat::Rgba8 ||
-      target.descriptor.format!=(target.data==clean.data ? clean.descriptor.format : gpu::ImageFormat::Rgba8) || clean.descriptor.width!=target.descriptor.width ||
-      clean.descriptor.height!=target.descriptor.height || overlay.descriptor.width!=target.descriptor.width ||
-      overlay.descriptor.height!=target.descriptor.height) throw std::invalid_argument("Live composition plane mismatch");
-   const raster::BgrComposition work{reinterpret_cast<const std::uint8_t*>(clean.data),clean.descriptor.pitch_bytes,
-    reinterpret_cast<const std::uint8_t*>(overlay.data),overlay.descriptor.pitch_bytes,reinterpret_cast<std::uint8_t*>(target.data),
-    target.descriptor.pitch_bytes,target.descriptor.width,target.descriptor.height,clean.descriptor};
-   gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::compose_bgr(work,stream)),"compose direct Live output");
-  },
-  .requested_order=frame->requested_order};
- const auto arrival=frame->arrival;
+ gpu::ImageSourceBinding result{.read = {frame, frame->source}, .view = *cropped, .convert = [](gpu::ImagePlaneView src, gpu::ImagePlaneView dst, std::uintptr_t stream) {
+  if (!src.valid() || !dst.valid() || dst.descriptor.format != gpu::ImageFormat::Rgba8 || src.descriptor.width != dst.descriptor.width || src.descriptor.height != dst.descriptor.height)
+   throw std::invalid_argument("Live clean conversion has incompatible planes");
+  gpu::ensure_cuda_ok(expand_clean(src, dst.data, dst.descriptor.pitch_bytes, reinterpret_cast<cudaStream_t>(stream)), "convert retained clean image");
+ }, .compose = [](gpu::ImagePlaneView clean, gpu::ImagePlaneView overlay, gpu::ImagePlaneView target, std::uintptr_t stream) {
+  if (!clean.valid() || !overlay.valid() || !target.valid() || overlay.descriptor.format != gpu::ImageFormat::Rgba8 ||
+      target.descriptor.format != (target.data == clean.data ? clean.descriptor.format : gpu::ImageFormat::Rgba8) || clean.descriptor.width != target.descriptor.width ||
+      clean.descriptor.height != target.descriptor.height || overlay.descriptor.width != target.descriptor.width || overlay.descriptor.height != target.descriptor.height)
+   throw std::invalid_argument("Live composition plane mismatch");
+  const raster::BgrComposition work{
+   reinterpret_cast<const std::uint8_t*>(clean.data), clean.descriptor.pitch_bytes, reinterpret_cast<const std::uint8_t*>(overlay.data), overlay.descriptor.pitch_bytes,
+   reinterpret_cast<std::uint8_t*>(target.data), target.descriptor.pitch_bytes, target.descriptor.width, target.descriptor.height, clean.descriptor
+  };
+  gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::compose_bgr(work, stream)), "compose direct Live output");
+ }, .requested_order = frame->requested_order};
+ const auto arrival = frame->arrival;
  if (performance::AnalysisMeasurement::source(arrival)) {
-  result.probe={arrival.session,arrival.ordinal,arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns,0,
-   [](const gpu::ImageTransferProbe& origin,gpu::ImageTransferSample sample) noexcept {
-    auto* measurement=performance::LiveMeasurement::configured();
-    auto* window=measurement?measurement->at(origin.origin_ns):nullptr;
-    auto* analysis=performance::AnalysisMeasurement::at(window);
-    if (!analysis) return;
-    analysis->operations.add({origin.session,origin.ordinal,sample});
-    if (!sample.completed) return;
-    using enum performance::CopyMetric;
-    const auto metric=sample.operation==gpu::ImagePixelTransfer::Snapshot ? preimage :
-     sample.operation==gpu::ImagePixelTransfer::Restore ? restoration :
-     sample.operation==gpu::ImagePixelTransfer::InPlace ? in_place : composition;
-    window->copies[metric].add(sample.write_bytes,1);
-   }};
+  result.probe = {
+   arrival.session, arrival.ordinal, arrival.ingress_ns ? arrival.ingress_ns : arrival.monotonic_ns, 0, [](const gpu::ImageTransferProbe& origin, gpu::ImageTransferSample sample) noexcept {
+   auto* measurement = performance::LiveMeasurement::configured();
+   auto* window = measurement ? measurement->at(origin.origin_ns) : nullptr;
+   auto* analysis = performance::AnalysisMeasurement::at(window);
+   if (!analysis) return;
+   analysis->operations.add({origin.session, origin.ordinal, sample});
+   if (!sample.completed) return;
+   using enum performance::CopyMetric;
+   const auto metric = sample.operation == gpu::ImagePixelTransfer::Snapshot   ? preimage
+                       : sample.operation == gpu::ImagePixelTransfer::Restore  ? restoration
+                        : sample.operation == gpu::ImagePixelTransfer::InPlace ? in_place
+                                                                               : composition;
+   window->copies[metric].add(sample.write_bytes, 1);
+  }
+  };
  }
  gpu::ImagePlaneView plane{};
- if (!result.valid(&plane) || plane.data!=frame->pixels || plane.descriptor.pitch_bytes!=frame->pitch_bytes)
+ if (!result.valid(&plane) || plane.data != frame->pixels || plane.descriptor.pitch_bytes != frame->pitch_bytes)
   throw std::invalid_argument("Live source descriptor does not identify captured pixels");
  return result;
 }
@@ -262,10 +262,10 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
  const auto& source = *input.source();
  cudaError_t status = cudaStreamWaitEvent(stream, source.ready, 0U);
  if (source.source) {
-  if (clean!=source.pixels || clean_pitch!=source.pitch_bytes) return cudaErrorInvalidValue;
- } else if (status==cudaSuccess) {
-  const auto format=source.clean_order==gpu::SourceChannels::Rgb ? gpu::ImageFormat::Rgb8 : gpu::ImageFormat::Bgr8;
-  status=expand_clean({source.pixels,{gpu::ImagePlaneKind::Clean,format,source.width,source.height,source.pitch_bytes,0,source.remaining_bytes()}},clean,clean_pitch,stream);
+  if (clean != source.pixels || clean_pitch != source.pitch_bytes) return cudaErrorInvalidValue;
+ } else if (status == cudaSuccess) {
+  const auto format = source.clean_order == gpu::SourceChannels::Rgb ? gpu::ImageFormat::Rgb8 : gpu::ImageFormat::Bgr8;
+  status = expand_clean({source.pixels, {gpu::ImagePlaneKind::Clean, format, source.width, source.height, source.pitch_bytes, 0, source.remaining_bytes()}}, clean, clean_pitch, stream);
  }
  const bool already_clear = transparent_extent && transparent_extent->width >= source.width && transparent_extent->height >= source.height;
  const auto covered = already_clear ? *transparent_extent : imaging::VisualExtent{source.width, source.height};

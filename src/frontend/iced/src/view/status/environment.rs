@@ -219,7 +219,12 @@ impl AccessibleTree {
             for node in self.controls.values_mut() {
                 node.present = false;
             }
-            for control in [Control::Trigger, Control::Close, Control::SystemInfo, Control::Settings] {
+            for control in [
+                Control::Trigger,
+                Control::Close,
+                Control::SystemInfo,
+                Control::Settings,
+            ] {
                 if let Entry::Vacant(entry) = self.controls.entry(control) {
                     let Some(node) = AccessibleControl::new(&document, control) else {
                         return;

@@ -5,7 +5,6 @@
 #include <vector>
 #include "src/backend/models/rfdetr/contract/evaluation_metrics.h"
 #include "src/frameworks/reflection/reflected_field_policy.h"
-
 namespace mmltk::backend::models::rfdetr {
 // Opt-in evidence belongs to a single synchronous run and never contributes
 // to sampling, updates, checkpoint identity or resource lifetime.

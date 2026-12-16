@@ -47,7 +47,7 @@ struct CaptureFormatInfo {
  std::uint32_t transfer_function = 0;
  SourceCadence cadence{};
  VideoDeviceLink link{};
- std::uint32_t host_slots{},lease_slots{};
+ std::uint32_t host_slots{}, lease_slots{};
  std::size_t size_image{}, registered_bytes_per_slot{};
 };
 enum class UsbWork : std::uint8_t { Reaped, Staged, Uploaded, MappedStore, DeviceCopy, KernelReapCopy, WirePadding, UvcHeaders, PixelCompaction, LedgerUpload, LedgerReadback };
@@ -61,9 +61,9 @@ struct UsbFrameObservation {
  std::uint16_t device_sof{};
  std::uint64_t first_mapped_store_begin_ns{};
  SourceArrival arrival{};
- std::uint64_t queue_gap_ns{},reap_ns{},visibility_ns{},assembly_ns{},assembly_gpu_ns{};
+ std::uint64_t queue_gap_ns{}, reap_ns{}, visibility_ns{}, assembly_ns{}, assembly_gpu_ns{};
  bool assembly_timed{};
- std::uint32_t batches{},rounds{},peak_queued{};
+ std::uint32_t batches{}, rounds{}, peak_queued{};
 };
 [[nodiscard]] constexpr std::uint32_t maximum_host_reads(std::uint32_t granted_slots) noexcept { return granted_slots > 1U ? granted_slots - 1U : granted_slots; }
 class FilledCaptureSlotLease final {
@@ -88,9 +88,9 @@ public:
  [[nodiscard]] std::uint64_t capture_ns() const noexcept { return capture_ns_; }
  [[nodiscard]] std::uint64_t produced_ns() const noexcept { return produced_ns_; }
  [[nodiscard]] SourceArrival arrival() const noexcept { return arrival_; }
- [[nodiscard]] frameworks::gpu::DeviceDmaPool* source_pool() const noexcept {return source_ ? source_.owner : nullptr;}
+ [[nodiscard]] frameworks::gpu::DeviceDmaPool* source_pool() const noexcept { return source_ ? source_.owner : nullptr; }
  [[nodiscard]] frameworks::gpu::DmaImageRead take_source() noexcept { return std::move(source_); }
- [[nodiscard]] frameworks::gpu::DeviceDmaPool::Lease take_conversion() noexcept {return std::move(conversion_);}
+ [[nodiscard]] frameworks::gpu::DeviceDmaPool::Lease take_conversion() noexcept { return std::move(conversion_); }
  [[nodiscard]] bool short_frame() const noexcept { return short_frame_; }
 
 private:
@@ -120,8 +120,8 @@ public:
   std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {},
   CaptureTransport transport = CaptureTransport::V4l2) noexcept;
  static void Attach(FilledCaptureSlotLease& lease, frameworks::gpu::DmaImageRead source, frameworks::gpu::DeviceDmaPool::Lease conversion) noexcept {
-  lease.source_=std::move(source);
-  lease.conversion_=std::move(conversion);
+  lease.source_ = std::move(source);
+  lease.conversion_ = std::move(conversion);
  }
  static void Consume(FilledCaptureSlotLease& lease) noexcept;
 };

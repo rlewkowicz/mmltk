@@ -1458,7 +1458,7 @@ void test_parallel_wave_drains_failures_and_cancellation() {
   REQUIRE(total == 3);
  }
 }
-void test_all_supervision_routes_execute_fixture_backed_training(std::optional<bool> backend={}) {
+void test_all_supervision_routes_execute_fixture_backed_training(std::optional<bool> backend = {}) {
  if (mmltk::testsupport::checked_cuda_device_count() == 0) { SKIP("CUDA device unavailable; GPU coverage remains unverified"); }
  const mmltk::testsupport::ScopedTempDir directory("mmltk_rfdetr_supervision_routes");
  const auto& root = directory.path();
@@ -1497,14 +1497,14 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
  compiler.target_height = 64;
  const auto compile_plan = mmltk::backend::data::DatasetCompiler::prepare(compiler, {fixture.split});
  mmltk::backend::data::DatasetCompiler::compile(compile_plan, 0U);
- namespace data=mmltk::backend::data;
+ namespace data = mmltk::backend::data;
  std::optional<data::testsupport::PhysicalTargets> targets;
- auto compiled_path=data::testsupport::compiled_bin_path(fixture);
+ auto compiled_path = data::testsupport::compiled_bin_path(fixture);
  if (backend) {
-  targets.emplace(*backend,root);
-  compiled_path=targets->publish(compiled_path,root/"physical").string();
+  targets.emplace(*backend, root);
+  compiled_path = targets->publish(compiled_path, root / "physical").string();
  }
- const auto transfer_choice=backend?data::SourceTransfer::DmaRequired:data::SourceTransfer::H2d;
+ const auto transfer_choice = backend ? data::SourceTransfer::DmaRequired : data::SourceTransfer::H2d;
  auto config = rfdetr::native_config_from_preset(rfdetr::model_presets().front());
  config.resolution = 64;
  config.num_classes = static_cast<int>(compile_plan.class_catalog.size()) + 1;
@@ -1672,14 +1672,14 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
    }
    rfdetr::TrainRunResult result;
    REQUIRE_NOTHROW(result = rfdetr::run_training(request));
-   if (backend && route_index==0 && lanes==1) {
-    auto reference=request;
-    reference.source_transfer=data::SourceTransfer::H2d;
-    reference.output_dir=root/"matched-compatibility";
-    const auto matched=rfdetr::run_training(reference);
-    REQUIRE(matched.history.size()==result.history.size());
+   if (backend && route_index == 0 && lanes == 1) {
+    auto reference = request;
+    reference.source_transfer = data::SourceTransfer::H2d;
+    reference.output_dir = root / "matched-compatibility";
+    const auto matched = rfdetr::run_training(reference);
+    REQUIRE(matched.history.size() == result.history.size());
     REQUIRE_FALSE(matched.history.empty());
-    CHECK(matched.history.front().train_loss==result.history.front().train_loss);
+    CHECK(matched.history.front().train_loss == result.history.front().train_loss);
    }
    require_selected_evaluation(request, result);
    if (route_index == 0 && lanes == 1) {
@@ -1835,13 +1835,13 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
     REQUIRE(resumed.last_epoch == 1);
     REQUIRE(std::isfinite(resumed.history.front().train_loss));
     if (backend) {
-     auto compatibility=resume_request;
-     compatibility.output_dir=root/(request.use_ema?"matched-ema-resume":"matched-ordinary-resume");
-     compatibility.source_transfer=data::SourceTransfer::H2d;
-     const auto matched=rfdetr::run_training(compatibility);
-     REQUIRE(matched.history.size()==1);
-     CHECK(matched.history.front().train_loss==resumed.history.front().train_loss);
-     CHECK(matched.last_epoch==resumed.last_epoch);
+     auto compatibility = resume_request;
+     compatibility.output_dir = root / (request.use_ema ? "matched-ema-resume" : "matched-ordinary-resume");
+     compatibility.source_transfer = data::SourceTransfer::H2d;
+     const auto matched = rfdetr::run_training(compatibility);
+     REQUIRE(matched.history.size() == 1);
+     CHECK(matched.history.front().train_loss == resumed.history.front().train_loss);
+     CHECK(matched.last_epoch == resumed.last_epoch);
     }
     REQUIRE(resumed.artifacts.config.num_queries == config.num_queries);
     resume_request.num_queries = static_cast<std::size_t>(config.num_queries + 1);
@@ -1999,7 +1999,7 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
    std::filesystem::create_directories(request.output_dir);
    request.device_ids = {1, 0};
    request.batch_size = 1;  // Rank one has a neutral contribution to every global draw.
-   request.rank_batches={1,0};
+   request.rank_batches = {1, 0};
    if (route_index < 2) {
     request.lane_configuration.mode = route_index == 0 ? rfdetr::TrainLaneMode::Independent : rfdetr::TrainLaneMode::PeriodicAveraging;
     request.lane_configuration.merge_cadence = rfdetr::TrainMergeCadence::Rounds;
@@ -2012,21 +2012,20 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
    }
    const auto order = route_index % 2 ? std::array{1, 0} : std::array{0, 1};
    auto workers = rfdetr::testsupport::start_distributed_workers(request.output_dir / "rendezvous", request, rfdetr::testsupport::kSupervisionRun, order);
-   rfdetr::testsupport::require_successful_workers(workers,request.device_ids);
+   rfdetr::testsupport::require_successful_workers(workers, request.device_ids);
    if (route_index < 2) {
     // Rank zero checked its returned path before exit. Reopen the complete
     // generation only once both authenticated borrowers have retired.
     const rfdetr::TrainingSessionAdmission distributed_state(request.output_dir / "session.json");
     REQUIRE(distributed_state.model_count() == 3);
-    CHECK(distributed_state.manifest().request.rank_batches==request.rank_batches);
-    CHECK(distributed_state.continuation(0).values.batch_grant.card_peak_bytes.size()==2);
+    CHECK(distributed_state.manifest().request.rank_batches == request.rank_batches);
+    CHECK(distributed_state.continuation(0).values.batch_grant.card_peak_bytes.size() == 2);
     const auto& models = distributed_state.manifest().models;
     CHECK(models[0].model_id < models[1].model_id);
     CHECK(models[1].model_id < models[2].model_id);
     if (route_index == 1) {
      const auto fingerprint = rfdetr::native_state_fingerprint(distributed_state.model(0).entries());
-     for (std::size_t i = 1; i < distributed_state.model_count(); ++i)
-      CHECK(rfdetr::native_state_fingerprint(distributed_state.model(i).entries()) == fingerprint);
+     for (std::size_t i = 1; i < distributed_state.model_count(); ++i) CHECK(rfdetr::native_state_fingerprint(distributed_state.model(i).entries()) == fingerprint);
     }
    }
   }
@@ -2053,74 +2052,74 @@ TEST_CASE("test_build_targets_recovers_after_staging_growth_and_failure", "[mode
 TEST_CASE("test_training_adapter_matches_raw_augmentation_executor", "[model][rfdetr][training][supervision][training_supervision]") { test_training_adapter_matches_raw_augmentation_executor(); }
 TEST_CASE("test_training_mask_targets_follow_spatial_image_erasure", "[model][rfdetr][training][supervision][training_supervision]") { test_training_mask_targets_follow_spatial_image_erasure(); }
 TEST_CASE("test_parallel_wave_drains_failures_and_cancellation", "[model][rfdetr][training][supervision][training_supervision]") { test_parallel_wave_drains_failures_and_cancellation(); }
-TEST_CASE("Seeded supervision, validation, final tests and Resume on physical storage","[rfdetr][training][dma_consumers][dma_inputs]") {
+TEST_CASE("Seeded supervision, validation, final tests and Resume on physical storage", "[rfdetr][training][dma_consumers][dma_inputs]") {
  SECTION("authorized file") { test_all_supervision_routes_execute_fixture_backed_training(false); }
  SECTION("enrolled raw") { test_all_supervision_routes_execute_fixture_backed_training(true); }
 }
-TEST_CASE("Compiled training preserves flipped joint rows and aliased donor occlusion on physical storage","[rfdetr][training][dma_inputs][keypoints]") {
- namespace data=mmltk::backend::data;
+TEST_CASE("Compiled training preserves flipped joint rows and aliased donor occlusion on physical storage", "[rfdetr][training][dma_inputs][keypoints]") {
+ namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root("compiled-training-joints");
- const auto compare=[&](bool raw) {
-  data::testsupport::PhysicalTargets targets(raw,root.path());
-  const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"input").string(),.width=64,.height=64,.num_images=4};
-  data::testsupport::create_compiled_fixture(spec,true);
-  const auto source=data::CompiledDataset::open(targets.publish(data::testsupport::compiled_bin_path(spec),root.path()/"physical"));
+ const auto compare = [&](bool raw) {
+  data::testsupport::PhysicalTargets targets(raw, root.path());
+  const data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "input").string(), .width = 64, .height = 64, .num_images = 4};
+  data::testsupport::create_compiled_fixture(spec, true);
+  const auto source = data::CompiledDataset::open(targets.publish(data::testsupport::compiled_bin_path(spec), root.path() / "physical"));
   c10::cuda::CUDAStreamGuard guard(training_test_stream());
-  auto* pool=mmltk::frameworks::gpu::DeviceDmaSession::Application().Find(0);
+  auto* pool = mmltk::frameworks::gpu::DeviceDmaSession::Application().Find(0);
   REQUIRE(pool);
-  const std::array<std::uint32_t,2> indices{1,0};
-  const std::array<std::uint64_t,2> keys{77,31};
-  const auto donor=source.annotations(indices[0]);
-  const auto points=donor.instance_joints(1);
-  REQUIRE(points.size()==2);
-  const auto project=[&](data::SourceTransfer mode) {
-   data::CompiledSourceReader reader(source,*pool,data::data_loading_options(mode));
-   REQUIRE(reader.actual()==mode);
-   data::Batch batch{.draw_keys=keys,.num_images=indices.size(),.ranges=&reader,.source=&source,.image_indices=indices.data()};
+  const std::array<std::uint32_t, 2> indices{1, 0};
+  const std::array<std::uint64_t, 2> keys{77, 31};
+  const auto donor = source.annotations(indices[0]);
+  const auto points = donor.instance_joints(1);
+  REQUIRE(points.size() == 2);
+  const auto project = [&](data::SourceTransfer mode) {
+   data::CompiledSourceReader reader(source, *pool, data::data_loading_options(mode));
+   REQUIRE(reader.actual() == mode);
+   data::Batch batch{.draw_keys = keys, .num_images = indices.size(), .ranges = &reader, .source = &source, .image_indices = indices.data()};
    rfdetr::AugmentationBatchPlan plan;
-   plan.active_size=indices.size();
+   plan.active_size = indices.size();
    plan.images.resize(plan.active_size);
-   plan.transforms_geometry=plan.copy_paste_enabled=true;
-   auto& image=plan.images.front();
-   image.horizontal_flip=true;
+   plan.transforms_geometry = plan.copy_paste_enabled = true;
+   auto& image = plan.images.front();
+   image.horizontal_flip = true;
    rfdetr::test_support::set_horizontal_flip_geometry(image);
-   image.paste_donor_slot=0;
-   image.paste_sampling_identity=(std::uint64_t{indices[0]}<<32)|1;
-   image.paste_label=donor.labels[1].class_id;
-   image.paste_joints=points.data();
-   image.paste_joint_count=points.size();
-   image.paste_source_box=rfdetr::augmentation_instance_box(donor.labels[1],64,64);
-   image.paste_inverse[2]=-.5F;
-   image.paste_output_box=image.paste_source_box;
-   image.paste_output_box[0]+=.5F;
-   image.paste_output_box[2]=1.F;
+   image.paste_donor_slot = 0;
+   image.paste_sampling_identity = (std::uint64_t{indices[0]} << 32) | 1;
+   image.paste_label = donor.labels[1].class_id;
+   image.paste_joints = points.data();
+   image.paste_joint_count = points.size();
+   image.paste_source_box = rfdetr::augmentation_instance_box(donor.labels[1], 64, 64);
+   image.paste_inverse[2] = -.5F;
+   image.paste_output_box = image.paste_source_box;
+   image.paste_output_box[0] += .5F;
+   image.paste_output_box[2] = 1.F;
    rfdetr::TargetScratch scratch(1);
-   const auto rows=rfdetr::build_targets(batch,64,64,true,false,0,scratch,"train",8,{},3,&plan);
-   rfdetr::TargetConsumerLease lease(scratch,rows,0);
+   const auto rows = rfdetr::build_targets(batch, 64, 64, true, false, 0, scratch, "train", 8, {}, 3, &plan);
+   rfdetr::TargetConsumerLease lease(scratch, rows, 0);
    lease.handoff();
-   REQUIRE(rows.counts==std::vector<std::int64_t>{4,0});
+   REQUIRE(rows.counts == std::vector<std::int64_t>{4, 0});
    REQUIRE(rows.packed_masks);
-   CHECK(rows.all_keypoint_counts.cpu().equal(torch::tensor({17,2,0,2},torch::kInt64)));
-   CHECK(rows.packed_masks->occluder_mask_indices.cpu().equal(torch::tensor({3,3,3,-1},torch::kInt64)));
-   const auto values=rows.all_keypoints.cpu();
-   const auto joints=values.accessor<float,3>();
-   CHECK(joints[1][1][0]==60.F/64.F);
-   CHECK(joints[1][1][2]==1.F);
-   CHECK(joints[3][0][0]==36.F/64.F);
-   CHECK(joints[3][0][2]==2.F);
+   CHECK(rows.all_keypoint_counts.cpu().equal(torch::tensor({17, 2, 0, 2}, torch::kInt64)));
+   CHECK(rows.packed_masks->occluder_mask_indices.cpu().equal(torch::tensor({3, 3, 3, -1}, torch::kInt64)));
+   const auto values = rows.all_keypoints.cpu();
+   const auto joints = values.accessor<float, 3>();
+   CHECK(joints[1][1][0] == 60.F / 64.F);
+   CHECK(joints[1][1][2] == 1.F);
+   CHECK(joints[3][0][0] == 36.F / 64.F);
+   CHECK(joints[3][0][2] == 2.F);
    std::vector<torch::Tensor> result;
-   rfdetr::visit_tensor_packet<false>(rows,[&](const torch::Tensor& value) {
+   rfdetr::visit_tensor_packet<false>(rows, [&](const torch::Tensor& value) {
     if (value.defined()) result.push_back(value.cpu());
    });
    lease.retire();
    return result;
   };
-  const auto expected=project(data::SourceTransfer::H2d);
-  const auto actual=project(data::SourceTransfer::DmaRequired);
-  REQUIRE(actual.size()==expected.size());
-  for (std::size_t field=0;field<actual.size();++field) {
+  const auto expected = project(data::SourceTransfer::H2d);
+  const auto actual = project(data::SourceTransfer::DmaRequired);
+  REQUIRE(actual.size() == expected.size());
+  for (std::size_t field = 0; field < actual.size(); ++field) {
    CAPTURE(field);
-   CHECK(torch::equal(actual[field],expected[field]));
+   CHECK(torch::equal(actual[field], expected[field]));
   }
  };
  SECTION("authorized file") { compare(false); }
@@ -2136,41 +2135,50 @@ TEST_CASE("test_copy_paste_cache_publication_recovers_without_targets", "[model]
  test_copy_paste_cache_publication_recovers_without_targets();
 }
 TEST_CASE("test_ema_tau_updates_continue_after_restore", "[model][rfdetr][training][ema]") { test_ema_tau_updates_continue_after_restore(); }
-TEST_CASE("Fragmented physical image reduction matches the original contiguous perceptual sampler","[rfdetr][training][dma_consumers][dma_inputs]") {
- namespace data=mmltk::backend::data;
- namespace gpu=mmltk::frameworks::gpu;
+TEST_CASE("Fragmented physical image reduction matches the original contiguous perceptual sampler", "[rfdetr][training][dma_consumers][dma_inputs]") {
+ namespace data = mmltk::backend::data;
+ namespace gpu = mmltk::frameworks::gpu;
  const mmltk::testsupport::ScopedTempDir root("fragmented-perceptual");
- const data::testsupport::FixtureSpec fixture{.root_dir=root.path().string(),.width=1024,.height=1024,.num_images=4,.background_images=1,.pixel_evidence=true};
- data::testsupport::create_compiled_fixture(fixture,false);
- const auto original=data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture));
- const auto compare=[&](bool raw) {
-  data::testsupport::PhysicalTargets targets(raw,root.path());
-  const auto source=data::CompiledDataset::open(targets.publish(original.path(),root.path()/"physical"));
-  const auto stream=training_test_stream();
+ const data::testsupport::FixtureSpec fixture{.root_dir = root.path().string(), .width = 1024, .height = 1024, .num_images = 4, .background_images = 1, .pixel_evidence = true};
+ data::testsupport::create_compiled_fixture(fixture, false);
+ const auto original = data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture));
+ const auto compare = [&](bool raw) {
+  data::testsupport::PhysicalTargets targets(raw, root.path());
+  const auto source = data::CompiledDataset::open(targets.publish(original.path(), root.path() / "physical"));
+  const auto stream = training_test_stream();
   c10::cuda::CUDAStreamGuard guard(stream);
-  auto* pool=gpu::DeviceDmaSession::Application().Find(stream.device_index());
+  auto* pool = gpu::DeviceDmaSession::Application().Find(stream.device_index());
   REQUIRE(pool);
-  auto reader=std::make_shared<data::CompiledSourceReader>(source,*pool,data::data_loading_options(data::SourceTransfer::DmaRequired));
+  auto reader = std::make_shared<data::CompiledSourceReader>(source, *pool, data::data_loading_options(data::SourceTransfer::DmaRequired));
   rfdetr::test_support::AugmentationExecution execution;
-  auto config=rfdetr::test_support::isolated_augmentation_config();
-  config.resize={.probability=1.F,.min_strength=1.F,.max_strength=1.F};
-  config.perceptual_downscale=true;
-  const std::array<std::uint32_t,1> indices{2};
-  const auto pixels=std::make_shared<torch::Tensor>(torch::from_blob(const_cast<float*>(original.image_pixels(2)),{1,3,1024,1024},torch::kFloat32).to(torch::kCUDA));
-  const auto run=[&](bool direct) {
-   rfdetr::GpuAugmentationExecutor executor(config,1,1024,1024,execution.context,execution.retirement);
-   auto output=std::make_shared<torch::Tensor>(torch::empty_like(*pixels));
-   const rfdetr::GpuAugmentationBatchView view{.input=direct?nullptr:pixels->data_ptr<float>(),.output=output->data_ptr<float>(),
-    .image_indices=indices,.height=1024,.width=1024,.output_domain=rfdetr::GpuAugmentationOutputDomain::UnitRgb,
-    .input_custody=direct?std::shared_ptr<const void>(reader):std::shared_ptr<const void>(pixels),.output_custody=output,
-    .input_capacity_bytes=pixels->nbytes(),.output_capacity_bytes=output->nbytes(),.ranges=direct?reader.get():nullptr};
-   std::array<std::uint64_t,1> keys{7};
-   (void)executor.Run(view,keys,{},{},stream.stream());
+  auto config = rfdetr::test_support::isolated_augmentation_config();
+  config.resize = {.probability = 1.F, .min_strength = 1.F, .max_strength = 1.F};
+  config.perceptual_downscale = true;
+  const std::array<std::uint32_t, 1> indices{2};
+  const auto pixels = std::make_shared<torch::Tensor>(torch::from_blob(const_cast<float*>(original.image_pixels(2)), {1, 3, 1024, 1024}, torch::kFloat32).to(torch::kCUDA));
+  const auto run = [&](bool direct) {
+   rfdetr::GpuAugmentationExecutor executor(config, 1, 1024, 1024, execution.context, execution.retirement);
+   auto output = std::make_shared<torch::Tensor>(torch::empty_like(*pixels));
+   const rfdetr::GpuAugmentationBatchView view{
+    .input = direct ? nullptr : pixels->data_ptr<float>(),
+    .output = output->data_ptr<float>(),
+    .image_indices = indices,
+    .height = 1024,
+    .width = 1024,
+    .output_domain = rfdetr::GpuAugmentationOutputDomain::UnitRgb,
+    .input_custody = direct ? std::shared_ptr<const void>(reader) : std::shared_ptr<const void>(pixels),
+    .output_custody = output,
+    .input_capacity_bytes = pixels->nbytes(),
+    .output_capacity_bytes = output->nbytes(),
+    .ranges = direct ? reader.get() : nullptr
+   };
+   std::array<std::uint64_t, 1> keys{7};
+   (void)executor.Run(view, keys, {}, {}, stream.stream());
    executor.Finish();
    return *output;
   };
-  const auto expected=run(false);
-  CHECK(torch::equal(expected,run(true)));
+  const auto expected = run(false);
+  CHECK(torch::equal(expected, run(true)));
  };
  SECTION("authorized file") { compare(false); }
  SECTION("enrolled raw") { compare(true); }

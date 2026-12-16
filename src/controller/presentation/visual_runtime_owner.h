@@ -89,8 +89,8 @@ public:
  // waits for owner-thread failure handling or completion. Input admission
  // and independent system execution remain live.
  void DeferCompletion(Runtime&, Notification);
- using Publication=std::move_only_function<Notification(Runtime::OutputCandidate&)>;
- void DeferPublication(Runtime&,Runtime::OutputCandidate,Publication);
+ using Publication = std::move_only_function<Notification(Runtime::OutputCandidate&)>;
+ void DeferPublication(Runtime&, Runtime::OutputCandidate, Publication);
  bool RequestActiveStop() noexcept;
  // Cancel queued/active work, release domain products on the worker, and
  // retire the runtime without stopping the reusable worker. The returned

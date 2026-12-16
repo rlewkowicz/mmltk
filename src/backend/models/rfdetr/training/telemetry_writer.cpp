@@ -82,8 +82,8 @@ void TrainingPreparationWriter::Publish() noexcept {
 struct TrainingTelemetryWriter::Impl final {
  explicit Impl(TrainingRun value, std::filesystem::path resume) : run(std::move(value)), resume_path(resume.empty() ? run.configuration.resume_path : std::move(resume)) {
   run.configuration = reusable_train_request(std::move(run.configuration));
-  if (run.execution.worker_plan.empty()) run.execution.worker_plan=run.configuration.worker_plan;
-  if (run.configuration.worker_plan!=run.execution.worker_plan) throw std::invalid_argument("telemetry placement differs from admitted ranks");
+  if (run.execution.worker_plan.empty()) run.execution.worker_plan = run.configuration.worker_plan;
+  if (run.configuration.worker_plan != run.execution.worker_plan) throw std::invalid_argument("telemetry placement differs from admitted ranks");
   run.attempt_id = identity();
   run.sources = training_source_catalog(run.configuration);
   document.sources.catalog = run.sources;

@@ -231,7 +231,8 @@ struct DatasetLoader::Impl {
    } else if (has_consumer) {
     stream->release(batch.slot_index, consumer_stream, {.context = this, .complete = consumer_complete});
     slot.consumer_pending = true;
-   } else stream->retire_unused(batch.slot_index);
+   } else
+    stream->retire_unused(batch.slot_index);
   } catch (...) {
    // Keep this checkout intact. Publish the physical failure under the same
    // mutex used for admission, before another waiter can take a ready slot.
@@ -281,7 +282,7 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
  const auto maximum_count = state.limited(config.batch_size);
  const auto label_pitch = config.stage_annotations ? std::optional<std::size_t>{state.source->header().max_label_bytes} : std::nullopt;
  const auto chunks = std::max<std::size_t>(1, CompiledDataset::gather_chunks(maximum_count, state.source->header().image_stride, label_pitch.value_or(0)));
- const auto per_slot = config.loading.comparison()==SourceTransfer::H2d ? std::min<std::size_t>(chunks, requested) : 1U;
+ const auto per_slot = config.loading.comparison() == SourceTransfer::H2d ? std::min<std::size_t>(chunks, requested) : 1U;
  const auto useful_workers = useful_slots > static_cast<std::size_t>(requested) / per_slot ? static_cast<std::size_t>(requested) : useful_slots * per_slot;
  const auto workers = static_cast<size_t>(clamp_worker_count_to_cpus(static_cast<int>(useful_workers), cpus.size(), 1, 1));
  state.slots.resize(useful_slots);
@@ -296,8 +297,8 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
    .execution = execution,
    .reader_pool = config.reader_pool,
    .record_consumer = record_consumer,
-   .rank=config.operation_rank,
-   .stop=config.stop
+   .rank = config.operation_rank,
+   .stop = config.stop
   },
   std::move(retirement));
  const auto stride = static_cast<size_t>(state.source->header().image_stride);
@@ -307,10 +308,10 @@ DatasetLoader::DatasetLoader(const Config& config, std::shared_ptr<mmltk::framew
  try {
   mmltk::frameworks::gpu::ensure_cuda_ok(cudaFree(nullptr), "dataset loader context initialization");
   state.stream->bind_current_context();
-  const auto direct=state.stream->admit(*state.source).actual()==SourceTransfer::DmaRequired;
+  const auto direct = state.stream->admit(*state.source).actual() == SourceTransfer::DmaRequired;
   for (size_t index = 0; maximum_count != 0U && index < state.slots.size(); ++index) {
-   if (!direct && (config.loading.comparison()==SourceTransfer::H2d || config.stage_annotations)) state.stream->prepare_host(index, maximum_count * stride);
-   state.stream->prepare_reads(index, maximum_count, direct?std::nullopt:label_pitch);
+   if (!direct && (config.loading.comparison() == SourceTransfer::H2d || config.stage_annotations)) state.stream->prepare_host(index, maximum_count * stride);
+   state.stream->prepare_reads(index, maximum_count, direct ? std::nullopt : label_pitch);
    state.stream->prepare_device(index, maximum_count * stride);
    state.slots[index].reads.reserve(maximum_count);
    if (!config.shuffle) state.slots[index].sequential_indices.reserve(std::min(maximum_count, state.scheduled_images));
@@ -331,8 +332,8 @@ void DatasetLoader::stop_workers() {
  std::call_once(impl_->workers_stopped, [this] {
   impl_->stream->stop_workers();
   std::lock_guard lock(impl_->mutex);
-  for (std::size_t i=0;i<impl_->slots.size();++i)
-   if (impl_->slots[i].state!=Impl::State::CheckedOut) impl_->stream->retire_unused(i);
+  for (std::size_t i = 0; i < impl_->slots.size(); ++i)
+   if (impl_->slots[i].state != Impl::State::CheckedOut) impl_->stream->retire_unused(i);
  });
 }
 DatasetLoader::~DatasetLoader() {
@@ -380,9 +381,9 @@ void DatasetLoader::begin_epoch(std::shared_ptr<const DatasetIndexSchedule> sche
  }
  impl_->rebuild_schedule();
  impl_->submitted = impl_->consumed = 0;
- for (std::size_t i=0;i<impl_->slots.size();++i) {
+ for (std::size_t i = 0; i < impl_->slots.size(); ++i) {
   impl_->stream->retire_unused(i);
-  impl_->slots[i].state=Impl::State::Free;
+  impl_->slots[i].state = Impl::State::Free;
  }
  impl_->epoch = true;
  impl_->resetting = false;
@@ -398,10 +399,10 @@ Batch DatasetLoader::describe_batch(const DatasetIndexSchedule& schedule, std::s
   .draw_keys = draw->local.draw_keys,
   .microbatch_key = schedule.microbatch_keys[microbatch],
   .num_images = draw->local.image_indices.size(),
-  .ranges = reader().actual()==SourceTransfer::DmaRequired?&reader():nullptr,
+  .ranges = reader().actual() == SourceTransfer::DmaRequired ? &reader() : nullptr,
   .source = impl_->source.get(),
   .image_indices = draw->local.image_indices.data(),
-  .stop=impl_->config.stop,
+  .stop = impl_->config.stop,
  };
 }
 bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {
@@ -411,7 +412,7 @@ bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {
  };
  std::optional<std::stop_callback<decltype(wake)>> cancellation;
  if (stop.stop_possible()) cancellation.emplace(stop, wake);
- std::stop_callback operation(impl_->config.stop,wake);
+ std::stop_callback operation(impl_->config.stop, wake);
  std::unique_lock lock(impl_->mutex);
  for (;;) {
   if (impl_->release_failure) std::rethrow_exception(impl_->release_failure);
@@ -448,7 +449,7 @@ bool DatasetLoader::next_batch(Batch& out, std::stop_token stop) {
     .owner = impl_.get(),
     .image_custody = impl_->stream->storage_custody(),
     .image_capacity_bytes = slot.indices.size() * impl_->source->header().image_stride,
-    .stop=stop.stop_possible()?stop:impl_->config.stop
+    .stop = stop.stop_possible() ? stop : impl_->config.stop
    };
    return true;
   }

@@ -7,9 +7,10 @@ mmltk_register_public_headers(mmltk_controller_browser_schema
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES application_stable_identity.h application_schema.h client_record.h)
 target_link_libraries(mmltk_controller_browser_schema INTERFACE
-    mmltk::common::types mmltk::controller::contracts
-    mmltk::controller::visual_contract mmltk::frameworks::reflection
+    mmltk::common::types mmltk::frameworks::reflection
     mmltk::frameworks::serialization)
+mmltk_link_declarations(mmltk_controller_browser_schema INTERFACE
+    mmltk::controller::contracts mmltk::controller::visual_contract)
 mmltk_register_header_isolation(mmltk_controller_browser_schema)
 
 add_library(mmltk_controller_browser_protocol_v17 STATIC)
@@ -143,6 +144,7 @@ mmltk_register_private_headers(
 target_link_libraries(
     mmltk_controller_browser_protocol_v17_fixture
     PRIVATE
+        mmltk::backend::models::rfdetr::contract
         mmltk::controller::application_systems_projection
         mmltk::controller::browser::protocol_v17
         mmltk::frameworks::serialization)

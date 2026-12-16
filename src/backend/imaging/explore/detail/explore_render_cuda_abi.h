@@ -39,9 +39,9 @@ struct ExploreRenderCardDescriptorAbi final {
  std::uint32_t annotation_offset = 0U;
  std::uint32_t annotation_count = 0U;
  std::uint32_t compiled_index = 0U;
- std::uint32_t donor_index{},donor_ordinal{};
- bool transformed{},has_paste{},paste_masked{},flip{};
- float forward[6]{1,0,0,0,1,0},paste_inverse[6]{1,0,0,0,1,0};
+ std::uint32_t donor_index{}, donor_ordinal{};
+ bool transformed{}, has_paste{}, paste_masked{}, flip{};
+ float forward[6]{1, 0, 0, 0, 1, 0}, paste_inverse[6]{1, 0, 0, 0, 1, 0};
  std::uint8_t selected = 0U;
  std::uint8_t placeholder = 0U;
  std::uint8_t reserved[2U]{};
@@ -71,10 +71,10 @@ struct CompiledAnnotationOutput final {
  ExploreRenderAnnotationDescriptorAbi* annotation{};
  data::RLEPair* runs{};
  data::PackedKeypoint* joints{};
- std::uint32_t card{},run_offset{},run_count{},joint_offset{};
+ std::uint32_t card{}, run_offset{}, run_count{}, joint_offset{};
 };
-[[nodiscard]] cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection&,CompiledAnnotationOutput,cudaStream_t);
-[[nodiscard]] cudaError_t project_compiled_edges_cuda(const data::SemanticSlice&,unsigned category,unsigned count,ExploreRenderEdgeAbi*,cudaStream_t);
+[[nodiscard]] cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection&, CompiledAnnotationOutput, cudaStream_t);
+[[nodiscard]] cudaError_t project_compiled_edges_cuda(const data::SemanticSlice&, unsigned category, unsigned count, ExploreRenderEdgeAbi*, cudaStream_t);
 struct ExploreRenderClassDescriptorAbi final {
  std::uint32_t edge_offset = 0, edge_count = 0;
  std::uint8_t color[3U]{255U, 0U, 0U};

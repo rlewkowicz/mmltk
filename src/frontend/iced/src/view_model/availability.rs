@@ -465,12 +465,9 @@ impl ApplicationModel {
 
     pub(crate) fn live_undo_available(&self) -> bool {
         self.live_crop_available(crate::generated::LiveCaptureMode::Processing)
-            && self
-                .live_snapshot
-                .as_ref()
-                .is_some_and(|state| {
-                    state.capture.croprefusal.is_none() && state.capture.previouscrop.is_some()
-                })
+            && self.live_snapshot.as_ref().is_some_and(|state| {
+                state.capture.croprefusal.is_none() && state.capture.previouscrop.is_some()
+            })
     }
 
     pub(crate) fn live_cancel_available(&self) -> bool {
@@ -751,20 +748,33 @@ mod tests {
 
     #[test]
     fn generated_crop_refusal_preserves_absence_and_the_reason_byte_limit() {
-        use crate::application_codec::{FromApplicationValue, IntoApplicationValue, Value, object, take_field};
+        use crate::application_codec::{
+            FromApplicationValue, IntoApplicationValue, Value, object, take_field,
+        };
         use crate::generated::LiveCaptureFacts;
 
         let mut capture = screen_editing().capture;
         let mut fields = object(capture.clone().into_application_value()).unwrap();
-        assert_eq!(take_field(&mut fields, "crop_refusal").unwrap(), Value::Null);
-        assert_eq!(LiveCaptureFacts::from_application_value(Value::Object(fields)).unwrap(), capture);
+        assert_eq!(
+            take_field(&mut fields, "crop_refusal").unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            LiveCaptureFacts::from_application_value(Value::Object(fields)).unwrap(),
+            capture
+        );
         for reason in [None, Some(String::new()), Some("é".repeat(128))] {
             capture.croprefusal = reason;
             let wire = capture.clone().into_application_transport_value();
-            assert_eq!(LiveCaptureFacts::from_application_transport_value(wire).unwrap(), capture);
+            assert_eq!(
+                LiveCaptureFacts::from_application_transport_value(wire).unwrap(),
+                capture
+            );
         }
         capture.croprefusal.as_mut().unwrap().push('!');
-        assert!(LiveCaptureFacts::from_application_value(capture.into_application_value()).is_err());
+        assert!(
+            LiveCaptureFacts::from_application_value(capture.into_application_value()).is_err()
+        );
     }
 
     #[test]

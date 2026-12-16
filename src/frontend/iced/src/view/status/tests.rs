@@ -69,11 +69,11 @@ fn only_visible_controls_participate_in_status_traversal() {
     notices.terminal(Origin::Provider, 0, 1, || Some(failure("one")));
     let id = notices.latest().unwrap().id;
     component.sync(&notices);
-    assert!(
-        component
-            .controls(Surface::Page)
-            .eq([Control::Trigger, Control::SystemInfo, Control::Settings])
-    );
+    assert!(component.controls(Surface::Page).eq([
+        Control::Trigger,
+        Control::SystemInfo,
+        Control::Settings
+    ]));
     for surface in [Surface::FileDialog, Surface::Settings, Surface::Reset] {
         assert!(component.controls(surface).eq([Control::Trigger]));
         assert!(!component.contains_control(surface, Control::Settings));
@@ -92,11 +92,11 @@ fn only_visible_controls_participate_in_status_traversal() {
     assert_eq!(component.traverse(true), Control::Dismiss(id));
     notices.dismiss(id);
     component.close();
-    assert!(
-        component
-            .controls(Surface::Page)
-            .eq([Control::Trigger, Control::SystemInfo, Control::Settings])
-    );
+    assert!(component.controls(Surface::Page).eq([
+        Control::Trigger,
+        Control::SystemInfo,
+        Control::Settings
+    ]));
 }
 
 #[test]

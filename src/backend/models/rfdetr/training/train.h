@@ -31,6 +31,6 @@ struct TrainRunResult {
 };
 [[nodiscard]] TrainRequest finalize_train_request(TrainRequest request);
 // Optional evidence is borrowed only for this synchronous call.
-TrainRunResult run_training(const TrainRequest& request, std::function_ref<std::stop_token()> deployment_stop = [] { return std::stop_token{}; }, TrainingRunObservation* observation=nullptr);
+TrainRunResult run_training(const TrainRequest& request, std::function_ref<std::stop_token()> deployment_stop = [] { return std::stop_token{}; }, TrainingRunObservation* observation = nullptr);
 void print_training_summary(const TrainRequest& request, const TrainRunResult& result);
 }  // namespace mmltk::backend::models::rfdetr

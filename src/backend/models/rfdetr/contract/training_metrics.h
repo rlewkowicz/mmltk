@@ -159,7 +159,7 @@ struct TrainingDatasetLimits final {
  bool automatic = false;
 };
 MMLTK_REFLECT_FIELDS(TrainingDatasetLimits)
-struct TrainingExecutionFacts final: TrainingBatchGrant {
+struct TrainingExecutionFacts final : TrainingBatchGrant {
  bool operator==(const TrainingExecutionFacts&) const = default;
  ExecutionFacts training;
  ExecutionFacts validation;

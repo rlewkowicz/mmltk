@@ -48,21 +48,18 @@ void validate_training_configuration(const TrainRequest& request) {
 std::span<const int> training_devices(const TrainRequest& request) noexcept {
  if (!request.worker_devices.empty()) return request.worker_devices;
  if (!request.device_ids.empty()) return request.device_ids;
- return {&request.device_id,1U};
+ return {&request.device_id, 1U};
 }
-TrainingWorkerRole::TrainingWorkerRole(const TrainRequest& request, int rank)
- : rank_(rank), per_card_(request.worker_devices.empty() ? 1 : kWorkersPerCard) {
+TrainingWorkerRole::TrainingWorkerRole(const TrainRequest& request, int rank) : rank_(rank), per_card_(request.worker_devices.empty() ? 1 : kWorkersPerCard) {
  // Rank requests retain membership and any explicit worker order. Their
  // physical device selection and NUMA overrides were cleared at launch.
  const auto devices = training_devices(request);
- if (devices.size() > kMaximumTrainingDevices || !frameworks::reflection::enum_contains(request.transport))
-  throw std::invalid_argument("invalid training device set or transport");
+ if (devices.size() > kMaximumTrainingDevices || !frameworks::reflection::enum_contains(request.transport)) throw std::invalid_argument("invalid training device set or transport");
  world_ = request.distributed_worker ? request.distributed_world_size : static_cast<int>(devices.size());
  if (rank < 0 || rank >= world_ || world_ > static_cast<int>(kMaximumTrainingDevices) ||
      (request.distributed_worker && (world_ < 2 || request.distributed_rank < 0 || request.distributed_rank >= world_)))
   throw std::invalid_argument("inconsistent training worker coordinates");
- if (!request.worker_plan.empty() && request.worker_plan.size() != static_cast<std::size_t>(world_))
-  throw std::invalid_argument("incomplete worker placement");
+ if (!request.worker_plan.empty() && request.worker_plan.size() != static_cast<std::size_t>(world_)) throw std::invalid_argument("incomplete worker placement");
  if (paired() && (world_ != kPublicationCards * kWorkersPerCard || request.worker_devices.size() != static_cast<std::size_t>(world_) ||
                   (!request.distributed_worker && request.device_ids.size() != kPublicationCards)))
   throw std::invalid_argument("the worker hierarchy requires two workers per selected GPU");
@@ -80,9 +77,7 @@ std::optional<TrainingWorkerRole::Communicator> TrainingWorkerRole::communicator
  if (local_rank() != 0) return {};
  return Communicator{card(), card_count()};
 }
-bool requires_training_grant(const TrainRequest& request) {
- return !request.worker_devices.empty() || static_cast<const TrainingBatchPolicy&>(request)!=TrainingBatchPolicy{};
-}
+bool requires_training_grant(const TrainRequest& request) { return !request.worker_devices.empty() || static_cast<const TrainingBatchPolicy&>(request) != TrainingBatchPolicy{}; }
 int training_execution_lanes(const TrainRequest& request) {
  const TrainingWorkerRole role(request, request.distributed_rank);
  if (request.lanes < 1 || request.execution_lanes < 0 || request.execution_lanes > request.lanes || request.desktop_reserve_mib < 0)
@@ -93,8 +88,7 @@ TrainingBatchPartition::TrainingBatchPartition(const TrainRequest& request) : ro
  const auto world = static_cast<std::size_t>(role_.world_size());
  const auto& caps = request.rank_caps;
  const auto& manual = request.rank_batches;
- if (!request.batch_size || request.batch_size > std::numeric_limits<int>::max() ||
-     (!manual.empty() && manual.size() != world) || (!caps.empty() && caps.size() != world) ||
+ if (!request.batch_size || request.batch_size > std::numeric_limits<int>::max() || (!manual.empty() && manual.size() != world) || (!caps.empty() && caps.size() != world) ||
      std::ranges::any_of(caps, [](int n) { return n < 0; }))
   throw std::invalid_argument("training requires a positive global batch and one nonnegative count or cap per worker");
  const int batch = static_cast<int>(request.batch_size);

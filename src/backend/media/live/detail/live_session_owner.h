@@ -137,7 +137,7 @@ private:
   gpu::TerminalCudaRetirementOwner retirement{1};
   std::unique_ptr<ScreenFrameTransfer> transfer;
   std::unique_ptr<capture::ScreenCaptureSession> screen;
-  bool desktop_qualification{},desktop_bound{};
+  bool desktop_qualification{}, desktop_bound{};
   std::string desktop_refusal;
   LiveRegion region;
   std::unique_ptr<Processing> preview, cropped;

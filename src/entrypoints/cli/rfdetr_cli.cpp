@@ -107,7 +107,7 @@ void finalize_compile_request(CompileCliRequest& request) {
 using mmltk::entrypoints::cli::CliSignalScope;
 void run_compile(const CompileCliRequest& request) {
  CliSignalScope signal_scope;
- const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signal_scope);
+ const auto stop = mmltk::common::concurrency::CancellationObservation::Borrow(signal_scope);
  if (request.benchmark_resolution != 0) {
   data::BenchmarkCompilerConfig config;
   config.layout = request.layout;
@@ -152,11 +152,11 @@ void run_compile(const CompileCliRequest& request) {
  config.cuda_mask_batch_size = request.cuda_mask_batch_size;
  config.cuda_device_id = request.cuda_device_id;
  const auto plan = data::DatasetCompiler::prepare(config, {"train", "val"}, stop);
- const bool joint=plan.config.layout.format==data::CompileFormat::Tensor13;
- const auto group=joint?plan.splits.size():1U;
- for (std::size_t split_index=0;split_index<plan.splits.size();split_index+=group) {
+ const bool joint = plan.config.layout.format == data::CompileFormat::Tensor13;
+ const auto group = joint ? plan.splits.size() : 1U;
+ for (std::size_t split_index = 0; split_index < plan.splits.size(); split_index += group) {
   std::size_t completed = 0U;
-  spdmon::ProgressBar bar(joint?"compile train + val":"compile "+plan.splits[split_index].split,0U,joint?"steps":"img");
+  spdmon::ProgressBar bar(joint ? "compile train + val" : "compile " + plan.splits[split_index].split, 0U, joint ? "steps" : "img");
   struct ProgressState final {
    std::size_t* completed;
    spdmon::ProgressBar* bar;
@@ -170,7 +170,7 @@ void run_compile(const CompileCliRequest& request) {
     *progress_state.completed = progress.done;
    }
   }}};
-  for (std::size_t i=0;i<group;++i) data::DatasetCompiler::compile(plan,split_index+i,&telemetry,stop);
+  for (std::size_t i = 0; i < group; ++i) data::DatasetCompiler::compile(plan, split_index + i, &telemetry, stop);
   bar.close();
  }
 }
@@ -235,33 +235,32 @@ class DistributedTrainingProcess final {
 public:
  static int Run(TrainRequest request, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession& sources) {
   CliSignalScope cancellation;
-  std::stop_callback lost(sources.parent_loss(),[]{request_cli_cancel(SIGTERM);});
+  std::stop_callback lost(sources.parent_loss(), [] { request_cli_cancel(SIGTERM); });
   rfdetr::bind_training_workers(request);
-  const auto& partitions=request.worker_plan;
-  auto channels=rfdetr::training_worker_channels(request);
+  const auto& partitions = request.worker_plan;
+  auto channels = rfdetr::training_worker_channels(request);
   const mmltk::frameworks::process::ArgvBuffer environment(rfdetr::training_rank_environment(request.transport));
   if (partitions.size() < 2U) throw std::logic_error("distributed training requires multiple partitions");
   const auto logging_config = logging::merge(logging::config_from_env("mmltk"), logging_options);
-  auto pattern=(std::filesystem::temp_directory_path()/"mmltk-rfdetr-XXXXXX").string();
-  if (!::mkdtemp(pattern.data())) throw std::system_error(errno,std::generic_category(),"create private training rendezvous");
+  auto pattern = (std::filesystem::temp_directory_path() / "mmltk-rfdetr-XXXXXX").string();
+  if (!::mkdtemp(pattern.data())) throw std::system_error(errno, std::generic_category(), "create private training rendezvous");
   struct Rendezvous {
    std::filesystem::path file;
    ~Rendezvous() {
     std::error_code error;
-    std::filesystem::remove(file,error);
-    std::filesystem::remove(file.parent_path(),error);
+    std::filesystem::remove(file, error);
+    std::filesystem::remove(file.parent_path(), error);
    }
-  } directory{std::filesystem::path(pattern)/"session.store"};
-  const auto& store=directory.file;
+  } directory{std::filesystem::path(pattern) / "session.store"};
+  const auto& store = directory.file;
   std::vector<mmltk::common::io::ScopedFd> descriptors(partitions.size());
   int sockets[2];
-  if (::socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK,0,sockets))
-   throw std::system_error(errno,std::generic_category(),"create training failure channel");
-  mmltk::common::io::ScopedFd reader(sockets[0]),sender(sockets[1]);
-  const auto reports=2*partitions.size();
-  std::vector<pollfd> events(reports+2,{-1,POLLIN,0});
-  events[reports].fd=reader.get();
-  events.back().fd=cancellation.descriptor();
+  if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockets)) throw std::system_error(errno, std::generic_category(), "create training failure channel");
+  mmltk::common::io::ScopedFd reader(sockets[0]), sender(sockets[1]);
+  const auto reports = 2 * partitions.size();
+  std::vector<pollfd> events(reports + 2, {-1, POLLIN, 0});
+  events[reports].fd = reader.get();
+  events.back().fd = cancellation.descriptor();
   std::vector<pid_t> children;
   children.reserve(partitions.size());
   std::vector<gpu::DeviceDmaChild> controls;
@@ -279,9 +278,9 @@ public:
     }
     append_logging_arguments(arguments, worker_logging);
     arguments.insert(arguments.begin(), mmltk::common::system::runtime_paths::current_executable_path().string());
-    mmltk::common::io::ScopedFd report(::fcntl(sender.get(),F_DUPFD_CLOEXEC,3));
-    if (report.get()<0) throw std::system_error(errno,std::generic_category(),"duplicate training result channel");
-    auto control = sources.PrepareChild(arguments,std::move(channels.at(partition.rank)),std::move(report));
+    mmltk::common::io::ScopedFd report(::fcntl(sender.get(), F_DUPFD_CLOEXEC, 3));
+    if (report.get() < 0) throw std::system_error(errno, std::generic_category(), "duplicate training result channel");
+    auto control = sources.PrepareChild(arguments, std::move(channels.at(partition.rank)), std::move(report));
     const mmltk::frameworks::process::ArgvBuffer argv(std::move(arguments));
     posix_spawn_file_actions_t actions;
     int error = ::posix_spawn_file_actions_init(&actions);
@@ -295,126 +294,129 @@ public:
     children.push_back(pid);
     control.Attach(pid);
     controls.push_back(std::move(control));
-    const int descriptor_fd=static_cast<int>(::syscall(SYS_pidfd_open,pid,0));
-    if (descriptor_fd<0) throw std::system_error(errno,std::generic_category(),"monitor training worker");
+    const int descriptor_fd = static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+    if (descriptor_fd < 0) throw std::system_error(errno, std::generic_category(), "monitor training worker");
     descriptors[partition.rank].reset(descriptor_fd);
-    events[partition.rank].fd=descriptor_fd;
-    events[partitions.size()+partition.rank].fd=controls.back().failure_fd();
+    events[partition.rank].fd = descriptor_fd;
+    events[partitions.size() + partition.rank].fd = controls.back().failure_fd();
    }
    struct RankExit final {
-    bool term_sent{},kill_sent{},retired{};
-    int signal{},code{};
-    bool induced() const noexcept {return (signal==SIGTERM && term_sent) || (signal==SIGKILL && kill_sent);}
+    bool term_sent{}, kill_sent{}, retired{};
+    int signal{}, code{};
+    bool induced() const noexcept { return (signal == SIGTERM && term_sent) || (signal == SIGKILL && kill_sent); }
    };
    std::vector<RankExit> exits(children.size());
-   const auto terminate=[&](int signal) {
-    for (std::size_t i=0;i<children.size();++i) {
+   const auto terminate = [&](int signal) {
+    for (std::size_t i = 0; i < children.size(); ++i) {
      // A pidfd already ready in this poll belongs to an independent exit.
-     if (children[i]<=0 || events[i].revents || ::kill(children[i],signal)!=0) continue;
-     (signal==SIGTERM?exits[i].term_sent:exits[i].kill_sent)=true;
+     if (children[i] <= 0 || events[i].revents || ::kill(children[i], signal) != 0) continue;
+     (signal == SIGTERM ? exits[i].term_sent : exits[i].kill_sent) = true;
     }
    };
-   int result=0;
-   bool cancelled=false;
+   int result = 0;
+   bool cancelled = false;
    std::optional<rfdetr::TrainingFailure> retained;
    std::string failure;
-   std::size_t remaining=children.size();
+   std::size_t remaining = children.size();
    std::optional<std::chrono::steady_clock::time_point> deadline;
-   const auto stop=[&](int cause,bool aborting=false) {
+   const auto stop = [&](int cause, bool aborting = false) {
     if (result) return;
-    result=cause;
-    events.back().fd=-1;
+    result = cause;
+    events.back().fd = -1;
     // Leave room to reap and drain before the outer controller's default
     // five-second group escalation, even if progress exposed the cause first.
-    deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     if (!aborting) terminate(SIGTERM);
    };
    while (remaining) {
-    const auto timeout=deadline ? std::max(0,static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(*deadline-std::chrono::steady_clock::now()).count())) : -1;
-    const int ready=::poll(events.data(),events.size(),timeout);
-    if (ready<0 && errno==EINTR) continue;
-    if (ready<0) throw std::system_error(errno,std::generic_category(),"observe training workers");
+    const auto timeout = deadline ? std::max(0, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count())) : -1;
+    const int ready = ::poll(events.data(), events.size(), timeout);
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready < 0) throw std::system_error(errno, std::generic_category(), "observe training workers");
     if (!ready) {
      terminate(SIGKILL);
      deadline.reset();
      continue;
     }
     if (!retained && events[reports].revents) {
-     retained=rfdetr::receive_training_failure(reader.get());
+     retained = rfdetr::receive_training_failure(reader.get());
      if (retained) {
-      events[reports].fd=-1;
+      events[reports].fd = -1;
       // The originating rank has already entered the abort path. Allow
       // rank zero to persist the agreed failure while bounding sibling exit.
-      stop(1,true);
+      stop(1, true);
      }
     }
     if (events.back().revents) {
      if (sources.parent_loss().stop_requested()) {
-      failure="training launcher lost the application owner";
+      failure = "training launcher lost the application owner";
       stop(1);
      } else {
-      cancelled=!result;
-      stop(128+SIGTERM);
+      cancelled = !result;
+      stop(128 + SIGTERM);
      }
     }
-    for(std::size_t i=0;i<children.size();++i) {
-     auto& release=events[partitions.size()+i];
-     if (children[i]>0 && release.revents) {
-      release.fd=-1;
+    for (std::size_t i = 0; i < children.size(); ++i) {
+     auto& release = events[partitions.size() + i];
+     if (children[i] > 0 && release.revents) {
+      release.fd = -1;
       if (!result) {
-       failure="training rank "+std::to_string(i)+" lost source control or failed to retire";
-       stop(1,true);
+       failure = "training rank " + std::to_string(i) + " lost source control or failed to retire";
+       stop(1, true);
       }
      }
-     if (children[i]<=0 || !events[i].revents) continue;
+     if (children[i] <= 0 || !events[i].revents) continue;
      int status{};
      pid_t done;
-     do {done=::waitpid(children[i],&status,0);} while(done<0 && errno==EINTR);
-     if (done<0) throw std::system_error(errno,std::generic_category(),"reap training worker");
-     children[i]=-1;
-     release.fd=events[i].fd=-1;
+     do { done = ::waitpid(children[i], &status, 0); } while (done < 0 && errno == EINTR);
+     if (done < 0) throw std::system_error(errno, std::generic_category(), "reap training worker");
+     children[i] = -1;
+     release.fd = events[i].fd = -1;
      --remaining;
-     auto& terminal=exits[i];
-     terminal.retired=controls[i].Retired();
-     terminal.signal=WIFSIGNALED(status)?WTERMSIG(status):0;
-     terminal.code=terminal.signal?128+terminal.signal:WEXITSTATUS(status);
+     auto& terminal = exits[i];
+     terminal.retired = controls[i].Retired();
+     terminal.signal = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+     terminal.code = terminal.signal ? 128 + terminal.signal : WEXITSTATUS(status);
      // A dying rank cannot necessarily report. Let the remaining ranks
      // send their agreed detail through the bounded drain in either order.
-     if (terminal.code || !terminal.retired) stop(terminal.code?terminal.code:1,true);
+     if (terminal.code || !terminal.retired) stop(terminal.code ? terminal.code : 1, true);
     }
    }
-   if (!retained) retained=rfdetr::receive_training_failure(reader.get());
+   if (!retained) retained = rfdetr::receive_training_failure(reader.get());
    std::string evidence;
-   bool unexpected_signal=false;
-   for (std::size_t i=0;i<exits.size();++i) {
-    const auto& terminal=exits[i];
+   bool unexpected_signal = false;
+   for (std::size_t i = 0; i < exits.size(); ++i) {
+    const auto& terminal = exits[i];
     if (terminal.induced() || (!terminal.code && terminal.retired)) continue;
-    unexpected_signal|=terminal.signal!=0;
-    if (!evidence.empty()) evidence+=", ";
-    evidence+="rank "+std::to_string(i);
-    evidence+=terminal.signal?" signal "+std::to_string(terminal.signal):" exit "+std::to_string(terminal.code);
-    evidence+=terminal.retired?" released":" unreleased";
+    unexpected_signal |= terminal.signal != 0;
+    if (!evidence.empty()) evidence += ", ";
+    evidence += "rank " + std::to_string(i);
+    evidence += terminal.signal ? " signal " + std::to_string(terminal.signal) : " exit " + std::to_string(terminal.code);
+    evidence += terminal.retired ? " released" : " unreleased";
    }
-   if (cancelled && !unexpected_signal) return 128+SIGTERM;
-   if (retained) failure=std::move(retained->detail);
+   if (cancelled && !unexpected_signal) return 128 + SIGTERM;
+   if (retained) failure = std::move(retained->detail);
    if (!evidence.empty()) {
     // At most 16 compact rank records leave room for the original detail
     // within report_fatal's 800-byte field, even with every release missing.
-    if (!failure.empty()) evidence+=" | "+failure;
-    failure="training "+evidence;
+    if (!failure.empty()) evidence += " | " + failure;
+    failure = "training " + evidence;
    }
-   if (!failure.empty()) logging::report_fatal("training first cause",failure,std::nullopt,"rfdetr.cli");
-   return retained?1:result;
+   if (!failure.empty()) logging::report_fatal("training first cause", failure, std::nullopt, "rfdetr.cli");
+   return retained ? 1 : result;
   } catch (...) {
-   for (auto pid:children) if(pid>0) (void)::kill(pid,SIGKILL);
-   for (auto pid:children) if(pid>0) while (::waitpid(pid,nullptr,0)<0 && errno==EINTR) {}
+   for (auto pid : children)
+    if (pid > 0) (void)::kill(pid, SIGKILL);
+   for (auto pid : children)
+    if (pid > 0)
+     while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
    throw;
   }
  }
 };
-int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const std::span<const std::string_view> arguments, const bool help_requested, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession* sources) {
- if (!help_requested && !sources && descriptor.command != rfdetr::RfdetrCommand::Info && descriptor.command != rfdetr::RfdetrCommand::Train)
-  sources = &gpu::DeviceDmaSession::Application();
+int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const std::span<const std::string_view> arguments, const bool help_requested, const logging::CliOverrides& logging_options,
+ gpu::DeviceDmaSession* sources) {
+ if (!help_requested && !sources && descriptor.command != rfdetr::RfdetrCommand::Info && descriptor.command != rfdetr::RfdetrCommand::Train) sources = &gpu::DeviceDmaSession::Application();
  switch (descriptor.command) {
   case rfdetr::RfdetrCommand::Compile: {
    if (help_requested) {
@@ -516,9 +518,7 @@ int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const st
    }
    if (!request.distributed_worker && request.device_ids.size() > 1U) { return DistributedTrainingProcess::Run(request, logging_options, *sources); }
    std::optional<CliSignalScope> deployment_signals;
-   const auto result = rfdetr::run_training(request, [&] {
-    return deployment_signals.emplace().token();
-   });
+   const auto result = rfdetr::run_training(request, [&] { return deployment_signals.emplace().token(); });
    rfdetr::print_training_summary(request, result);
    return 0;
   }
@@ -573,13 +573,15 @@ int handle_rfdetr_cli(const std::span<const std::string_view> arguments, const l
   // The session's rank-zero terminal owns the already-claimed first cause.
   return 1;
  } catch (const std::exception& error) {
-  if (sources && sources->result_descriptor()>=0)
-   rfdetr::relay_training_failure(sources->result_descriptor(),{"",0,1,std::string(error.what()).substr(0,65536)});
-  else logging::report_fatal("mmltk rfdetr error", error.what(), std::nullopt, "rfdetr.cli");
+  if (sources && sources->result_descriptor() >= 0)
+   rfdetr::relay_training_failure(sources->result_descriptor(), {"", 0, 1, std::string(error.what()).substr(0, 65536)});
+  else
+   logging::report_fatal("mmltk rfdetr error", error.what(), std::nullopt, "rfdetr.cli");
  } catch (...) {
-  if (sources && sources->result_descriptor()>=0)
-   rfdetr::relay_training_failure(sources->result_descriptor(),{"",0,1,"unknown training worker exception"});
-  else logging::report_fatal("mmltk rfdetr error", "unknown exception", std::nullopt, "rfdetr.cli");
+  if (sources && sources->result_descriptor() >= 0)
+   rfdetr::relay_training_failure(sources->result_descriptor(), {"", 0, 1, "unknown training worker exception"});
+  else
+   logging::report_fatal("mmltk rfdetr error", "unknown exception", std::nullopt, "rfdetr.cli");
  }
  return 1;
 }

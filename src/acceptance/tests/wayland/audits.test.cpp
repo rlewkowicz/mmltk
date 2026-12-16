@@ -123,9 +123,9 @@ TEST_CASE("Packaged selector settings reload the saved model and exact crop plac
    CHECK(std::cmp_equal(live.request.resolution, artifact == generated ? rf::model_presets().front().resolution : 64));
    CHECK(model.at("resolution") == live.request.resolution);
    CHECK(model.at("queries") == (artifact == generated ? 300 : 6));
-   const auto expected=count==1 ? std::vector{media::LiveCropPlacement{0,0,media::kDefaultLiveCrop}} :
-      std::vector<media::LiveCropPlacement>{{0,0,{256,256}},{-256,0,{256,256}},{256,0,{256,256}}};
-   CHECK(live.capture_regions==expected);
+   const auto expected =
+    count == 1 ? std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}} : std::vector<media::LiveCropPlacement>{{0, 0, {256, 256}}, {-256, 0, {256, 256}}, {256, 0, {256, 256}}};
+   CHECK(live.capture_regions == expected);
   }
  }
 }
@@ -183,14 +183,14 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
   timing.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
   timing.close();
  }
- using Gpu=backend::media::live::performance::GpuMeasurement;
- const auto companion=path.string()+".gpu";
- REQUIRE(std::filesystem::file_size(companion)==sizeof(Gpu));
+ using Gpu = backend::media::live::performance::GpuMeasurement;
+ const auto companion = path.string() + ".gpu";
+ REQUIRE(std::filesystem::file_size(companion) == sizeof(Gpu));
  {
-  auto gpu=measurement_file(companion);
+  auto gpu = measurement_file(companion);
   std::uint64_t version{};
-  gpu.read(reinterpret_cast<char*>(&version),sizeof(version));
-  REQUIRE(version==Gpu::signature);
+  gpu.read(reinterpret_cast<char*>(&version), sizeof(version));
+  REQUIRE(version == Gpu::signature);
  }
  using Analysis = backend::media::live::performance::AnalysisMeasurement;
  const auto coverage = measured ? GENERATE(0U, 1U, 9U) : 0U;
@@ -205,19 +205,19 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
   const bool attached = true;
   sidecar.seekp(offsetof(Analysis, attached));
   sidecar.write(reinterpret_cast<const char*>(&attached), sizeof(attached));
-  auto owned=std::make_unique<Analysis::Window>();
-  auto& window=*owned;
+  auto owned = std::make_unique<Analysis::Window>();
+  auto& window = *owned;
   const Analysis::Treatment treatment{.session = 7, .model = 3, .count = 1};
-  const backend::media::capture::SourceArrival arrival{7,1,100,90};
+  const backend::media::capture::SourceArrival arrival{7, 1, 100, 90};
   window.arrivals.add(arrival);
-  window.ready.add({arrival,80,101});
-  window.settled.add({{arrival,3,111},115});
-  window.physical.add({arrival,120,42,111,147,74,false,3,7,1,51});
-  window.physical.add({arrival,120,42,111,130,72,true,3,7,1,51});
-  window.physical.add({arrival,120,42,111,135,73,false,3,7,1,51});
-  Analysis::Window::Release sample{.arrival=arrival,.revision=42,.settled=140,.allocation=14,.model=3,.composition=125,.device=2,.transfer=7,.publication=51};
+  window.ready.add({arrival, 80, 101});
+  window.settled.add({{arrival, 3, 111}, 115});
+  window.physical.add({arrival, 120, 42, 111, 147, 74, false, 3, 7, 1, 51});
+  window.physical.add({arrival, 120, 42, 111, 130, 72, true, 3, 7, 1, 51});
+  window.physical.add({arrival, 120, 42, 111, 135, 73, false, 3, 7, 1, 51});
+  Analysis::Window::Release sample{.arrival = arrival, .revision = 42, .settled = 140, .allocation = 14, .model = 3, .composition = 125, .device = 2, .transfer = 7, .publication = 51};
   window.releases.add(sample);
-  sample.settled=129;
+  sample.settled = 129;
   window.submissions.add(sample);
   window.observe(treatment, {7, 1, 100}, 111, 115, true);
   window.observe(treatment, {7, 1, 100}, 131, 135, true);  // Stationary source inferred again.
@@ -266,7 +266,7 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
    write(sidecar, offset + 8, std::uint64_t{20 + slot});
   }
   // Write an original analysis crop at the physical mapping, window, and treatment offsets.
-  static_assert(offsetof(Analysis::Window,treatment)==3932632 && offsetof(Analysis::Treatment,crops)==88);
+  static_assert(offsetof(Analysis::Window, treatment) == 3932632 && offsetof(Analysis::Treatment, crops) == 88);
   constexpr std::streamoff crop = 16 + 3932632 + 88;
   write(sidecar, crop, std::array<std::uint32_t, 4>{5, 8, 320, 192});
   write(sidecar, crop + 16, "Bounded");
@@ -300,20 +300,20 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
   CHECK(a.at("crops") == Json::array({expected_crop}));
   CHECK(a.at("readback_submission").at("p50_ns") == 24);
   CHECK(a.at("readback_physical_settlement").at("p50_ns") == 25);
-  const auto& correlated=a.at("source_to_display");
-  CHECK(correlated.at("unique_sources")==1);
-  CHECK(correlated.at("repeats")==1);
-  CHECK(correlated.at("overflow")==true);
-  CHECK(correlated.at("budget_pass")==false);
-  const auto& observation=correlated.at("frames").front();
-  CHECK(observation.at("source_origin_ns")==80);
-  CHECK(observation.at("first_ingress_ns")==90);
-  CHECK(observation.at("validated_ns")==100);
-  CHECK(observation.at("external_release_ns")==140);
-  CHECK(observation.at("estimated_ns")==130);
-  CHECK(observation.at("confirmed_ns")==135);
-  CHECK(observation.at("latency_ns")==45);
-  CHECK(observation.at("analyzed_latency_ns")==45);
+  const auto& correlated = a.at("source_to_display");
+  CHECK(correlated.at("unique_sources") == 1);
+  CHECK(correlated.at("repeats") == 1);
+  CHECK(correlated.at("overflow") == true);
+  CHECK(correlated.at("budget_pass") == false);
+  const auto& observation = correlated.at("frames").front();
+  CHECK(observation.at("source_origin_ns") == 80);
+  CHECK(observation.at("first_ingress_ns") == 90);
+  CHECK(observation.at("validated_ns") == 100);
+  CHECK(observation.at("external_release_ns") == 140);
+  CHECK(observation.at("estimated_ns") == 130);
+  CHECK(observation.at("confirmed_ns") == 135);
+  CHECK(observation.at("latency_ns") == 45);
+  CHECK(observation.at("analyzed_latency_ns") == 45);
   const auto& joined = a.at("matched_provider_commits");
   if (coverage == 9) {
    CHECK(joined.at("scope").is_null());
@@ -373,167 +373,168 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
  CHECK(report.at(1).at("native").is_null());
  CHECK(report.at(1).at("display_evidence").is_null());
 }
-TEST_CASE("Physical evidence pairs preview and analyzed revisions with independent transfers","[workspace][audit][performance]") {
- namespace perf=backend::media::live::performance;
- using Window=perf::AnalysisMeasurement::Window;
- auto measurement=std::make_unique<Window>();
- auto interval=std::make_unique<perf::LiveMeasurement::Window>();
- interval->observe_route({.width=1280,.height=720});
- interval->observe_route({.width=1920,.height=1080});
+TEST_CASE("Physical evidence pairs preview and analyzed revisions with independent transfers", "[workspace][audit][performance]") {
+ namespace perf = backend::media::live::performance;
+ using Window = perf::AnalysisMeasurement::Window;
+ auto measurement = std::make_unique<Window>();
+ auto interval = std::make_unique<perf::LiveMeasurement::Window>();
+ interval->observe_route({.width = 1280, .height = 720});
+ interval->observe_route({.width = 1920, .height = 1080});
  CHECK(interval->route_changed.load());
- CHECK(interval->route.width==1280);
- auto next=std::make_unique<perf::LiveMeasurement::Window>();
- next->observe_route({.width=1920,.height=1080});
+ CHECK(interval->route.width == 1280);
+ auto next = std::make_unique<perf::LiveMeasurement::Window>();
+ next->observe_route({.width = 1920, .height = 1080});
  CHECK_FALSE(next->route_changed.load());
- CHECK(next->route.width==1920);
- interval->begin_ns=10;
- interval->end_ns=1000;
- const backend::media::capture::SourceArrival arrival{7,1,100,90};
+ CHECK(next->route.width == 1920);
+ interval->begin_ns = 10;
+ interval->end_ns = 1000;
+ const backend::media::capture::SourceArrival arrival{7, 1, 100, 90};
  measurement->arrivals.add(arrival);
- measurement->ready.add({arrival,80,101});
- measurement->settled.add({{arrival,3,111},115});
- measurement->physical.add({arrival,105,40,0,113,72,false,0,7,1,50});
- measurement->physical.add({arrival,120,42,111,135,73,false,3,7,1,51});
- Window::Release preview{.arrival=arrival,.revision=40,.settled=118,.allocation=13,.composition=110,.device=2,.transfer=6,.publication=50};
+ measurement->ready.add({arrival, 80, 101});
+ measurement->settled.add({{arrival, 3, 111}, 115});
+ measurement->physical.add({arrival, 105, 40, 0, 113, 72, false, 0, 7, 1, 50});
+ measurement->physical.add({arrival, 120, 42, 111, 135, 73, false, 3, 7, 1, 51});
+ Window::Release preview{.arrival = arrival, .revision = 40, .settled = 118, .allocation = 13, .composition = 110, .device = 2, .transfer = 6, .publication = 50};
  measurement->releases.add(preview);
- preview.settled=112;
+ preview.settled = 112;
  measurement->submissions.add(preview);
- Window::Release analyzed{.arrival=arrival,.revision=42,.settled=140,.allocation=14,.model=3,.composition=125,.device=2,.transfer=7,.publication=51};
- auto submitted=analyzed;
- submitted.settled=129;
+ Window::Release analyzed{.arrival = arrival, .revision = 42, .settled = 140, .allocation = 14, .model = 3, .composition = 125, .device = 2, .transfer = 7, .publication = 51};
+ auto submitted = analyzed;
+ submitted.settled = 129;
  measurement->submissions.add(submitted);
- auto another=analyzed;
- another.publication=52;
- another.transfer=8;
- another.settled=137;
+ auto another = analyzed;
+ another.publication = 52;
+ another.transfer = 8;
+ another.settled = 137;
  measurement->submissions.add(another);
- another.settled=1100;
+ another.settled = 1100;
  measurement->releases.add(another);
- measurement->physical.add({arrival,120,42,111,146,75,false,3,7,1,52});
- measurement->physical.add({arrival,120,42,111,147,75,false,3,7,1,52});
- const auto fault=GENERATE("none","missing","stale","duplicate","wrong model","lost clock","wrong allocation","wrong transfer","wrong sample revision","wrong incarnation");
- const auto mode=std::string_view(fault);
+ measurement->physical.add({arrival, 120, 42, 111, 146, 75, false, 3, 7, 1, 52});
+ measurement->physical.add({arrival, 120, 42, 111, 147, 75, false, 3, 7, 1, 52});
+ const auto fault = GENERATE("none", "missing", "stale", "duplicate", "wrong model", "lost clock", "wrong allocation", "wrong transfer", "wrong sample revision", "wrong incarnation");
+ const auto mode = std::string_view(fault);
  CAPTURE(mode);
- if (mode=="stale") --analyzed.revision;
- if (mode=="wrong model") ++analyzed.model;
- if (mode=="wrong allocation") ++analyzed.allocation;
- if (mode=="wrong transfer") analyzed.transfer=9;
- if (mode=="wrong sample revision") ++analyzed.sampled_revision;
- if (mode=="wrong incarnation") ++analyzed.device;
- if (mode=="lost clock") analyzed.composition=0;
- if (mode!="missing") measurement->releases.add(analyzed);
- if (mode=="duplicate") measurement->releases.add(analyzed);
- const auto result=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
- const auto& frame=result.at("frames").front();
- CHECK(frame.at("external_release_ns")==118);
+ if (mode == "stale") --analyzed.revision;
+ if (mode == "wrong model") ++analyzed.model;
+ if (mode == "wrong allocation") ++analyzed.allocation;
+ if (mode == "wrong transfer") analyzed.transfer = 9;
+ if (mode == "wrong sample revision") ++analyzed.sampled_revision;
+ if (mode == "wrong incarnation") ++analyzed.device;
+ if (mode == "lost clock") analyzed.composition = 0;
+ if (mode != "missing") measurement->releases.add(analyzed);
+ if (mode == "duplicate") measurement->releases.add(analyzed);
+ const auto result = PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
+ const auto& frame = result.at("frames").front();
+ CHECK(frame.at("external_release_ns") == 118);
  CHECK(frame.at("detector_end_estimated").is_null());
  CHECK(frame.at("newer_at_detector_estimated").is_null());
- CHECK(frame.at("composition_ns")==110);
- CHECK(frame.at("analyzed_revision")==42);
- CHECK(result.at("coverage_complete")==bool(mode=="none"));
- if (mode=="none") {
-  CHECK(frame.at("analyzed_transfer")==7);
-  CHECK(frame.at("analyzed_release_ns")==140);
-  CHECK(frame.at("analyzed_composition_ns")==125);
-  measurement->physical.entries[1].stamp=1200;
-  measurement->physical.entries[2].stamp=1201;
-  measurement->physical.entries[3].stamp=1202;
-  const auto censored=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
+ CHECK(frame.at("composition_ns") == 110);
+ CHECK(frame.at("analyzed_revision") == 42);
+ CHECK(result.at("coverage_complete") == bool(mode == "none"));
+ if (mode == "none") {
+  CHECK(frame.at("analyzed_transfer") == 7);
+  CHECK(frame.at("analyzed_release_ns") == 140);
+  CHECK(frame.at("analyzed_composition_ns") == 125);
+  measurement->physical.entries[1].stamp = 1200;
+  measurement->physical.entries[2].stamp = 1201;
+  measurement->physical.entries[3].stamp = 1202;
+  const auto censored = PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
   CHECK(censored.at("frames").front().at("newer_at_analysis_display").is_null());
   CHECK_FALSE(censored.at("budget_pass").get<bool>());
-  measurement->trailing.add({7,2,1100,1090});
-  measurement->trailing.add({7,3,1100,1090});
-  measurement->trailing.add({8,1,1110,1100});
-  measurement->trailing.add({7,4,1300,1290});
-  const auto drained=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
-  CHECK(drained.at("frames").front().at("newer_at_analysis_display")==2);
-  CHECK(drained.at("newer_unknown")==0);
-  auto outcomes=std::make_unique<perf::SourceMeasurement::Window>();
-  const backend::media::capture::SourceArrival next_frame{7,2,200,175};
+  measurement->trailing.add({7, 2, 1100, 1090});
+  measurement->trailing.add({7, 3, 1100, 1090});
+  measurement->trailing.add({8, 1, 1110, 1100});
+  measurement->trailing.add({7, 4, 1300, 1290});
+  const auto drained = PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
+  CHECK(drained.at("frames").front().at("newer_at_analysis_display") == 2);
+  CHECK(drained.at("newer_unknown") == 0);
+  auto outcomes = std::make_unique<perf::SourceMeasurement::Window>();
+  const backend::media::capture::SourceArrival next_frame{7, 2, 200, 175};
   measurement->arrivals.add(next_frame);
-  measurement->ready.add({next_frame,170,210});
-  measurement->trailing.count=0;
-  measurement->trailing.add({7,3,1300,1290});
-  const auto joined=[&]{return PerformanceAudit::report_source_frames(*measurement,*interval,nullptr,outcomes.get());};
-  CHECK(joined().at("coverage_complete")==false);
-  outcomes->add({next_frame,perf::SourceDisposition::CancelledRetry});
-  CHECK(joined().at("coverage_complete")==false);
-  outcomes->add({next_frame,perf::SourceDisposition::PendingReplaced});
-  CHECK(joined().at("coverage_complete")==true);
-  CHECK(joined().at("superseded")==1);
-  CHECK(joined().at("newer_unknown")==0);
-  outcomes->entries[1].disposition=perf::SourceDisposition::ResultPressure;
-  CHECK(joined().at("coverage_complete")==false);
- } else CHECK(result.at("budget_pass")==false);
+  measurement->ready.add({next_frame, 170, 210});
+  measurement->trailing.count = 0;
+  measurement->trailing.add({7, 3, 1300, 1290});
+  const auto joined = [&] { return PerformanceAudit::report_source_frames(*measurement, *interval, nullptr, outcomes.get()); };
+  CHECK(joined().at("coverage_complete") == false);
+  outcomes->add({next_frame, perf::SourceDisposition::CancelledRetry});
+  CHECK(joined().at("coverage_complete") == false);
+  outcomes->add({next_frame, perf::SourceDisposition::PendingReplaced});
+  CHECK(joined().at("coverage_complete") == true);
+  CHECK(joined().at("superseded") == 1);
+  CHECK(joined().at("newer_unknown") == 0);
+  outcomes->entries[1].disposition = perf::SourceDisposition::ResultPressure;
+  CHECK(joined().at("coverage_complete") == false);
+ } else
+  CHECK(result.at("budget_pass") == false);
 }
-TEST_CASE("Live benchmark joins each provider and partitions every dispatch observation","[workspace][audit][performance]") {
- namespace live=backend::media::live;
- namespace perf=live::performance;
- using Qualification=live::LiveQualification;
- auto gpu=std::make_unique<perf::GpuMeasurement::Window>();
- auto measured=std::make_unique<perf::AnalysisMeasurement::Window>();
- const perf::AnalysisMeasurement::Treatment treatment{.session=7,.model=5,.installation=3,.count=1};
+TEST_CASE("Live benchmark joins each provider and partitions every dispatch observation", "[workspace][audit][performance]") {
+ namespace live = backend::media::live;
+ namespace perf = live::performance;
+ using Qualification = live::LiveQualification;
+ auto gpu = std::make_unique<perf::GpuMeasurement::Window>();
+ auto measured = std::make_unique<perf::AnalysisMeasurement::Window>();
+ const perf::AnalysisMeasurement::Treatment treatment{.session = 7, .model = 5, .installation = 3, .count = 1};
  enum class Mode { Qualified, Mixed, Identity, Settled, InvalidIssue, DuplicateTicket, Unsupported, Failed, Overflow, Resources, Slower, Ordinary };
- const auto mode=GENERATE(Mode::Qualified,Mode::Mixed,Mode::Identity,Mode::Settled,Mode::InvalidIssue,Mode::DuplicateTicket,Mode::Unsupported,Mode::Failed,Mode::Overflow,Mode::Resources,Mode::Slower,Mode::Ordinary);
- for (std::uint64_t ordinal=1;ordinal<=3;++ordinal) {
-  const backend::media::capture::SourceArrival arrival{7,ordinal,100*ordinal,100*ordinal-1};
-  measured->observe(treatment,arrival,arrival.monotonic_ns+20,arrival.monotonic_ns+30,true);
-  auto& frame=gpu->frames[gpu->count++];
-  frame.provider=measured->providers[ordinal-1];
+ const auto mode = GENERATE(Mode::Qualified, Mode::Mixed, Mode::Identity, Mode::Settled, Mode::InvalidIssue, Mode::DuplicateTicket, Mode::Unsupported, Mode::Failed, Mode::Overflow, Mode::Resources,
+  Mode::Slower, Mode::Ordinary);
+ for (std::uint64_t ordinal = 1; ordinal <= 3; ++ordinal) {
+  const backend::media::capture::SourceArrival arrival{7, ordinal, 100 * ordinal, 100 * ordinal - 1};
+  measured->observe(treatment, arrival, arrival.monotonic_ns + 20, arrival.monotonic_ns + 30, true);
+  auto& frame = gpu->frames[gpu->count++];
+  frame.provider = measured->providers[ordinal - 1];
   measured->arrivals.add(arrival);
   measured->settled.add(frame.provider);
-  frame.admission.observed=true;
-  frame.admission.sample_requested=true;
-  frame.admission.sample_ns=10*ordinal;
-  frame.admission.result_ns=20*ordinal;
-  frame.admission.arm_ns=30*ordinal;
-  frame.admission.forward_ns=40*ordinal;
-  frame.queue_ns=50*ordinal;
-  frame.submit_ns=60*ordinal;
-  frame.ready_to_dispatch_ns=70*ordinal;
-  frame.elapsed_ns=frame.crop_ns[0]=80*ordinal;
-  frame.crops=1;
-  frame.captured=mode!=Mode::Ordinary;
-  frame.settled=frame.captured ? ordinal : 0;
-  const bool unsupported=mode==Mode::Unsupported || mode==Mode::Ordinary;
-  frame.eligible=!unsupported && mode!=Mode::Failed;
-  frame.qualification=unsupported ? Qualification::Unsupported : mode==Mode::Failed ? Qualification::ParityFailure :
-                      mode==Mode::Slower ? Qualification::Slower : Qualification::Matched;
-  frame.inputs[0]=1024;
-  frame.input_bytes=884736;
-  if (frame.eligible && (mode!=Mode::Mixed || ordinal==1)) {
-   frame.ticket=ordinal;
-   frame.originated_at_source=true;
-   frame.issued=ordinal;
+  frame.admission.observed = true;
+  frame.admission.sample_requested = true;
+  frame.admission.sample_ns = 10 * ordinal;
+  frame.admission.result_ns = 20 * ordinal;
+  frame.admission.arm_ns = 30 * ordinal;
+  frame.admission.forward_ns = 40 * ordinal;
+  frame.queue_ns = 50 * ordinal;
+  frame.submit_ns = 60 * ordinal;
+  frame.ready_to_dispatch_ns = 70 * ordinal;
+  frame.elapsed_ns = frame.crop_ns[0] = 80 * ordinal;
+  frame.crops = 1;
+  frame.captured = mode != Mode::Ordinary;
+  frame.settled = frame.captured ? ordinal : 0;
+  const bool unsupported = mode == Mode::Unsupported || mode == Mode::Ordinary;
+  frame.eligible = !unsupported && mode != Mode::Failed;
+  frame.qualification = unsupported ? Qualification::Unsupported : mode == Mode::Failed ? Qualification::ParityFailure : mode == Mode::Slower ? Qualification::Slower : Qualification::Matched;
+  frame.inputs[0] = 1024;
+  frame.input_bytes = 884736;
+  if (frame.eligible && (mode != Mode::Mixed || ordinal == 1)) {
+   frame.ticket = ordinal;
+   frame.originated_at_source = true;
+   frame.issued = ordinal;
   }
-  gpu->decisions.add({frame.provider,90*ordinal});
+  gpu->decisions.add({frame.provider, 90 * ordinal});
  }
- if (mode==Mode::Overflow) gpu->count=gpu->frames.size()+1;
- if (mode==Mode::Identity) ++gpu->frames[1].provider.frame.arrival.ingress_ns;
- if (mode==Mode::Settled) ++gpu->frames[1].provider.settled;
- if (mode==Mode::InvalidIssue) ++gpu->frames[1].issued;
- if (mode==Mode::DuplicateTicket) gpu->frames[1].ticket = gpu->frames[0].ticket;
- if (mode==Mode::Resources) {
-  auto& activity=gpu->frames[1].admission.activity;
-  activity.count_registrations=1;
-  activity.input_allocations=1;
-  activity.graph_input_copy_bytes=512;
-  activity.selection_pools=1;
+ if (mode == Mode::Overflow) gpu->count = gpu->frames.size() + 1;
+ if (mode == Mode::Identity) ++gpu->frames[1].provider.frame.arrival.ingress_ns;
+ if (mode == Mode::Settled) ++gpu->frames[1].provider.settled;
+ if (mode == Mode::InvalidIssue) ++gpu->frames[1].issued;
+ if (mode == Mode::DuplicateTicket) gpu->frames[1].ticket = gpu->frames[0].ticket;
+ if (mode == Mode::Resources) {
+  auto& activity = gpu->frames[1].admission.activity;
+  activity.count_registrations = 1;
+  activity.input_allocations = 1;
+  activity.graph_input_copy_bytes = 512;
+  activity.selection_pools = 1;
  }
- const auto report=PerformanceAudit::report_gpu(*gpu,*measured);
- auto interval=std::make_unique<perf::LiveMeasurement::Window>();
- interval->begin_ns=10;
- interval->end_ns=1000;
- const auto source=PerformanceAudit::report_source_frames(*measured,*interval,gpu.get());
- const auto& frame=source.at("frames").at(1);
- CHECK(frame.at("detector_end_ns")==220);
- CHECK(frame.at("newer_at_detector")==0);
- if (mode==Mode::Overflow || mode==Mode::Identity || mode==Mode::Settled) {
+ const auto report = PerformanceAudit::report_gpu(*gpu, *measured);
+ auto interval = std::make_unique<perf::LiveMeasurement::Window>();
+ interval->begin_ns = 10;
+ interval->end_ns = 1000;
+ const auto source = PerformanceAudit::report_source_frames(*measured, *interval, gpu.get());
+ const auto& frame = source.at("frames").at(1);
+ CHECK(frame.at("detector_end_ns") == 220);
+ CHECK(frame.at("newer_at_detector") == 0);
+ if (mode == Mode::Overflow || mode == Mode::Identity || mode == Mode::Settled) {
   CHECK(frame.at("detector_end_estimated").is_null());
   CHECK(frame.at("newer_at_detector_estimated").is_null());
  } else {
-  CHECK(frame.at("detector_end_estimated")==bool(mode!=Mode::Ordinary));
-  CHECK(frame.at("newer_at_detector_estimated")==bool(mode!=Mode::Ordinary));
+  CHECK(frame.at("detector_end_estimated") == bool(mode != Mode::Ordinary));
+  CHECK(frame.at("newer_at_detector_estimated") == bool(mode != Mode::Ordinary));
  }
  if (mode == Mode::Qualified) {
   interval->end_ns = 310;
@@ -546,237 +547,278 @@ TEST_CASE("Live benchmark joins each provider and partitions every dispatch obse
   const auto mismatched = PerformanceAudit::report_source_frames(*measured, *interval, gpu.get());
   CHECK(mismatched.at("frames").at(1).at("detector_end_estimated").is_null());
  }
- if (mode==Mode::Overflow) {
-  CHECK(report.at("overflow")==true);
-  CHECK(report.at("comparison_qualified")==false);
+ if (mode == Mode::Overflow) {
+  CHECK(report.at("overflow") == true);
+  CHECK(report.at("comparison_qualified") == false);
   return;
  }
- if (mode==Mode::Identity || mode==Mode::Settled || mode==Mode::InvalidIssue || mode==Mode::DuplicateTicket) {
-  CHECK(report.at("identity_match")==false);
-  CHECK(report.at("comparison_qualified")==false);
+ if (mode == Mode::Identity || mode == Mode::Settled || mode == Mode::InvalidIssue || mode == Mode::DuplicateTicket) {
+  CHECK(report.at("identity_match") == false);
+  CHECK(report.at("comparison_qualified") == false);
   return;
  }
- REQUIRE(report.at("identity_match")==true);
- CHECK(report.at("metadata_bytes").at("per_source")==perf::GpuMeasurement::source_metadata_bytes);
- CHECK(report.at("metadata_bytes").at("per_ingress")==perf::GpuMeasurement::ingress_metadata_bytes);
- for (auto route : {"host","device"}) {
-  const auto& population=report.at(route);
-  const auto& clocks=population.at("detector_endpoints");
-  CHECK(clocks.at("unknown")==0);
-  CHECK(clocks.at(mode==Mode::Ordinary ? "direct" : "projected")==population.at("count"));
+ REQUIRE(report.at("identity_match") == true);
+ CHECK(report.at("metadata_bytes").at("per_source") == perf::GpuMeasurement::source_metadata_bytes);
+ CHECK(report.at("metadata_bytes").at("per_ingress") == perf::GpuMeasurement::ingress_metadata_bytes);
+ for (auto route : {"host", "device"}) {
+  const auto& population = report.at(route);
+  const auto& clocks = population.at("detector_endpoints");
+  CHECK(clocks.at("unknown") == 0);
+  CHECK(clocks.at(mode == Mode::Ordinary ? "direct" : "projected") == population.at("count"));
  }
- CHECK(report.at("placement").at("writable_bytes")==0);
- if (mode==Mode::Mixed) {
-  CHECK(report.at("mixed_dispatch")==true);
-  CHECK(report.at("comparison_qualified")==false);
-  for (auto key:{"host_dispatch","gpu_visible_to_all_detections","validated_arrival_to_issue","decision_evaluation",
-                "physical_detector_span","result_reservation","sample_credit_wait","gpu_ready_to_dispatch","dispatched_gpu_span"}) {
-   CHECK(report.at("host").at(key).at("count")==2);
-   CHECK(report.at("device").at(key).at("count")==1);
+ CHECK(report.at("placement").at("writable_bytes") == 0);
+ if (mode == Mode::Mixed) {
+  CHECK(report.at("mixed_dispatch") == true);
+  CHECK(report.at("comparison_qualified") == false);
+  for (auto key :
+   {"host_dispatch", "gpu_visible_to_all_detections", "validated_arrival_to_issue", "decision_evaluation", "physical_detector_span", "result_reservation", "sample_credit_wait",
+    "gpu_ready_to_dispatch", "dispatched_gpu_span"}) {
+   CHECK(report.at("host").at(key).at("count") == 2);
+   CHECK(report.at("device").at(key).at("count") == 1);
   }
-  CHECK(report.at("host").at("gpu_visible_to_crop").front().at("maximum_observed_ns")==240);
-  CHECK(report.at("device").at("gpu_visible_to_crop").front().at("maximum_observed_ns")==80);
- } else if (mode==Mode::Failed || mode==Mode::Unsupported || mode==Mode::Ordinary) {
-  CHECK(report.at("comparison_qualified")==false);
-  CHECK(report.at(mode==Mode::Failed ? "failed_parity" : "unsupported")==3);
-  CHECK(report.at("host").at("count")==3);
-  CHECK(report.at("device").at("count")==0);
- } else if (mode==Mode::Resources) {
-  const auto& activity=report.at("device").at("resources");
-  CHECK(activity.at("input_allocations")==1);
-  CHECK(activity.at("input_binding_changes")==0);
-  CHECK(activity.at("count_registrations")==1);
-  CHECK(activity.at("graph_input_copy_bytes")==512);
-  CHECK(activity.at("selection_pools")==1);
+  CHECK(report.at("host").at("gpu_visible_to_crop").front().at("maximum_observed_ns") == 240);
+  CHECK(report.at("device").at("gpu_visible_to_crop").front().at("maximum_observed_ns") == 80);
+ } else if (mode == Mode::Failed || mode == Mode::Unsupported || mode == Mode::Ordinary) {
+  CHECK(report.at("comparison_qualified") == false);
+  CHECK(report.at(mode == Mode::Failed ? "failed_parity" : "unsupported") == 3);
+  CHECK(report.at("host").at("count") == 3);
+  CHECK(report.at("device").at("count") == 0);
+ } else if (mode == Mode::Resources) {
+  const auto& activity = report.at("device").at("resources");
+  CHECK(activity.at("input_allocations") == 1);
+  CHECK(activity.at("input_binding_changes") == 0);
+  CHECK(activity.at("count_registrations") == 1);
+  CHECK(activity.at("graph_input_copy_bytes") == 512);
+  CHECK(activity.at("selection_pools") == 1);
  } else {
-  CHECK(report.at("comparison_qualified")==true);
-  CHECK(report.at("device_issued")==3);
-  CHECK(report.at("slower")==static_cast<unsigned>(mode==Mode::Slower)*3);
+  CHECK(report.at("comparison_qualified") == true);
+  CHECK(report.at("device_issued") == 3);
+  CHECK(report.at("slower") == static_cast<unsigned>(mode == Mode::Slower) * 3);
  }
 }
-TEST_CASE("Controlled products join exact operation windows and late physical restoration","[workspace][audit][performance]") {
- namespace perf=backend::media::live::performance;
- using Window=perf::AnalysisMeasurement::Window;
+TEST_CASE("Controlled products join exact operation windows and late physical restoration", "[workspace][audit][performance]") {
+ namespace perf = backend::media::live::performance;
+ using Window = perf::AnalysisMeasurement::Window;
  using enum frameworks::gpu::ImagePixelTransfer;
- auto w=std::make_unique<Window>();
- auto bounds=std::make_unique<perf::LiveMeasurement::Window>();
- bounds->begin_ns=10;
- bounds->end_ns=1000;
- const auto fault=std::string_view{GENERATE("none","no edit","no timing","other source","other publication","no independent charge")};
+ auto w = std::make_unique<Window>();
+ auto bounds = std::make_unique<perf::LiveMeasurement::Window>();
+ bounds->begin_ns = 10;
+ bounds->end_ns = 1000;
+ const auto fault = std::string_view{GENERATE("none", "no edit", "no timing", "other source", "other publication", "no independent charge")};
  CAPTURE(fault);
- for (std::uint64_t i=1;i<=3;++i) {
-  if (fault=="no edit" && i==3) break;
-  const backend::media::capture::SourceArrival a{7,i,100*i,100*i-1};
+ for (std::uint64_t i = 1; i <= 3; ++i) {
+  if (fault == "no edit" && i == 3) break;
+  const backend::media::capture::SourceArrival a{7, i, 100 * i, 100 * i - 1};
   w->arrivals.add(a);
-  const auto stamp=100*i;
-  const Window::Release capture{.arrival=a,.source_epoch=1,.source_generation=i,.span=48,.independent=i!=3 || fault!="no independent charge",
-   .useful=48,.padded=11059200,.initialized=48,.source_aliases=2,.pool_resident=110592000};
-  frameworks::gpu::ImageReadReceipt receipt{.revision=i,.allocation=i,.output_bytes=64,.sampled=i!=2,.edited=i!=1,
-   .composition_ns=stamp+35,.device_incarnation=1,.transfer=i,.sampled_epoch=1,.sampled_generation=i==3?9U:i,.sampled_revision=i==3?1U:0U,
-   .publication=i,.sampled_span=48,.submission=true};
-  w->observe_read(capture,receipt,stamp+40);
-  receipt.submission=false;
-  w->observe_read(capture,receipt,stamp+65);
-  CHECK(w->submissions.entries[i-1].settled==stamp+40);
-  const auto& released=w->releases.entries[i-1];
-  CHECK(released.settled==stamp+65);
-  CHECK(released.edited==(i==3));
-  CHECK(released.composition==stamp+35);
-  CHECK(released.device==1);
-  w->physical.add({a,stamp+30,i,0,stamp+55,i,false,0,8,1,i==3 && fault=="other publication"?9U:i});
-  if (i==2) w->operations.add({7,i,{i,stamp+5,stamp+25,12,112,64,Output}});
-  if (i==3) {
-   w->operations.add({7,i,{i,stamp+5,stamp+10,3,48,48,Snapshot,4096}});
-   w->operations.add({7,i,{i,stamp+11,stamp+26,9,112,48,InPlace,4096}});
-   w->operations.add({7,fault=="other source"?4U:i,{i,1200,1230,fault=="no timing"?0U:13U,48,48,Restore,4096}});
+  const auto stamp = 100 * i;
+  const Window::Release capture{
+   .arrival = a,
+   .source_epoch = 1,
+   .source_generation = i,
+   .span = 48,
+   .independent = i != 3 || fault != "no independent charge",
+   .useful = 48,
+   .padded = 11059200,
+   .initialized = 48,
+   .source_aliases = 2,
+   .pool_resident = 110592000
+  };
+  frameworks::gpu::ImageReadReceipt receipt{
+   .revision = i,
+   .allocation = i,
+   .output_bytes = 64,
+   .sampled = i != 2,
+   .edited = i != 1,
+   .composition_ns = stamp + 35,
+   .device_incarnation = 1,
+   .transfer = i,
+   .sampled_epoch = 1,
+   .sampled_generation = i == 3 ? 9U : i,
+   .sampled_revision = i == 3 ? 1U : 0U,
+   .publication = i,
+   .sampled_span = 48,
+   .submission = true
+  };
+  w->observe_read(capture, receipt, stamp + 40);
+  receipt.submission = false;
+  w->observe_read(capture, receipt, stamp + 65);
+  CHECK(w->submissions.entries[i - 1].settled == stamp + 40);
+  const auto& released = w->releases.entries[i - 1];
+  CHECK(released.settled == stamp + 65);
+  CHECK(released.edited == (i == 3));
+  CHECK(released.composition == stamp + 35);
+  CHECK(released.device == 1);
+  w->physical.add({a, stamp + 30, i, 0, stamp + 55, i, false, 0, 8, 1, i == 3 && fault == "other publication" ? 9U : i});
+  if (i == 2) w->operations.add({7, i, {i, stamp + 5, stamp + 25, 12, 112, 64, Output}});
+  if (i == 3) {
+   w->operations.add({7, i, {i, stamp + 5, stamp + 10, 3, 48, 48, Snapshot, 4096}});
+   w->operations.add({7, i, {i, stamp + 11, stamp + 26, 9, 112, 48, InPlace, 4096}});
+   w->operations.add({7, fault == "other source" ? 4U : i, {i, 1200, 1230, fault == "no timing" ? 0U : 13U, 48, 48, Restore, 4096}});
   }
  }
- const auto report=PerformanceAudit::report_source_frames(*w, *bounds, nullptr);
- const auto& evidence=report.at("treatment_evidence");
- CHECK(evidence.at("direct_sample")=="measured");
- CHECK(evidence.at("final_output")=="measured");
- CHECK((evidence.at("exclusive_edit")=="measured")== (fault=="none"));
- if (fault=="none") CHECK(report.at("operation_evidence").back().at("operations").back().at("end_ns")==1230);
- if (fault=="other publication") CHECK(report.at("unpaired_confirmations")>0);
+ const auto report = PerformanceAudit::report_source_frames(*w, *bounds, nullptr);
+ const auto& evidence = report.at("treatment_evidence");
+ CHECK(evidence.at("direct_sample") == "measured");
+ CHECK(evidence.at("final_output") == "measured");
+ CHECK((evidence.at("exclusive_edit") == "measured") == (fault == "none"));
+ if (fault == "none") CHECK(report.at("operation_evidence").back().at("operations").back().at("end_ns") == 1230);
+ if (fault == "other publication") CHECK(report.at("unpaired_confirmations") > 0);
 }
-TEST_CASE("An armed USBFS observation follows ingress through the final reap after disarm","[workspace][audit][performance]") {
- namespace perf=backend::media::live::performance;
- auto mapping=std::make_unique<perf::LiveMeasurement>();
- auto& window=mapping->windows.front();
- window.begin_ns=100;
- window.end_ns=200;
- window.instrumented=true;
- window.observe_route({.width=4,.height=2,.pixel_format=V4L2_PIX_FMT_BGR24,.pitch=12,
-  .numerator=120,.denominator=1,.camera=backend::media::capture::CaptureTransport::UsbDmaRows});
- mapping->published=1;
+TEST_CASE("An armed USBFS observation follows ingress through the final reap after disarm", "[workspace][audit][performance]") {
+ namespace perf = backend::media::live::performance;
+ auto mapping = std::make_unique<perf::LiveMeasurement>();
+ auto& window = mapping->windows.front();
+ window.begin_ns = 100;
+ window.end_ns = 200;
+ window.instrumented = true;
+ window.observe_route({.width = 4, .height = 2, .pixel_format = V4L2_PIX_FMT_BGR24, .pitch = 12, .numerator = 120, .denominator = 1, .camera = backend::media::capture::CaptureTransport::UsbDmaRows});
+ mapping->published = 1;
  CHECK_FALSE(mapping->selected_window());
- mapping->selected=1;
- REQUIRE(mapping->selected_window()==&window);
+ mapping->selected = 1;
+ REQUIRE(mapping->selected_window() == &window);
  CHECK_FALSE(mapping->at(90));
- CHECK(mapping->at(110)==&window);
+ CHECK(mapping->at(110) == &window);
  // A source validated inside but reaped before the window belongs to
  // the earlier population. A sampled request may drain after disarm.
- auto requests=std::make_unique<perf::UsbCaptureMeasurement::Window>();
- auto analysis=std::make_unique<perf::AnalysisMeasurement::Window>();
- backend::media::capture::UsbFrameObservation frame{.first_chunk_ns=180,.first_write_ns=190,.last_request_ns=215,
-  .ready_ns=225,.dispatched_bytes=24,.first_settled_ns=195,.arrival={42,3,220,180}};
- REQUIRE(mapping->at(frame.arrival.ingress_ns)==&window);
- mapping->selected=0;
+ auto requests = std::make_unique<perf::UsbCaptureMeasurement::Window>();
+ auto analysis = std::make_unique<perf::AnalysisMeasurement::Window>();
+ backend::media::capture::UsbFrameObservation frame{
+  .first_chunk_ns = 180, .first_write_ns = 190, .last_request_ns = 215, .ready_ns = 225, .dispatched_bytes = 24, .first_settled_ns = 195, .arrival = {42, 3, 220, 180}
+ };
+ REQUIRE(mapping->at(frame.arrival.ingress_ns) == &window);
+ mapping->selected = 0;
  CHECK_FALSE(mapping->selected_window());
  CHECK_FALSE(mapping->at(frame.last_request_ns));
- REQUIRE(mapping->at(frame.arrival.ingress_ns)==&window);
- requests->record(frame,window.begin_ns);
+ REQUIRE(mapping->at(frame.arrival.ingress_ns) == &window);
+ requests->record(frame, window.begin_ns);
  analysis->arrivals.add(frame.arrival);
- analysis->ready.add({frame.arrival,0,230});
- const auto result=PerformanceAudit::report_usb(*requests,*analysis,window);
- CHECK(result.at("drain_tails")==1);
- CHECK(result.at("request_timing_complete")==true);
- CHECK(result.at("last_participating_request_to_assembly").at("maximum_observed_ns")==10);
+ analysis->ready.add({frame.arrival, 0, 230});
+ const auto result = PerformanceAudit::report_usb(*requests, *analysis, window);
+ CHECK(result.at("drain_tails") == 1);
+ CHECK(result.at("request_timing_complete") == true);
+ CHECK(result.at("last_participating_request_to_assembly").at("maximum_observed_ns") == 10);
 }
-TEST_CASE("Direct USB windows use the actual request clock and an independent exact source population","[workspace][audit][performance]") {
- namespace perf=backend::media::live::performance;
- using Window=perf::AnalysisMeasurement::Window;
+TEST_CASE("Direct USB windows use the actual request clock and an independent exact source population", "[workspace][audit][performance]") {
+ namespace perf = backend::media::live::performance;
+ using Window = perf::AnalysisMeasurement::Window;
  using backend::media::capture::CaptureTransport;
- const auto transport=GENERATE(CaptureTransport::UsbVramDma,CaptureTransport::UsbDmaRows,CaptureTransport::UsbDmaChannels,CaptureTransport::UsbGdrRows);
- const bool vram=transport==CaptureTransport::UsbVramDma;
- auto window=std::make_unique<perf::LiveMeasurement::Window>();
- window->begin_ns=50;
- window->end_ns=1000;
- window->observe_route({.width=1920,.height=1080,.pixel_format=V4L2_PIX_FMT_BGR24,.pitch=5764,.numerator=120,.denominator=1,.camera=transport});
- auto analysis=std::make_unique<Window>();
- auto usb=std::make_unique<perf::UsbCaptureMeasurement::Window>();
- const backend::media::capture::SourceArrival arrival{7,1,100,90};
+ const auto transport = GENERATE(CaptureTransport::UsbVramDma, CaptureTransport::UsbDmaRows, CaptureTransport::UsbDmaChannels, CaptureTransport::UsbGdrRows);
+ const bool vram = transport == CaptureTransport::UsbVramDma;
+ auto window = std::make_unique<perf::LiveMeasurement::Window>();
+ window->begin_ns = 50;
+ window->end_ns = 1000;
+ window->observe_route({.width = 1920, .height = 1080, .pixel_format = V4L2_PIX_FMT_BGR24, .pitch = 5764, .numerator = 120, .denominator = 1, .camera = transport});
+ auto analysis = std::make_unique<Window>();
+ auto usb = std::make_unique<perf::UsbCaptureMeasurement::Window>();
+ const backend::media::capture::SourceArrival arrival{7, 1, 100, 90};
  analysis->arrivals.add(arrival);
- analysis->ready.add({arrival,0,108});
- analysis->settled.add({{arrival,3,111},115});
- analysis->physical.add({arrival,120,42,111,135,73,false,3,7,1,51});
- Window::Release read{.arrival=arrival,.revision=42,.settled=140,.allocation=14,.model=3,.composition=125,.device=2,.transfer=7,.publication=51};
+ analysis->ready.add({arrival, 0, 108});
+ analysis->settled.add({{arrival, 3, 111}, 115});
+ analysis->physical.add({arrival, 120, 42, 111, 135, 73, false, 3, 7, 1, 51});
+ Window::Release read{.arrival = arrival, .revision = 42, .settled = 140, .allocation = 14, .model = 3, .composition = 125, .device = 2, .transfer = 7, .publication = 51};
  analysis->releases.add(read);
- read.settled=129;
+ read.settled = 129;
  analysis->submissions.add(read);
- const auto recording=backend::media::capture::UsbFrameObservation{.first_chunk_ns=90,.first_write_ns=95,.last_request_ns=97,
-  .ready_ns=vram?100U:103U,.dispatched_bytes=5764U*1080,.first_settled_ns=99,.arrival=arrival,.batches=vram?1U:0U,.rounds=vram?1U:0U};
- usb->record(recording,window->begin_ns);
- const auto requests=[&] { return PerformanceAudit::report_usb(*usb,*analysis,*window); };
- const auto joined=[&] {
-  const auto evidence=requests();
-  return PerformanceAudit::report_source_frames(*analysis,*window,nullptr,nullptr,&evidence);
+ const auto recording = backend::media::capture::UsbFrameObservation{
+  .first_chunk_ns = 90,
+  .first_write_ns = 95,
+  .last_request_ns = 97,
+  .ready_ns = vram ? 100U : 103U,
+  .dispatched_bytes = 5764U * 1080,
+  .first_settled_ns = 99,
+  .arrival = arrival,
+  .batches = vram ? 1U : 0U,
+  .rounds = vram ? 1U : 0U
  };
- const auto valid=requests();
- REQUIRE(valid.at("request_timing_complete")==true);
- CHECK(valid.at("useful_pixel_bytes")==6220800);
- CHECK(valid.at("row_padding_bytes")==4320);
+ usb->record(recording, window->begin_ns);
+ const auto requests = [&] { return PerformanceAudit::report_usb(*usb, *analysis, *window); };
+ const auto joined = [&] {
+  const auto evidence = requests();
+  return PerformanceAudit::report_source_frames(*analysis, *window, nullptr, nullptr, &evidence);
+ };
+ const auto valid = requests();
+ REQUIRE(valid.at("request_timing_complete") == true);
+ CHECK(valid.at("useful_pixel_bytes") == 6220800);
+ CHECK(valid.at("row_padding_bytes") == 4320);
  CHECK(valid.at("first_wire_byte_ns").is_null());
  CHECK(valid.at("card_buffering_ns").is_null());
- CHECK(valid.at("ingress_clock")== (vram?"first participating kernel request completion":"first participating userspace usbfs reap"));
+ CHECK(valid.at("ingress_clock") == (vram ? "first participating kernel request completion" : "first participating userspace usbfs reap"));
  CHECK(joined().at("frames").front().at("source_origin_ns").is_null());
- CHECK(joined().at("budget_pass")==true);
- CHECK(PerformanceAudit::report_source_frames(*analysis,*window,nullptr).at("coverage_complete")==false);
- auto& row=usb->clocks.front();
- SECTION("missing observation") { usb->clock_count=0; usb->frames=0; }
- SECTION("duplicate") { usb->record(recording,window->begin_ns); }
+ CHECK(joined().at("budget_pass") == true);
+ CHECK(PerformanceAudit::report_source_frames(*analysis, *window, nullptr).at("coverage_complete") == false);
+ auto& row = usb->clocks.front();
+ SECTION("missing observation") {
+  usb->clock_count = 0;
+  usb->frames = 0;
+ }
+ SECTION("duplicate") { usb->record(recording, window->begin_ns); }
  SECTION("foreign session") { ++row.arrival.session; }
  SECTION("wrong ordinal") { ++row.arrival.ordinal; }
  SECTION("different ingress") { ++row.arrival.ingress_ns; }
  SECTION("different validation") { ++row.arrival.monotonic_ns; }
- SECTION("missing independent arrival") { analysis->arrivals.count=0; }
- SECTION("missing readiness") { analysis->ready.count=0; }
+ SECTION("missing independent arrival") { analysis->arrivals.count = 0; }
+ SECTION("missing readiness") { analysis->ready.count = 0; }
  SECTION("bad payload") { --row.dispatched_bytes; }
  SECTION("padding inconsistent") { --window->route.pitch; }
- SECTION("first request missing") { row.first_chunk_ns=0; }
- SECTION("final request missing") { row.last_request_ns=0; }
- SECTION("assembly missing") { row.ready_ns=0; }
- SECTION("readiness before assembly") { analysis->ready.entries.front().gpu=98; }
- SECTION("corruption") { row.corrupt=true; }
- SECTION("overflow") { usb->timing[perf::UsbDuration::reap].count=UINT32_MAX; }
+ SECTION("first request missing") { row.first_chunk_ns = 0; }
+ SECTION("final request missing") { row.last_request_ns = 0; }
+ SECTION("assembly missing") { row.ready_ns = 0; }
+ SECTION("readiness before assembly") { analysis->ready.entries.front().gpu = 98; }
+ SECTION("corruption") { row.corrupt = true; }
+ SECTION("overflow") { usb->timing[perf::UsbDuration::reap].count = UINT32_MAX; }
  SECTION("V4L2 or desktop requires producer timestamps") {
-  window->route.camera=GENERATE(CaptureTransport::V4l2,CaptureTransport::Auto);
-  CHECK(PerformanceAudit::report_source_frames(*analysis,*window,nullptr).at("missing_source_origin")==1);
+  window->route.camera = GENERATE(CaptureTransport::V4l2, CaptureTransport::Auto);
+  CHECK(PerformanceAudit::report_source_frames(*analysis, *window, nullptr).at("missing_source_origin") == 1);
  }
  SECTION("draining end of window remains joined") {
-  window->end_ns=99;
-  analysis->trailing.add({7,2,200,190});
-  CHECK(requests().at("drain_tails")==1);
-  CHECK(requests().at("request_timing_complete")==true);
-  CHECK(joined().at("coverage_complete")==true);
+  window->end_ns = 99;
+  analysis->trailing.add({7, 2, 200, 190});
+  CHECK(requests().at("drain_tails") == 1);
+  CHECK(requests().at("request_timing_complete") == true);
+  CHECK(joined().at("coverage_complete") == true);
   return;
  }
- CHECK(requests().at("request_timing_complete")==false);
- CHECK(joined().at("coverage_complete")==false);
+ CHECK(requests().at("request_timing_complete") == false);
+ CHECK(joined().at("coverage_complete") == false);
 }
-TEST_CASE("Capture target requires matched rates and confirmed distinct frames in every analysis window","[workspace][audit][performance]") {
- using Json=nlohmann::json;
- const Json outputs=Json::array({{{"current_mode","width: 2560 px, height: 1440 px, refresh: 240.000 Hz"}}});
- const Json source{{"useful_completions",3000},{"settled_in_window",4100},{"unique_sources",7200},{"unique_origin_stamps",7200},{"distinct_confirmed_in_window",3500},{"distinct_confirmation_stamps",3500},{"budget_pass",true}};
- const Json interval{{"capture_route",{{"known",true},{"changed",false},{"width",1920},{"height",1080},{"rate",{120,1}}}},{"stage","analysis"},{"native_interval_ns",60'000'000'000ULL},{"browser",{{"interval_overflow",false},{"product",{{"display_clock","confirmed"}}}}},
-                     {"display_evidence",{{"coverage_complete",true}}},{"native",{{"analysis",{{"source_to_display",source}}}}}};
- auto windows=Json::array({interval,interval,interval});
- const auto result=[&]{return PerformanceAudit::capture_targets(windows,{120,1},outputs);};
- CHECK(result().at("met")==true);
- CHECK(PerformanceAudit::capture_targets(windows,{60000,1001},outputs).at("source_rate_supported")==false);
- CHECK(PerformanceAudit::capture_targets(windows,{240,1},Json::array()).at("display_rate_supported").is_null());
- CHECK(PerformanceAudit::capture_targets(windows,{120,1},Json::array({{{"current_mode","refresh: 60.000 Hz"}}})).at("met")==true);
+TEST_CASE("Capture target requires matched rates and confirmed distinct frames in every analysis window", "[workspace][audit][performance]") {
+ using Json = nlohmann::json;
+ const Json outputs = Json::array({{{"current_mode", "width: 2560 px, height: 1440 px, refresh: 240.000 Hz"}}});
+ const Json source{
+  {"useful_completions", 3000}, {"settled_in_window", 4100}, {"unique_sources", 7200}, {"unique_origin_stamps", 7200}, {"distinct_confirmed_in_window", 3500}, {"distinct_confirmation_stamps", 3500},
+  {"budget_pass", true}
+ };
+ const Json interval{
+  {"capture_route", {{"known", true}, {"changed", false}, {"width", 1920}, {"height", 1080}, {"rate", {120, 1}}}}, {"stage", "analysis"}, {"native_interval_ns", 60'000'000'000ULL},
+  {"browser", {{"interval_overflow", false}, {"product", {{"display_clock", "confirmed"}}}}}, {"display_evidence", {{"coverage_complete", true}}},
+  {"native", {{"analysis", {{"source_to_display", source}}}}}
+ };
+ auto windows = Json::array({interval, interval, interval});
+ const auto result = [&] { return PerformanceAudit::capture_targets(windows, {120, 1}, outputs); };
+ CHECK(result().at("met") == true);
+ CHECK(PerformanceAudit::capture_targets(windows, {60000, 1001}, outputs).at("source_rate_supported") == false);
+ CHECK(PerformanceAudit::capture_targets(windows, {240, 1}, Json::array()).at("display_rate_supported").is_null());
+ CHECK(PerformanceAudit::capture_targets(windows, {120, 1}, Json::array({{{"current_mode", "refresh: 60.000 Hz"}}})).at("met") == true);
  SECTION("Direct USB counts only joined source arrivals") {
-  for (auto& row:windows) {
-   row["capture_route"]["camera"]="UsbVramDma";
-   row["native"]["analysis"]["source_to_display"]["unique_origin_stamps"]=0;
-   row["native"]["usb"]={{"drops",0},{"corrupt",0},{"uvc_device_clock",{{"overflow",false}}},
-    {"request_timing_complete",true},{"matched_sources",7200},{"frames",7200}};
+  for (auto& row : windows) {
+   row["capture_route"]["camera"] = "UsbVramDma";
+   row["native"]["analysis"]["source_to_display"]["unique_origin_stamps"] = 0;
+   row["native"]["usb"] = {{"drops", 0}, {"corrupt", 0}, {"uvc_device_clock", {{"overflow", false}}}, {"request_timing_complete", true}, {"matched_sources", 7200}, {"frames", 7200}};
   }
-  CHECK(result().at("met")==true);
-  windows[1]["native"]["usb"]["matched_sources"]=7199;
+  CHECK(result().at("met") == true);
+  windows[1]["native"]["usb"]["matched_sources"] = 7199;
  }
- SECTION("different negotiated window"){windows[1]["capture_route"]["rate"]={240,1};}
- SECTION("capture below cadence"){windows[1]["native"]["analysis"]["source_to_display"]["unique_sources"]=7199;}
- SECTION("unconfirmed analysis"){windows[1]["native"]["analysis"]["source_to_display"]["useful_completions"]=0;}
- SECTION("missing source stamp"){windows[1]["native"]["analysis"]["source_to_display"]["unique_origin_stamps"]=7199;}
- SECTION("no presentation stamp"){windows[2]["native"]["analysis"]["source_to_display"]["distinct_confirmation_stamps"]=0;}
- SECTION("lost observations"){windows[1]["native"]["analysis"]=nullptr;}
- SECTION("incomplete window"){windows.erase(windows.begin());}
- SECTION("estimated feedback"){windows[0]["browser"]["product"]["display_clock"]="estimated";}
- SECTION("missing or late frame"){windows[0]["native"]["analysis"]["source_to_display"]["budget_pass"]=false;}
- SECTION("browser overflow"){windows[2]["browser"]["interval_overflow"]=true;}
- CHECK(result().at("met")==false);
+ SECTION("different negotiated window") { windows[1]["capture_route"]["rate"] = {240, 1}; }
+ SECTION("capture below cadence") { windows[1]["native"]["analysis"]["source_to_display"]["unique_sources"] = 7199; }
+ SECTION("unconfirmed analysis") { windows[1]["native"]["analysis"]["source_to_display"]["useful_completions"] = 0; }
+ SECTION("missing source stamp") { windows[1]["native"]["analysis"]["source_to_display"]["unique_origin_stamps"] = 7199; }
+ SECTION("no presentation stamp") { windows[2]["native"]["analysis"]["source_to_display"]["distinct_confirmation_stamps"] = 0; }
+ SECTION("lost observations") { windows[1]["native"]["analysis"] = nullptr; }
+ SECTION("incomplete window") { windows.erase(windows.begin()); }
+ SECTION("estimated feedback") { windows[0]["browser"]["product"]["display_clock"] = "estimated"; }
+ SECTION("missing or late frame") { windows[0]["native"]["analysis"]["source_to_display"]["budget_pass"] = false; }
+ SECTION("browser overflow") { windows[2]["browser"]["interval_overflow"] = true; }
+ CHECK(result().at("met") == false);
 }
 TEST_CASE("Packaged crop admission resolves exact field values against the observed source and drawn selection", "[workspace][audit][performance]") {
  const auto screen = PerformanceAudit::source_extent("Screen · 1025 × 769", true);
@@ -1278,38 +1320,54 @@ TEST_CASE("Camera observations retain the negotiated USB backing and link speed"
  CHECK(camera.at("cuda_registered") == registered);
  CHECK(camera.at("usb_mbps") == (mbps ? nlohmann::json(mbps) : nlohmann::json(nullptr)));
 }
-TEST_CASE("USB measurement retains frame-specific raw clocks without assuming host correlation","[workspace][audit][performance]") {
- namespace perf=backend::media::live::performance;
- auto window=std::make_unique<perf::UsbCaptureMeasurement::Window>();
- window->record({.first_chunk_ns=10,.last_request_ns=15,.ready_ns=25,.discarded=2,.device_pts=0,.device_scr=UINT32_MAX,.device_sof=33,.arrival={4,8,25,10},
-  .queue_gap_ns=9,.reap_ns=11,.visibility_ns=7,.assembly_ns=8,.assembly_gpu_ns=5,.assembly_timed=true,.batches=3,.rounds=2,.peak_queued=4},1);
- window->record({.ready_ns=33,.arrival={4,9,33,0}},1);
- CHECK(window->clock_count.load()==2);
- const auto& first=window->clocks.front();
- CHECK(first.arrival.ordinal==8);
+TEST_CASE("USB measurement retains frame-specific raw clocks without assuming host correlation", "[workspace][audit][performance]") {
+ namespace perf = backend::media::live::performance;
+ auto window = std::make_unique<perf::UsbCaptureMeasurement::Window>();
+ window->record({.first_chunk_ns = 10,
+                 .last_request_ns = 15,
+                 .ready_ns = 25,
+                 .discarded = 2,
+                 .device_pts = 0,
+                 .device_scr = UINT32_MAX,
+                 .device_sof = 33,
+                 .arrival = {4, 8, 25, 10},
+                 .queue_gap_ns = 9,
+                 .reap_ns = 11,
+                 .visibility_ns = 7,
+                 .assembly_ns = 8,
+                 .assembly_gpu_ns = 5,
+                 .assembly_timed = true,
+                 .batches = 3,
+                 .rounds = 2,
+                 .peak_queued = 4},
+  1);
+ window->record({.ready_ns = 33, .arrival = {4, 9, 33, 0}}, 1);
+ CHECK(window->clock_count.load() == 2);
+ const auto& first = window->clocks.front();
+ CHECK(first.arrival.ordinal == 8);
  CHECK(first.pts_present);
- CHECK(first.pts==0);
+ CHECK(first.pts == 0);
  CHECK(first.scr_present);
- CHECK(first.scr==UINT32_MAX);
- CHECK(first.sof==33);
- CHECK(first.batches==3);
- CHECK(first.rounds==2);
- CHECK(first.peak_queued==4);
- CHECK(window->timing[perf::UsbDuration::queue_empty_after_reap].ns.front()==9);
- CHECK(window->timing[perf::UsbDuration::assembly_gpu].count.load()==1);
- CHECK(window->timing[perf::UsbDuration::assembly_gpu].ns.front()==5);
- CHECK(window->timing[perf::UsbDuration::assembly_wall].ns.front()==8);
- CHECK(window->corrupt.load()==2);
+ CHECK(first.scr == UINT32_MAX);
+ CHECK(first.sof == 33);
+ CHECK(first.batches == 3);
+ CHECK(first.rounds == 2);
+ CHECK(first.peak_queued == 4);
+ CHECK(window->timing[perf::UsbDuration::queue_empty_after_reap].ns.front() == 9);
+ CHECK(window->timing[perf::UsbDuration::assembly_gpu].count.load() == 1);
+ CHECK(window->timing[perf::UsbDuration::assembly_gpu].ns.front() == 5);
+ CHECK(window->timing[perf::UsbDuration::assembly_wall].ns.front() == 8);
+ CHECK(window->corrupt.load() == 2);
  CHECK_FALSE(window->clocks[1].pts_present);
  CHECK_FALSE(window->clocks[1].scr_present);
- CHECK(window->frames.load()==2);
- CHECK(window->timing[perf::UsbDuration::final_request_to_ready].count.load()==0);
+ CHECK(window->frames.load() == 2);
+ CHECK(window->timing[perf::UsbDuration::final_request_to_ready].count.load() == 0);
 }
 TEST_CASE("Wayland camera selection follows the native transport declaration", "[workspace][audit][performance]") {
  using backend::media::capture::CaptureTransport;
  for (const auto entry : frameworks::reflection::enum_entries<CaptureTransport>()) {
   testsupport::ScopedEnvironmentVariable selected("MMLTK_CAPTURE_TRANSPORT", entry.name);
-  CHECK(PerformanceAudit::direct_requested() == (entry.value != CaptureTransport::V4l2 && entry.value!=CaptureTransport::Auto));
+  CHECK(PerformanceAudit::direct_requested() == (entry.value != CaptureTransport::V4l2 && entry.value != CaptureTransport::Auto));
  }
  {
   testsupport::ScopedEnvironmentVariable ordinary("MMLTK_CAPTURE_TRANSPORT");
@@ -1343,15 +1401,15 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
  CHECK(mode.at("transport") == (dma ? "dma-buf" : "shm"));
  CHECK(mode.at("planes") == (dma ? 2 : 1));
  SECTION("Only an implicit faster comparison may report an otherwise matching lower grant as unavailable") {
-  request.rate={240,1};
-  CHECK(PerformanceAudit::unsupported_faster_mode(request,facts,false,false)==dma);
-  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,true,false));
-  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,false,true));
-  facts.producer_error="source failed";
-  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,false,false));
+  request.rate = {240, 1};
+  CHECK(PerformanceAudit::unsupported_faster_mode(request, facts, false, false) == dma);
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request, facts, true, false));
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request, facts, false, true));
+  facts.producer_error = "source failed";
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request, facts, false, false));
   facts.producer_error.clear();
-  request.rate={120,1};
-  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,false,false));
+  request.rate = {120, 1};
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request, facts, false, false));
  }
  SECTION("equivalent requested rational is admitted") {
   request.rate = {rate.numerator * 2, rate.denominator * 2};
@@ -1477,10 +1535,10 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
   };
   for (const auto& entry :
    {StageCase{WorkloadStage::Static, "static", false, false, true, true}, StageCase{WorkloadStage::Preview, "preview", true, true, true, true},
-    StageCase{WorkloadStage::RetainedReader,"retained-reader",true,true,true,true},
-    StageCase{WorkloadStage::AnalysisControl, "analysis-control", true, false, false, true}, StageCase{WorkloadStage::Analysis, "analysis", true, true, true, true},
-    StageCase{WorkloadStage::WithheldControl, "withheld-control", false, false, true, false}, StageCase{WorkloadStage::Held, "held", true, false, true, true},
-    StageCase{WorkloadStage::Stopped, "stopped", false, false, true, true}, StageCase{WorkloadStage::StoppedWithMeter, "stopped-with-meter", false, false, true, true}}) {
+    StageCase{WorkloadStage::RetainedReader, "retained-reader", true, true, true, true}, StageCase{WorkloadStage::AnalysisControl, "analysis-control", true, false, false, true},
+    StageCase{WorkloadStage::Analysis, "analysis", true, true, true, true}, StageCase{WorkloadStage::WithheldControl, "withheld-control", false, false, true, false},
+    StageCase{WorkloadStage::Held, "held", true, false, true, true}, StageCase{WorkloadStage::Stopped, "stopped", false, false, true, true},
+    StageCase{WorkloadStage::StoppedWithMeter, "stopped-with-meter", false, false, true, true}}) {
    CAPTURE(entry.name);
    const auto required = requirements(entry.stage);
    CHECK(parse_workload_stage(entry.name) == entry.stage);
@@ -1901,26 +1959,27 @@ TEST_CASE("pixel evidence joins exact physical samples and includes alpha", "[wo
   forwarded["event"] = "firefox.workspace.frame_forwarded";
   forwarded["presentation_revision"] = publication;
   forwarded["direct_sampling"] = direct;
-  if (changed.value("typed_source",false)) {
-   forwarded.update({{"typed_source",true},{"source_generation",15},{"source_epoch",33},{"sample_pitch",1216},
-                    {"sample_plane",changed.at("sample_plane")},{"sample_swap",changed.at("sample_swap")},{"sample_bias",9},{"sample_range",1400832}});
+  if (changed.value("typed_source", false)) {
+   forwarded.update(
+    {{"typed_source", true}, {"source_generation", 15}, {"source_epoch", 33}, {"sample_pitch", 1216}, {"sample_plane", changed.at("sample_plane")}, {"sample_swap", changed.at("sample_swap")},
+     {"sample_bias", 9}, {"sample_range", 1400832}});
   }
   if (missing_owner != "firefox.workspace.frame_forwarded") audit.consume(forwarded);
  };
- for (unsigned plane:{0U,466944U}) for (unsigned swap:{0U,1U}) {
-  auto typed=owned;
-  typed.update({{"typed_source",true},{"probe_stamp",0x4d4d4c54U},{"probe_width",384},{"probe_height",384},
-                {"probe_request_word",7},{"sample_plane",plane},{"sample_swap",swap}});
-  PixelBoundaryAudit exact;
-  fill(exact,typed,false,false,{},7,true);
-  CHECK(exact.failure.empty());
-  CHECK(exact.direct_joined==1);
-  CHECK(exact.typed_joined==1);
-  typed["probe_request_word"]=6;
-  PixelBoundaryAudit stale;
-  fill(stale,typed,false,false,{},7,true);
-  CHECK_FALSE(stale.failure.empty());
- }
+ for (unsigned plane : {0U, 466944U})
+  for (unsigned swap : {0U, 1U}) {
+   auto typed = owned;
+   typed.update({{"typed_source", true}, {"probe_stamp", 0x4d4d4c54U}, {"probe_width", 384}, {"probe_height", 384}, {"probe_request_word", 7}, {"sample_plane", plane}, {"sample_swap", swap}});
+   PixelBoundaryAudit exact;
+   fill(exact, typed, false, false, {}, 7, true);
+   CHECK(exact.failure.empty());
+   CHECK(exact.direct_joined == 1);
+   CHECK(exact.typed_joined == 1);
+   typed["probe_request_word"] = 6;
+   PixelBoundaryAudit stale;
+   fill(stale, typed, false, false, {}, 7, true);
+   CHECK_FALSE(stale.failure.empty());
+  }
  PixelBoundaryAudit valid;
  fill(valid, owned);
  CHECK(valid.failure.empty());
@@ -5619,8 +5678,9 @@ TEST_CASE("workflow GPU evidence requires ordered cards and selected native runs
     std::size_t index = 0;
     const std::size_t columns = stage == "narrow" ? 1U : 2U;
     for (const auto* precision : {"fp32", "fp16", "bf16"}) {
-     audit.workflow_gpu_layout[{stage, name + ".precision." + precision}] = {112.0 + 92.0 * static_cast<double>(index % columns), 190.0 + 30.0 * static_cast<double>(index / columns),
-      columns == 1U ? 176.0 : 84.0, 24};
+     audit.workflow_gpu_layout[{stage, name + ".precision." + precision}] = {
+      112.0 + 92.0 * static_cast<double>(index % columns), 190.0 + 30.0 * static_cast<double>(index / columns), columns == 1U ? 176.0 : 84.0, 24
+     };
      ++index;
      audit.consume({{"event", "integration.workflow_precision_focus"}, {"control", name + ".precision." + precision}, {"a", 1U}});
      audit.consume({{"event", "integration.workflow_keyboard"}, {"control", name + ".precision." + precision}, {"detail", "Enter"}});

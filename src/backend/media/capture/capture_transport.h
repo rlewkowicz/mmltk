@@ -16,7 +16,8 @@ template <class Route>
 [[nodiscard]] bool qualification_attempt(Route selected, const char* request) {
  if constexpr (std::is_same_v<Route, CaptureTransport>) {
   if (selected != CaptureTransport::UsbVramDma) return false;
- } else if (selected != DesktopTransport::DesktopVramDma) return false;
+ } else if (selected != DesktopTransport::DesktopVramDma)
+  return false;
  return request && std::string_view(request) == frameworks::reflection::enum_name(selected);
 }
 }  // namespace mmltk::backend::media::capture

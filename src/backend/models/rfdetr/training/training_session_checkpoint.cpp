@@ -67,9 +67,8 @@ io::ScopedFd lock(const std::filesystem::path& path, int operation) {
 void cancel(std::stop_token stop) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
 }
-detail::TrainingContinuation admit_model(
- const DecodedNativeModelState& model, const std::filesystem::path& file, const TrainingSessionManifest& manifest, const TrainingPlanState& plan, std::size_t index,
- const TrainingBatchPartition& partition, std::optional<TrainingBatchGrant>& grant, std::stop_token stop = {}) {
+detail::TrainingContinuation admit_model(const DecodedNativeModelState& model, const std::filesystem::path& file, const TrainingSessionManifest& manifest, const TrainingPlanState& plan,
+ std::size_t index, const TrainingBatchPartition& partition, std::optional<TrainingBatchGrant>& grant, std::stop_token stop = {}) {
  const auto& entry = manifest.models[index];
  if (index >= plan.shards.size() || entry.model_id != plan.shards[index].model_id || !model.admitted_archive()) throw std::runtime_error("missing or mixed training generation");
  auto continuation = detail::read_training_continuation(*model.admitted_archive());
@@ -89,8 +88,8 @@ detail::TrainingContinuation admit_model(
   expected.recipe = recipe->recipe;
  }
  detail::require_active_training_continuation(*continuation, expected, partition);
- if (grant && *grant!=values.batch_grant) throw std::runtime_error("session models disagree on training memory grant");
- if (!grant) grant=values.batch_grant;
+ if (grant && *grant != values.batch_grant) throw std::runtime_error("session models disagree on training memory grant");
+ if (!grant) grant = values.batch_grant;
  (void)detail::inspect_training_model_checkpoint(model, file, stop);
  return std::move(*continuation);
 }

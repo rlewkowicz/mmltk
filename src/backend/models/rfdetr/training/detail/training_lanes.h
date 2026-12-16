@@ -104,7 +104,7 @@ public:
  std::future<TrainLaneResult> enqueue(DatasetBatchLease checkout, const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches, double gradient_scale,
   size_t parameter_version, const DetectionConfig& detection_config, int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence, bool amp_enabled,
   at::ScalarType autocast_dtype, TrainingSupervisionRoute route, std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index,
-  std::span<const TrainingDonorDescriptor> donors, bool synchronized_normalization=false);
+  std::span<const TrainingDonorDescriptor> donors, bool synchronized_normalization = false);
  void settle(TrainLaneResult&, int device_id);
  [[nodiscard]] std::vector<std::vector<torch::Tensor>> gradient_leaves() const;
  void reconfigure(NativeRfDetrModel&, const std::vector<std::string>& active_names, const GpuAugmentationConfig&, int batch_size, CompilationMode);

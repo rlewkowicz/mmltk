@@ -162,7 +162,7 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     storage_reservation.cpp
     staged_artifact.cpp)
 set_source_files_properties(loading/file_dma_reader.cpp PROPERTIES
-    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/uapi" SKIP_PRECOMPILE_HEADERS ON)
+    SKIP_PRECOMPILE_HEADERS ON)
 install(FILES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/storage-layout.json" DESTINATION share/mmltk)
 mmltk_register_private_headers(mmltk_backend_data
     loading/file_dma_reader.h
@@ -236,6 +236,7 @@ target_include_directories(mmltk_backend_data
         ${MMLTK_TURBOJPEG_INCLUDE_DIR}
 )
 target_include_directories(mmltk_backend_data SYSTEM PRIVATE
+    ${CMAKE_SOURCE_DIR}/platform/gpu-dma/uapi
     ${CMAKE_SOURCE_DIR}/third_party/json/include
 )
 target_link_libraries(mmltk_backend_data

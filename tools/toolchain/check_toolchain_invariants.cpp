@@ -218,8 +218,10 @@ json payload_manifest() {
 }
 class CompilerPolicy {
 public:
- explicit CompilerPolicy(const json& manifest) : cuda_root_(manifest.at("cuda_root").get<std::string>()), cuda_version_(manifest.at("versions").at("cuda").get<std::string>()),
-   nvcc_version_(manifest.at("donor_metadata").at("nvcc_version").get<std::string>()) {
+ explicit CompilerPolicy(const json& manifest)
+     : cuda_root_(manifest.at("cuda_root").get<std::string>()),
+       cuda_version_(manifest.at("versions").at("cuda").get<std::string>()),
+       nvcc_version_(manifest.at("donor_metadata").at("nvcc_version").get<std::string>()) {
   const auto last_dot = cuda_version_.rfind('.');
   if (last_dot != std::string::npos) cuda_version_.resize(last_dot);
  }

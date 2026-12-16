@@ -47,13 +47,12 @@ Status CaptureSession::Impl::OpenDevice() {
  fd_ = open(config.device_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
  if (fd_ < 0) {
   const auto error = errno;
-  auto status=MakeErrnoStatus(error == EACCES || error == EPERM ? StatusCode::kPermissionDenied : StatusCode::kNoDevice, ("open " + config.device_path).c_str(), error);
-  if (error==ENODEV) {
+  auto status = MakeErrnoStatus(error == EACCES || error == EPERM ? StatusCode::kPermissionDenied : StatusCode::kNoDevice, ("open " + config.device_path).c_str(), error);
+  if (error == ENODEV) {
    struct stat selected{}, devices{}, current{};
-   if (!::lstat(config.device_path.c_str(),&selected) && S_ISCHR(selected.st_mode) && major(selected.st_rdev)==81 &&
-       !::stat("/sys/dev/char",&devices) && S_ISDIR(devices.st_mode) &&
-       ::lstat(std::format("/sys/dev/char/81:{}",minor(selected.st_rdev)).c_str(),&current)<0 && errno==ENOENT)
-    status.absence=PhysicalAbsence::Camera;
+   if (!::lstat(config.device_path.c_str(), &selected) && S_ISCHR(selected.st_mode) && major(selected.st_rdev) == 81 && !::stat("/sys/dev/char", &devices) && S_ISDIR(devices.st_mode) &&
+       ::lstat(std::format("/sys/dev/char/81:{}", minor(selected.st_rdev)).c_str(), &current) < 0 && errno == ENOENT)
+    status.absence = PhysicalAbsence::Camera;
   }
   return status;
  }
@@ -66,13 +65,12 @@ Status CaptureSession::Impl::CloseDevice() {
  if (::close(closing_fd) != 0) { return MakeErrnoStatus(StatusCode::kInternalError, "close capture device"); }
  return Status::Ok();
 }
-std::string CaptureConfig::usb_mode(const CaptureFormatInfo& f,std::uint32_t interval) const {
- return std::format("{}/{}/{}/{}x{}:{}:{}:{}:{}:{}:{}:{}",f.link.usb_path,f.link.speed_mbps.value_or(0),hdmi_mode,
-  f.width,f.height,f.pixel_format,f.bytes_per_line,f.colorspace,f.ycbcr_encoding,f.quantization,f.transfer_function,interval);
+std::string CaptureConfig::usb_mode(const CaptureFormatInfo& f, std::uint32_t interval) const {
+ return std::format("{}/{}/{}/{}x{}:{}:{}:{}:{}:{}:{}:{}", f.link.usb_path, f.link.speed_mbps.value_or(0), hdmi_mode, f.width, f.height, f.pixel_format, f.bytes_per_line, f.colorspace,
+  f.ycbcr_encoding, f.quantization, f.transfer_function, interval);
 }
 Status CaptureSession::Impl::ConfigureDevice() {
- if (!config.selection.valid_order())
-  return MakeStatus(StatusCode::kUnsupported,"unsupported clean capture order");
+ if (!config.selection.valid_order()) return MakeStatus(StatusCode::kUnsupported, "unsupported clean capture order");
  const auto device = inspect_video_device(fd_, config.device_path, config.device_api);
  {
   std::lock_guard lock(filled_mutex_);
@@ -80,44 +78,43 @@ Status CaptureSession::Impl::ConfigureDevice() {
  }
  if (device.availability != VideoDeviceAvailability::Available)
   return MakeStatus(StatusCode::kUnsupported, config.device_path + " does not provide accessible single-plane NV12 or BGR streaming capture");
- if (transport_==CaptureTransport::UsbVramDma) {
+ if (transport_ == CaptureTransport::UsbVramDma) {
   v4l2_dv_timings input{};
-  if (DeviceIoctl(VIDIOC_QUERY_DV_TIMINGS,&input)==0) {
-   if (input.type!=V4L2_DV_BT_656_1120 || !input.bt.width || !input.bt.height || !input.bt.pixelclock)
-    return MakeStatus(StatusCode::kUnsupported,"USB DMA input timing is incomplete");
-   config.hdmi_mode=std::format("{}x{}:{}:{}",input.bt.width,input.bt.height,input.bt.pixelclock,input.bt.interlaced);
+  if (DeviceIoctl(VIDIOC_QUERY_DV_TIMINGS, &input) == 0) {
+   if (input.type != V4L2_DV_BT_656_1120 || !input.bt.width || !input.bt.height || !input.bt.pixelclock) return MakeStatus(StatusCode::kUnsupported, "USB DMA input timing is incomplete");
+   config.hdmi_mode = std::format("{}x{}:{}:{}", std::uint32_t(input.bt.width), std::uint32_t(input.bt.height), std::uint64_t(input.bt.pixelclock), std::uint32_t(input.bt.interlaced));
    std::lock_guard lock(filled_mutex_);
-   config.active_hdmi=true;
+   config.active_hdmi = true;
   } else if (config.automatic_camera) {
-   const auto error=errno;
+   const auto error = errno;
    std::lock_guard lock(filled_mutex_);
-   config.transport_refusal=error==ENOLINK?"No active HDMI signal":"HDMI timing query failed with errno "+std::to_string(error);
-   transport_=CaptureTransport::V4l2;
-  } else if (errno!=ENOTTY && errno!=ENODATA && errno!=EINVAL) {
-   if (errno==ENOLINK) return {StatusCode::kNoDevice,"USB DMA input has no active HDMI signal",PhysicalAbsence::HdmiSignal};
-   if (errno==ENOLCK) return MakeStatus(StatusCode::kUnsupported,"USB DMA HDMI signal is unstable");
-   return MakeErrnoStatus(StatusCode::kUnsupported,"USB DMA HDMI timing query");
+   config.transport_refusal = error == ENOLINK ? "No active HDMI signal" : "HDMI timing query failed with errno " + std::to_string(error);
+   transport_ = CaptureTransport::V4l2;
+  } else if (errno != ENOTTY && errno != ENODATA && errno != EINVAL) {
+   if (errno == ENOLINK) return {StatusCode::kNoDevice, "USB DMA input has no active HDMI signal", PhysicalAbsence::HdmiSignal};
+   if (errno == ENOLCK) return MakeStatus(StatusCode::kUnsupported, "USB DMA HDMI signal is unstable");
+   return MakeErrnoStatus(StatusCode::kUnsupported, "USB DMA HDMI timing query");
   } else if (!config.qualification_requested || config.qualification) {
-   return MakeStatus(StatusCode::kUnsupported,"qualified USB DMA input timing cannot be reverified");
+   return MakeStatus(StatusCode::kUnsupported, "qualified USB DMA input timing cannot be reverified");
   }
  }
  Status status = ConfigureCaptureFormat();
  if (!status.ok()) { return status; }
- status=ConfigureFrameRateAndBuffers();
- if (status.ok() && transport_==CaptureTransport::UsbVramDma && !config.qualification_requested) {
-  const auto rate=negotiated_rate_.load();
-  if (!rate.numerator) return MakeStatus(StatusCode::kUnsupported,"camera DMA has no negotiated rate");
-  const auto ticks=(std::uint64_t{10000000}*rate.denominator+rate.numerator/2)/rate.numerator;
-  if (!ticks || ticks>UINT32_MAX) return MakeStatus(StatusCode::kUnsupported,"camera DMA rate is unrepresentable");
-  const auto& decision=config.camera.decision;
+ status = ConfigureFrameRateAndBuffers();
+ if (status.ok() && transport_ == CaptureTransport::UsbVramDma && !config.qualification_requested) {
+  const auto rate = negotiated_rate_.load();
+  if (!rate.numerator) return MakeStatus(StatusCode::kUnsupported, "camera DMA has no negotiated rate");
+  const auto ticks = (std::uint64_t{10000000} * rate.denominator + rate.numerator / 2) / rate.numerator;
+  if (!ticks || ticks > UINT32_MAX) return MakeStatus(StatusCode::kUnsupported, "camera DMA rate is unrepresentable");
+  const auto& decision = config.camera.decision;
   if (!decision.admitted || !config.camera.proof || !config.camera.proof->current() ||
-      config.usb_mode(snapshot_format(),static_cast<std::uint32_t>(ticks))!=decision.capability.identity.negotiated_format) {
+      config.usb_mode(snapshot_format(), static_cast<std::uint32_t>(ticks)) != decision.capability.identity.negotiated_format) {
    if (config.automatic_camera) {
     std::lock_guard lock(filled_mutex_);
-    config.transport_refusal="Camera DMA mode or proof changed before streaming";
-    transport_=CaptureTransport::V4l2;
-   }
-   else return MakeStatus(StatusCode::kUnsupported,decision.admitted?"camera DMA mode or proof changed":decision.capability.reason);
+    config.transport_refusal = "Camera DMA mode or proof changed before streaming";
+    transport_ = CaptureTransport::V4l2;
+   } else
+    return MakeStatus(StatusCode::kUnsupported, decision.admitted ? "camera DMA mode or proof changed" : decision.capability.reason);
   }
  }
  return status;

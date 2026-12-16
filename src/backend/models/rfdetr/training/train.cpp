@@ -84,28 +84,28 @@ int checked_inference_batch_size(size_t batch_size) {
 }
 std::string phase_progress_label(const char* phase, int epoch, int total_epochs) { return std::format("{} {}/{}", phase, epoch + 1, total_epochs); }
 bool is_rank_zero(const DistributedContext& distributed) { return distributed.rank == 0; }
-void apply_periodic_average(const DistributedContext& group,NativeModelAverage& average,
- std::span<const std::unique_ptr<TrainingModel>> models,std::span<const std::uint64_t> successful_images) {
- if (models.size()>kMaximumTrainingModels || models.size()!=successful_images.size()) throw std::logic_error("incomplete periodic training cohort");
- if (std::ranges::all_of(successful_images,[](auto count){return count==0;})) return;
+void apply_periodic_average(const DistributedContext& group, NativeModelAverage& average, std::span<const std::unique_ptr<TrainingModel>> models, std::span<const std::uint64_t> successful_images) {
+ if (models.size() > kMaximumTrainingModels || models.size() != successful_images.size()) throw std::logic_error("incomplete periodic training cohort");
+ if (std::ranges::all_of(successful_images, [](auto count) { return count == 0; })) return;
  if (is_rank_zero(group)) {
-  std::array<const std::vector<NormalizedModelStateEntry>*,kMaximumTrainingModels> inventory{};
-  std::array<double,kMaximumTrainingModels> coefficients{};
-  for (std::size_t index=0;index<models.size();++index) {
-   inventory[index]=&models[index]->merge_state();
-   coefficients[index]=static_cast<double>(successful_images[index]);
+  std::array<const std::vector<NormalizedModelStateEntry>*, kMaximumTrainingModels> inventory{};
+  std::array<double, kMaximumTrainingModels> coefficients{};
+  for (std::size_t index = 0; index < models.size(); ++index) {
+   inventory[index] = &models[index]->merge_state();
+   coefficients[index] = static_cast<double>(successful_images[index]);
   }
-  const auto values=std::span(inventory).first(models.size());
-  average.prepare(values,std::span(coefficients).first(models.size()));
+  const auto values = std::span(inventory).first(models.size());
+  average.prepare(values, std::span(coefficients).first(models.size()));
   average.install(values);
  }
- for (auto& model:models) {
+ for (auto& model : models) {
   if (model->active_batch_norm()) {
    std::vector<torch::Tensor> tensors;
    tensors.reserve(model->merge_state().size());
-   for (const auto& entry:model->merge_state()) tensors.push_back(entry.tensor);
-   broadcast_training_tensors(group,tensors);
-  } else broadcast_training_model(group,model->model());
+   for (const auto& entry : model->merge_state()) tensors.push_back(entry.tensor);
+   broadcast_training_tensors(group, tensors);
+  } else
+   broadcast_training_model(group, model->model());
   model->ordinary_changed();
  }
 }
@@ -162,8 +162,10 @@ struct AdmittedFile final {
  std::shared_ptr<const backend::data::CompiledDataset> dataset;
  std::optional<backend::data::CompiledFile> legacy;
  void require_unchanged() const {
-  if (legacy) legacy->require_unchanged();
-  else snapshot.RequireUnchanged(path);
+  if (legacy)
+   legacy->require_unchanged();
+  else
+   snapshot.RequireUnchanged(path);
   if (dataset && dataset->object()) dataset->object()->require_unchanged();
  }
 };
@@ -198,7 +200,7 @@ TrainRequest finalize_train_request(TrainRequest request) {
 }
 namespace {
 struct TrainingRuntimeOwner::Impl final {
- Impl(const TrainRequest& request, TrainingRunObservation* observation) : options(request),measurement(observation) {}
+ Impl(const TrainRequest& request, TrainingRunObservation* observation) : options(request), measurement(observation) {}
  [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<AdmittedFile>& calibration_split);
  TrainRequest options;
  TrainingRunObservation* measurement;
@@ -219,13 +221,13 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  preparation.Stage(TrainingPreparationStage::Distributed);
  DistributedContext distributed = make_distributed_context(options);
  const bool main_process = is_rank_zero(distributed);
- using Clock=std::chrono::steady_clock;
- const auto stamp=[&] {return measurement?Clock::now():Clock::time_point{};};
- const auto elapsed=[](Clock::time_point start){return std::chrono::duration<double>(Clock::now()-start).count();};
- const auto barrier=[&] {
-  const auto before=stamp();
+ using Clock = std::chrono::steady_clock;
+ const auto stamp = [&] { return measurement ? Clock::now() : Clock::time_point{}; };
+ const auto elapsed = [](Clock::time_point start) { return std::chrono::duration<double>(Clock::now() - start).count(); };
+ const auto barrier = [&] {
+  const auto before = stamp();
   distributed_barrier(distributed);
-  if (measurement) measurement->barrier_seconds+=elapsed(before);
+  if (measurement) measurement->barrier_seconds += elapsed(before);
  };
  TrainingSessionManifest session;
  std::mutex failure_mutex;
@@ -254,16 +256,19 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  };
  TrainRunResult result;
  std::uint64_t active_model = 0;
- const auto activate=[&](std::uint64_t id) {active_model=id;distributed.SetOrigin(session.session_id,id);};
+ const auto activate = [&](std::uint64_t id) {
+  active_model = id;
+  distributed.SetOrigin(session.session_id, id);
+ };
  try {
   if (options.from_scratch && options.encoder_weights_path.empty()) throw std::invalid_argument("scratch training requires a resolved encoder path");
   agree_training_topology(distributed, options.device_id);
-  if (distributed.enabled) mmltk::common::logging::log_if_enabled("rfdetr.training",spdlog::level::trace,[&](auto& log) {
-   const auto& member=options.worker_plan.at(distributed.rank);
-   log.trace(R"({{"event":"training.worker","rank":{},"local_rank":{},"world_size":{},"device":{},"uuid":"{}","numa_node":{},"affinity":"{}","workers":{},"transport":"{}"}})",
-    member.rank,member.local_rank,member.world_size,member.device_id,member.gpu_uuid,member.numa_node,member.cpu_affinity,member.worker_budget,
-    mmltk::frameworks::reflection::enum_name(options.transport));
-  });
+  if (distributed.enabled)
+   mmltk::common::logging::log_if_enabled("rfdetr.training", spdlog::level::trace, [&](auto& log) {
+    const auto& member = options.worker_plan.at(distributed.rank);
+    log.trace(R"({{"event":"training.worker","rank":{},"local_rank":{},"world_size":{},"device":{},"uuid":"{}","numa_node":{},"affinity":"{}","workers":{},"transport":"{}"}})", member.rank,
+     member.local_rank, member.world_size, member.device_id, member.gpu_uuid, member.numa_node, member.cpu_affinity, member.worker_budget, mmltk::frameworks::reflection::enum_name(options.transport));
+   });
   agree_training_request(distributed, options);
   // The launcher selects local GPUs and shares these exact files. Agree the
   // complete inode/version identity, then require it unchanged after admission;
@@ -284,9 +289,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
       auto selected = sources.select(file.path);
       file.snapshot = selected.snapshot();
       if (const auto& object = selected.object()) {
-       const auto existing = std::ranges::find_if(admitted_files, [&](const auto& other) {
-        return other.dataset && other.dataset->object() && other.snapshot == file.snapshot && other.dataset->object()->split() == object->split();
-       });
+       const auto existing = std::ranges::find_if(
+        admitted_files, [&](const auto& other) { return other.dataset && other.dataset->object() && other.snapshot == file.snapshot && other.dataset->object()->split() == object->split(); });
        using Dataset = backend::data::CompiledDataset;
        file.dataset = existing != admitted_files.end() ? existing->dataset : std::make_shared<const Dataset>(Dataset::open(std::move(selected)));
       } else {
@@ -295,7 +299,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
        file.legacy.emplace(std::move(selected));
       }
       file.require_unchanged();
-     } else file.snapshot = common::io::FileSnapshot::Read(file.path);
+     } else
+      file.snapshot = common::io::FileSnapshot::Read(file.path);
      std::ostringstream signature;
      [&]<class Snapshot>(const Snapshot& value) {
       template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^Snapshot, std::meta::access_context::current()))) signature << value.[:field:] << ':';
@@ -328,8 +333,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
    config.loading = options;
-   config.stop=source_stop.get_token();
-   config.operation_rank=static_cast<unsigned>(distributed.rank);
+   config.stop = source_stop.get_token();
+   config.operation_rank = static_cast<unsigned>(distributed.rank);
    config.execution = train_runtime.execution();
    config.execution->placement.cpus = train_runtime.loader_cpus();
    config.reader_pool = reader_pool;
@@ -345,8 +350,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     // of the same admitted file; distinct evaluation sources stay sequential.
     const auto access = admitted->snapshot == training_file->snapshot ? Dataset::AccessPattern::Random : Dataset::AccessPattern::Sequential;
     admitted->require_unchanged();
-    admitted->dataset = shared != admitted_files.end() ? shared->dataset :
-     std::make_shared<const Dataset>(Dataset::open(std::move(admitted->legacy.value()), access, {.workers = reader_pool.get()}));
+    admitted->dataset = shared != admitted_files.end() ? shared->dataset : std::make_shared<const Dataset>(Dataset::open(std::move(admitted->legacy.value()), access, {.workers = reader_pool.get()}));
     admitted->legacy.reset();
     admitted->require_unchanged();
    }
@@ -362,7 +366,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   auto admission_loader =
    std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, local_batch_size), options.prefetch_factor, true));
   auto& train_loader = *admission_loader;
-  const auto train_catalog=train_loader.class_catalog();
+  const auto train_catalog = train_loader.class_catalog();
   preparation.Stage(TrainingPreparationStage::Sampling);
   TrainingDataPlan data_plan(train_loader, options, reader_pool.get());
   // Admit every logical model before training publishes or updates any state.
@@ -377,9 +381,9 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   std::unique_ptr<mmltk::backend::data::DatasetLoader> val_loader;
   preparation.Stage(TrainingPreparationStage::Dataset);
   if (main_process) { val_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.val_compiled_path, val_batch_size, options.prefetch_factor, false)); }
-  const auto inspect_admitted=[&](const std::filesystem::path& path) {
-   const auto item=std::ranges::find(admitted_files,std::filesystem::absolute(path),&AdmittedFile::path);
-   if (item==admitted_files.end()) throw std::logic_error("dataset inspection requires an admitted path");
+  const auto inspect_admitted = [&](const std::filesystem::path& path) {
+   const auto item = std::ranges::find(admitted_files, std::filesystem::absolute(path), &AdmittedFile::path);
+   if (item == admitted_files.end()) throw std::logic_error("dataset inspection requires an admitted path");
    item->require_unchanged();
    if (!item->dataset) {
     auto info = item->legacy.value().inspect();
@@ -388,7 +392,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    }
    return backend::data::CompiledDatasetInfo{path, item->dataset->header(), item->dataset->class_catalog()};
   };
-  const auto validation_info=inspect_admitted(options.val_compiled_path);
+  const auto validation_info = inspect_admitted(options.val_compiled_path);
   const std::uint32_t val_max_instances = validation_info.max_instances_per_image;
   std::optional<mmltk::backend::data::CompiledDatasetInfo> test_info;
   if (!options.test_compiled_path.empty()) { test_info = inspect_admitted(options.test_compiled_path); }
@@ -487,14 +491,13 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   mmltk::common::logging::profile_set_value("rfdetr.train.required_num_queries", dataset_limits.required_num_queries);
   mmltk::common::logging::profile_set_value("rfdetr.train.automatic_num_queries_cap", dataset_limits.automatic_num_queries_cap);
   mmltk::common::logging::profile_set_value("rfdetr.train.query_override", dataset_limits.requested_override ? 1U : 0U);
-  const auto validate_loader = [train_catalog,&artifacts](const mmltk::backend::data::DatasetLoader& loader, const char* split) {
+  const auto validate_loader = [train_catalog, &artifacts](const mmltk::backend::data::DatasetLoader& loader, const char* split) {
    if (loader.image_width() != static_cast<uint32_t>(artifacts.config.resolution) || loader.image_height() != static_cast<uint32_t>(artifacts.config.resolution)) {
     throw std::runtime_error(std::string(split) + " compiled resolution does not match RF-DETR input size");
    }
    if (!loader.class_catalog()->ordered_equal(*train_catalog)) { throw std::runtime_error("ordered compiled class catalog mismatch across train/val/test splits"); }
   };
-  if (!val_loader && !validation_info.class_catalog->ordered_equal(*train_catalog))
-   throw std::runtime_error("ordered validation class catalog mismatch");
+  if (!val_loader && !validation_info.class_catalog->ordered_equal(*train_catalog)) throw std::runtime_error("ordered validation class catalog mismatch");
   validate_loader(train_loader, "train");
   if (val_loader) { validate_loader(*val_loader, "val"); }
   if (test_info.has_value()) {
@@ -587,9 +590,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    return training_dataset_identity(
     source.source_header(), admitted->snapshot, historical ? admitted_signature : resolved_signature, historical ? std::span<const std::byte>{} : source.source_metadata_bytes());
   };
-  const auto source_fingerprint = [&](const data::DatasetLoader* loader, bool historical) {
-   return main_process?dataset_fingerprint(*loader->compiled_source(),historical):std::string{};
-  };
+  const auto source_fingerprint = [&](const data::DatasetLoader* loader, bool historical) { return main_process ? dataset_fingerprint(*loader->compiled_source(), historical) : std::string{}; };
   // The compiled header and admitted file generation already identify each
   // source. Starting training must not scan image or mask payloads for a hash.
   const auto configuration_fingerprint = share_identity(source_fingerprint(&train_loader, false), 64);
@@ -597,7 +598,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   session = resumed ? resumed->manifest() : TrainingSessionManifest{};
   if (!resumed) {
    session.session_id = share_identity(main_process ? training_artifact_identity() : std::string{}, 32);
-   distributed.SetOrigin(session.session_id,active_model);
+   distributed.SetOrigin(session.session_id, active_model);
    session.initialization = initialization;
    session.configuration = configuration_fingerprint;
    session.validation = validation_fingerprint;
@@ -638,41 +639,44 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    const auto detection = make_detection_config(artifacts.config, distributed.world_size, options.compilation_mode);
    auto physical_workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(
     static_cast<std::size_t>(train_lane_count), train_runtime.lane_cpus(), "rfdtrtlane", static_cast<std::size_t>(train_lane_count), &train_runtime.execution().placement, false);
-   const bool periodic=options.lane_configuration.mode==TrainLaneMode::PeriodicAveraging;
+   const bool periodic = options.lane_configuration.mode == TrainLaneMode::PeriodicAveraging;
    // Scheduled evaluation uses the training owner. Selection and final test
    // consume the published architecture without training-only supervision.
-   auto deployment_config=artifacts.config;
-   deployment_config.training_supervision={};
-   const auto evaluation_runtime=[&](const TrainRequest& request,bool test,std::unique_ptr<data::DatasetLoader> loader={}) {
+   auto deployment_config = artifacts.config;
+   deployment_config.training_supervision = {};
+   const auto evaluation_runtime = [&](const TrainRequest& request, bool test, std::unique_ptr<data::DatasetLoader> loader = {}) {
     if (!loader) {
-     const auto& path=test?request.test_compiled_path:request.val_compiled_path;
-     loader=std::make_unique<data::DatasetLoader>(make_loader_config_for(path,val_batch_size,request.prefetch_factor,false));
+     const auto& path = test ? request.test_compiled_path : request.val_compiled_path;
+     loader = std::make_unique<data::DatasetLoader>(make_loader_config_for(path, val_batch_size, request.prefetch_factor, false));
     }
-    if (test) validate_loader(*loader,"test");
-    return std::make_unique<TrainingValidationRuntime>(request,train_runtime,std::move(loader),val_batch_size,
-     artifacts.config.has_keypoints()?EvaluationMetricSet::BBoxAndKeypoint:detection.include_masks?EvaluationMetricSet::BBoxAndMask:EvaluationMetricSet::BBox,
-     artifacts.config.num_select,dataset_limits.automatic);
+    if (test) validate_loader(*loader, "test");
+    return std::make_unique<TrainingValidationRuntime>(request, train_runtime, std::move(loader), val_batch_size,
+     artifacts.config.has_keypoints() ? EvaluationMetricSet::BBoxAndKeypoint
+     : detection.include_masks        ? EvaluationMetricSet::BBoxAndMask
+                                      : EvaluationMetricSet::BBox,
+     artifacts.config.num_select, dataset_limits.automatic);
    };
-   const auto create_model=[&](const TrainRequest& request, const TrainingBatchPartition& batches, std::size_t index, std::shared_ptr<NativeRfDetrModel> native,
-                               std::shared_ptr<const TrainingEpochDraws> draws, bool isolated=false) {
+   const auto create_model = [&](const TrainRequest& request, const TrainingBatchPartition& batches, std::size_t index, std::shared_ptr<NativeRfDetrModel> native,
+                              std::shared_ptr<const TrainingEpochDraws> draws, bool isolated = false) {
     native->configure_supervision_timing(SupervisionTimingSetup{mmltk::backend::ml::cuda::cuda_device(options.device_id), admitted_microbatches, mmltk::common::logging::profile_enabled()});
-    const auto count=batches.slice(distributed.rank).count;
-    auto loader=!isolated && admission_loader && count==local_batch_size?std::move(admission_loader):
-     std::make_unique<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path,std::max<std::size_t>(1,count),options.prefetch_factor,true));
-    return std::make_unique<TrainingModel>(request,batches,index,train_runtime,std::move(loader),std::move(native),data_plan,std::move(draws),distributed,precision,detection,report_failure);
+    const auto count = batches.slice(distributed.rank).count;
+    auto loader = !isolated && admission_loader && count == local_batch_size
+                   ? std::move(admission_loader)
+                   : std::make_unique<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path, std::max<std::size_t>(1, count), options.prefetch_factor, true));
+    return std::make_unique<TrainingModel>(
+     request, batches, index, train_runtime, std::move(loader), std::move(native), data_plan, std::move(draws), distributed, precision, detection, report_failure);
    };
-   const bool profile_batches=requires_training_grant(options);
+   const bool profile_batches = requires_training_grant(options);
    TrainingBatchGrant grant;
    std::uint64_t baseline_reserved{};
    if (resumed) {
-    const auto& saved=resumed->continuation(0);
+    const auto& saved = resumed->continuation(0);
     if (options.automatic_batches && saved.configuration.automatic_batches) {
-     options.rank_batches=saved.configuration.rank_batches;
-     partition=TrainingBatchPartition(options);
+     options.rank_batches = saved.configuration.rank_batches;
+     partition = TrainingBatchPartition(options);
     }
-    if (requires_training_grant(saved.configuration)!=profile_batches)
-     throw std::invalid_argument("Resume cannot add or remove a physical placement policy");
-    grant=saved.values.batch_grant;
+    if (requires_training_grant(saved.configuration) != profile_batches) throw std::invalid_argument("Resume cannot add or remove a physical placement policy");
+    grant = saved.values.batch_grant;
    }
    std::string test_identity;
    if (profile_batches) {
@@ -681,119 +685,118 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     val_loader.reset();
     if (!options.test_compiled_path.empty()) {
      if (main_process) {
-      const auto config=make_loader_config_for(options.test_compiled_path,val_batch_size,options.prefetch_factor,false);
-      test_identity=dataset_fingerprint(*config.source,false);
+      const auto config = make_loader_config_for(options.test_compiled_path, val_batch_size, options.prefetch_factor, false);
+      test_identity = dataset_fingerprint(*config.source, false);
      }
-     test_identity=share_identity(std::move(test_identity),64);
+     test_identity = share_identity(std::move(test_identity), 64);
     }
    }
-   const bool initial_grant=profile_batches && grant.card_peak_bytes.empty();
+   const bool initial_grant = profile_batches && grant.card_peak_bytes.empty();
    if (initial_grant) {
-    const auto calibration_start=stamp();
+    const auto calibration_start = stamp();
     mmltk::common::logging::ScopedProfile calibration{"rfdetr.train.batch_calibration"};
     // Reuse the admitted data and immutable common initialization. Everything
     // mutable (including trajectories, leases and prefetch) dies per vector.
     std::vector<std::shared_ptr<const TrainingEpochDraws>> trial_draws;
-    for (const auto& schedule:schedules) trial_draws.push_back(detail::batch_trial_draws(*schedule,options.batch_size));
-    auto admitted=detail::calibrate_training_batches(options,partition,distributed,
-     [&](const TrainRequest& trial, const TrainingBatchPartition& trial_batches, detail::TrainingBatchTrial& probe) {
+    for (const auto& schedule : schedules) trial_draws.push_back(detail::batch_trial_draws(*schedule, options.batch_size));
+    auto admitted = detail::calibrate_training_batches(options, partition, distributed, [&](const TrainRequest& trial, const TrainingBatchPartition& trial_batches, detail::TrainingBatchTrial& probe) {
      std::vector<std::unique_ptr<TrainingModel>> trials;
      try {
-      auto worst_case=trial;
-      if (worst_case.unfreeze_encoder_last_epochs) worst_case.freeze_encoder=false;
-      for (std::size_t i=0;i<schedules.size();++i) {
+      auto worst_case = trial;
+      if (worst_case.unfreeze_encoder_last_epochs) worst_case.freeze_encoder = false;
+      for (std::size_t i = 0; i < schedules.size(); ++i) {
        activate(data_plan.shards()[i].model_id);
-       trials.push_back(create_model(worst_case,trial_batches,i,make_train_lane_model(*common,options.device_id),trial_draws[i],true));
-       trials.back()->start(physical_workers,nullptr,&probe);
+       trials.push_back(create_model(worst_case, trial_batches, i, make_train_lane_model(*common, options.device_id), trial_draws[i], true));
+       trials.back()->start(physical_workers, nullptr, &probe);
        trials.back()->begin_epoch(trial_draws[i]);
       }
       NativeModelAverage trial_average;
       std::vector<std::uint64_t> trial_images(trials.size());
-      std::unique_ptr<TrainingValidationRuntime> warmed,test;
+      std::unique_ptr<TrainingValidationRuntime> warmed, test;
       std::unique_ptr<NativeRfDetrModel> selected;
-      auto probe_options=trial;
-      probe_options.progress_bar=false;
-      const auto evaluate_capacity=[&](TrainingValidationRuntime& runtime,NativeRfDetrModel& model,EvaluationPurpose purpose) {
-       (void)evaluate_model(probe_options,runtime,model,purpose,EvaluatedWeights::Ordinary,0,std::nullopt,{},true);
+      auto probe_options = trial;
+      probe_options.progress_bar = false;
+      const auto evaluate_capacity = [&](TrainingValidationRuntime& runtime, NativeRfDetrModel& model, EvaluationPurpose purpose) {
+       (void)evaluate_model(probe_options, runtime, model, purpose, EvaluatedWeights::Ordinary, 0, std::nullopt, {}, true);
       };
       probe.measure([&] {
-       for (std::size_t i=0;i<trials.size();++i) {
+       for (std::size_t i = 0; i < trials.size(); ++i) {
         activate(trials[i]->id());
-        trial_images[i]=trials[i]->attempt();
+        trial_images[i] = trials[i]->attempt();
         if (!trial_images[i]) throw std::runtime_error("incomplete optimizer work in training batch calibration");
        }
-      },[&] {
+      }, [&] {
        // Exercise the true merge and broadcast with optimizer state resident.
        // Keep the average and validation lanes through the following turns.
-       if (periodic) apply_periodic_average(distributed,trial_average,trials,trial_images);
+       if (periodic) apply_periodic_average(distributed, trial_average, trials, trial_images);
        if (main_process) {
-        warmed=evaluation_runtime(probe_options,false);
-        evaluate_capacity(*warmed,trials.front()->model(),EvaluationPurpose::ScheduledValidation);
+        warmed = evaluation_runtime(probe_options, false);
+        evaluate_capacity(*warmed, trials.front()->model(), EvaluationPurpose::ScheduledValidation);
        }
       });
-      for (auto& model:trials) model->end_epoch();
-      if (periodic) apply_periodic_average(distributed,trial_average,trials,trial_images);
-      for (auto& model:trials) {
+      for (auto& model : trials) model->end_epoch();
+      if (periodic) apply_periodic_average(distributed, trial_average, trials, trial_images);
+      for (auto& model : trials) {
        model->capture_training_banks();
        model->prepare_evaluation();
       }
       if (main_process) {
        // A new version replaces clones while the previous ones still exist.
-       evaluate_capacity(*warmed,trials.front()->model(),EvaluationPurpose::ScheduledValidation);
-       const bool merge_selection=effective_final_policy(options.lane_configuration)!=TrainFinalPolicy::Off;
-       if (!options.test_compiled_path.empty()) test=evaluation_runtime(probe_options,true);
+       evaluate_capacity(*warmed, trials.front()->model(), EvaluationPurpose::ScheduledValidation);
+       const bool merge_selection = effective_final_policy(options.lane_configuration) != TrainFinalPolicy::Off;
+       if (!options.test_compiled_path.empty()) test = evaluation_runtime(probe_options, true);
        if (merge_selection || test) {
-        selected=std::make_unique<NativeRfDetrModel>(deployment_config,artifacts.class_layout);
+        selected = std::make_unique<NativeRfDetrModel>(deployment_config, artifacts.class_layout);
         selected->to(torch_cuda::cuda_device(options.device_id));
         {
          // Stage independent device tensors as a published CPU archive load
          // does. No trial checkpoint, metric or rendered sample is written.
-         auto values=collect_module_state(trials.front()->model());
-         for (auto& value:values) value.tensor=value.tensor.clone();
-         selected->commit_normalized_state(selected->stage_normalized_state(values,detail::NormalizedModelStateAdmission::RequiredCore));
+         auto values = collect_module_state(trials.front()->model());
+         for (auto& value : values) value.tensor = value.tensor.clone();
+         selected->commit_normalized_state(selected->stage_normalized_state(values, detail::NormalizedModelStateAdmission::RequiredCore));
         }
         if (merge_selection && trials.front()->active_batch_norm()) {
-         auto loader=std::make_shared<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path,options.batch_size,options.prefetch_factor,true));
-         auto values=collect_module_state(*selected);
-         trials.front()->calibrate_selection(*selected,std::move(loader),values);
+         auto loader = std::make_shared<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path, options.batch_size, options.prefetch_factor, true));
+         auto values = collect_module_state(*selected);
+         trials.front()->calibrate_selection(*selected, std::move(loader), values);
         }
-        selected->optimize_for_inference(checked_inference_batch_size(val_batch_size),false,options.compilation_mode);
-        if (merge_selection) evaluate_capacity(*warmed,*selected,EvaluationPurpose::SelectionValidation);
-        if (test) evaluate_capacity(*test,*selected,EvaluationPurpose::FinalTest);
+        selected->optimize_for_inference(checked_inference_batch_size(val_batch_size), false, options.compilation_mode);
+        if (merge_selection) evaluate_capacity(*warmed, *selected, EvaluationPurpose::SelectionValidation);
+        if (test) evaluate_capacity(*test, *selected, EvaluationPurpose::FinalTest);
        }
       }
       // Every rank samples here, before any of the overlapping owners retire.
       probe.finish(train_runtime.config().workers);
      } catch (...) {
-      report_failure(active_model,std::current_exception());
+      report_failure(active_model, std::current_exception());
       distributed_abort(distributed);
       throw;
      }
     });
-    options.rank_batches=std::move(admitted.counts);
-    partition=TrainingBatchPartition(options);
-    grant=std::move(admitted.grant);
-    grant.test_identity=test_identity;
-    if (measurement) measurement->calibration_seconds=elapsed(calibration_start);
+    options.rank_batches = std::move(admitted.counts);
+    partition = TrainingBatchPartition(options);
+    grant = std::move(admitted.grant);
+    grant.test_identity = test_identity;
+    if (measurement) measurement->calibration_seconds = elapsed(calibration_start);
    }
    if (profile_batches) {
-    if (partition.slice(distributed.rank).count!=local_batch_size) admission_loader.reset();
-    agree_training_request(distributed,options);
-    agree_training_grant(distributed,grant);
-    detail::require_training_capacity(grant,distributed.rank,train_runtime.config().workers,test_identity);
-    baseline_reserved=detail::training_allocator_residency(options.device_id);
-    detail::require_training_memory_grant(options,distributed,grant,baseline_reserved);
-    session.request=reusable_train_request(options,resumed?&resumed->manifest().request:nullptr);
+    if (partition.slice(distributed.rank).count != local_batch_size) admission_loader.reset();
+    agree_training_request(distributed, options);
+    agree_training_grant(distributed, grant);
+    detail::require_training_capacity(grant, distributed.rank, train_runtime.config().workers, test_identity);
+    baseline_reserved = detail::training_allocator_residency(options.device_id);
+    detail::require_training_memory_grant(options, distributed, grant, baseline_reserved);
+    session.request = reusable_train_request(options, resumed ? &resumed->manifest().request : nullptr);
    }
    std::unique_ptr<TrainingValidationRuntime> validation;
-   if (main_process) validation=evaluation_runtime(options,false,std::move(val_loader));
-   const auto model_setup_start=stamp();
+   if (main_process) validation = evaluation_runtime(options, false, std::move(val_loader));
+   const auto model_setup_start = stamp();
    for (std::size_t index = 0; index < data_plan.shards().size(); ++index) {
     activate(data_plan.shards()[index].model_id);
     // All trajectories start from the exact complete common state; stochastic
     // seeds are used only by each trajectory's immutable logical data identities.
     auto native = index == 0 ? common : make_train_lane_model(*common, options.device_id);
-    models.push_back(create_model(options,partition,index,std::move(native),schedules[index]));
+    models.push_back(create_model(options, partition, index, std::move(native), schedules[index]));
     if (resumed) {
      const auto& saved = resumed->continuation(index);
      models.back()->stage_resume(resumed->model(index), saved, admit_schedule(index, saved.values.epoch));
@@ -811,11 +814,11 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    if (resumed) last_checkpoint_path = std::filesystem::absolute(options.resume_path);
    for (auto& trajectory : models) {
     activate(trajectory->id());
-    trajectory->start(physical_workers,measurement);
+    trajectory->start(physical_workers, measurement);
    }
    if (measurement) {
-    measurement->model_setup_seconds=elapsed(model_setup_start);
-    measurement->admitted_lanes=models.front()->admitted_lanes();
+    measurement->model_setup_seconds = elapsed(model_setup_start);
+    measurement->admitted_lanes = models.front()->admitted_lanes();
    }
    if (transferred) transferred->model_state.release_admission();
    const int start_epoch = resumed ? static_cast<int>(session.epoch) : 0;
@@ -840,13 +843,13 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     run.execution.training = execution_facts;
     run.execution.validation = validation->execution_facts();
     run.execution.dataset_limits = dataset_limits;
-    run.execution.worker_plan=options.worker_plan;
+    run.execution.worker_plan = options.worker_plan;
     run.execution.rank_batches.assign_range(partition.counts());
     run.execution.card_batches.assign_range(partition.card_totals());
-    static_cast<TrainingBatchGrant&>(run.execution)=grant;
-    run.execution.active_batch_norm=models.front()->active_batch_norm();
-    run.execution.normalization=options.normalization;
-    run.execution.training.admitted_capacity=models.front()->admitted_lanes();
+    static_cast<TrainingBatchGrant&>(run.execution) = grant;
+    run.execution.active_batch_norm = models.front()->active_batch_norm();
+    run.execution.normalization = options.normalization;
+    run.execution.training.admitted_capacity = models.front()->admitted_lanes();
     run.class_layout = artifacts.class_layout;
     run.evaluated_weights = options.use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
     run.source_checkpoint_attempt_id = resume_attempt;
@@ -868,7 +871,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    NativeModelAverage average;
    const auto merge = [&](TrainingMergeBoundary reason) {
     if (!periodic || !merge_schedule.pending()) return;
-    apply_periodic_average(distributed,average,models,successful_images);
+    apply_periodic_average(distributed, average, models, successful_images);
     merge_schedule.retire_interval();
     std::ranges::fill(successful_images, 0);
     if (main_process) {
@@ -922,26 +925,26 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     return evaluated;
    };
    const TrainingPlanState immutable_plan{data_plan.hash(), data_plan.shards()};
-   const auto publish_session=[&](std::vector<TrainingSnapshotPublication>& publications) {
-     session.round = merge_schedule.state().round;
-     session.merge = merge_schedule.state().merge;
-     session.interval_rounds = merge_schedule.state().interval_rounds;
-     session.models.clear();
-     std::vector<std::shared_ptr<const TrainingArtifactAdmission>> candidate_admissions;
-     candidate_admissions.reserve(models.size());
-     for (std::size_t i = 0; i < models.size(); ++i) {
-      const auto& best = models[i]->best();
-      session.models.push_back({models[i]->id(), {}, {}, successful_images[i], best ? std::optional{best->artifact} : std::nullopt});
-      if (best) candidate_admissions.push_back(best->admission);
-     }
-     checkpoint->publish(session, immutable_plan, [&](const std::filesystem::path& destination, std::size_t index) {
-      models[index]->save_resume(destination, metadata, session.attempt_id, original_descriptor, session.request);
-     }, candidate_admissions);
-     for (auto& publication : publications) publication.finish();
-     last_checkpoint_path = checkpoint->path();
+   const auto publish_session = [&](std::vector<TrainingSnapshotPublication>& publications) {
+    session.round = merge_schedule.state().round;
+    session.merge = merge_schedule.state().merge;
+    session.interval_rounds = merge_schedule.state().interval_rounds;
+    session.models.clear();
+    std::vector<std::shared_ptr<const TrainingArtifactAdmission>> candidate_admissions;
+    candidate_admissions.reserve(models.size());
+    for (std::size_t i = 0; i < models.size(); ++i) {
+     const auto& best = models[i]->best();
+     session.models.push_back({models[i]->id(), {}, {}, successful_images[i], best ? std::optional{best->artifact} : std::nullopt});
+     if (best) candidate_admissions.push_back(best->admission);
+    }
+    checkpoint->publish(session, immutable_plan, [&](const std::filesystem::path& destination, std::size_t index) {
+     models[index]->save_resume(destination, metadata, session.attempt_id, original_descriptor, session.request);
+    }, candidate_admissions);
+    for (auto& publication : publications) publication.finish();
+    last_checkpoint_path = checkpoint->path();
    };
    std::optional<TrainingWindowSampler> windows;
-   if (measurement) windows.emplace(options.device_id,*measurement);
+   if (measurement) windows.emplace(options.device_id, *measurement);
    std::uint64_t history_size = 0;
    const auto retain_epoch = [&](const TrainingMetricProgress& progress) {
     if (result.history.size() == result.history.capacity()) result.history.erase(result.history.begin());
@@ -961,22 +964,22 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     for (std::size_t i = 0; i < models.size(); ++i) {
      activate(models[i]->id());
      agree_training_text(distributed, "epoch-model", std::to_string(active_model) + ":" + std::to_string(schedules[i]->microbatches));
-     models[i]->begin_epoch(schedules[i],profile_batches && epoch==start_epoch);
+     models[i]->begin_epoch(schedules[i], profile_batches && epoch == start_epoch);
     }
-    if (initial_grant && epoch==start_epoch) {
-     for (auto& model:models) model->capture_training_banks();
+    if (initial_grant && epoch == start_epoch) {
+     for (auto& model : models) model->capture_training_banks();
      barrier();
      if (main_process) {
       std::vector<TrainingSnapshotPublication> publications;
       publications.reserve(models.size());
-      for (auto& model:models) publications.push_back(model->begin_publication());
+      for (auto& model : models) publications.push_back(model->begin_publication());
       publish_session(publications);
      }
      barrier();
     }
-    if (profile_batches && epoch==start_epoch) {
-     detail::require_training_memory_grant(options,distributed,grant,baseline_reserved);
-     for (auto& model:models) model->begin_draws();
+    if (profile_batches && epoch == start_epoch) {
+     detail::require_training_memory_grant(options, distributed, grant, baseline_reserved);
+     for (auto& model : models) model->begin_draws();
     }
     std::unique_ptr<spdmon::ProgressBar> progress;
     if (main_process && options.progress_bar) {
@@ -991,7 +994,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      progress->set_postfix("cl=warming, bl=warming, l=warming");
     }
     if (windows) windows->start_epoch();
-    const auto train_start=stamp();
+    const auto train_start = stamp();
     std::vector last_live(models.size(), std::chrono::steady_clock::now() - std::chrono::seconds(1));
     for (;;) {
      bool attempted = false;
@@ -1003,7 +1006,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
       attempted = true;
       if (windows) windows->start_attempt();
       const auto images = models[i]->attempt();
-      if (windows) windows->complete_attempt(execution_facts.effective_batch_per_model,images!=0);
+      if (windows) windows->complete_attempt(execution_facts.effective_batch_per_model, images != 0);
       successful_images[i] = mmltk::common::math::checked_add(successful_images[i], images, "merge successful-image counter overflow");
       if (progress) {
        progress->add(execution_facts.effective_batch_per_model);
@@ -1028,18 +1031,17 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     if (windows) windows->finish_epoch();
     for (auto& model : models) model->end_epoch();
     merge(TrainingMergeBoundary::Epoch);
-    if (measurement) measurement->training_seconds+=elapsed(train_start);
-    for (auto& model:models) {
+    if (measurement) measurement->training_seconds += elapsed(train_start);
+    for (auto& model : models) {
      activate(model->id());
      model->capture_training_banks();
-     const auto evaluation_start=stamp();
+     const auto evaluation_start = stamp();
      model->prepare_evaluation();
-     if (measurement && model->active_batch_norm())
-      measurement->recalibration_seconds+=elapsed(evaluation_start);
+     if (measurement && model->active_batch_norm()) measurement->recalibration_seconds += elapsed(evaluation_start);
     }
     barrier();
     if (main_process) {
-     if (measurement && epoch+1==options.epochs) validation->held_out=&measurement->held_out;
+     if (measurement && epoch + 1 == options.epochs) validation->held_out = &measurement->held_out;
      if (periodic && !options.use_ema) {
       // Each trajectory's settled optimizer facts need durable custody even
       // when Live updates coalesce. Only the synchronized record is evaluated.
@@ -1111,7 +1113,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      latest.model_id = 0;
      submit(latest, TrainingRecordRole::Epoch);
      ++result.completed_epochs;
-     validation->held_out=nullptr;
+     validation->held_out = nullptr;
     }
     barrier();
    }
@@ -1138,22 +1140,22 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     const auto evaluate_native = [&](const std::filesystem::path& path) {
      return evaluate_deployment(*validation, EvaluationPurpose::SelectionValidation, {TrainingRecordScope::Session, 0, EvaluatedWeights::Soup}, path);
     };
-    auto layers=models.front()->model().batch_norm_inventory();
-    std::erase_if(layers,[](const auto& layer){return !layer.module->active();});
-    SelectionNormalization normalization{layers,[&](auto& values) {
-     const auto started=stamp();
+    auto layers = models.front()->model().batch_norm_inventory();
+    std::erase_if(layers, [](const auto& layer) { return !layer.module->active(); });
+    SelectionNormalization normalization{layers, [&](auto& values) {
+     const auto started = stamp();
      // All peers have retired training. Final selection has no group turns.
-     detail::with_preserved_training_generators(options.device_id,[&] {
-      NativeRfDetrModel trial(deployment_config,artifacts.class_layout);
+     detail::with_preserved_training_generators(options.device_id, [&] {
+      NativeRfDetrModel trial(deployment_config, artifacts.class_layout);
       trial.to(torch_cuda::cuda_device(options.device_id));
-      auto loader=std::make_shared<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path,options.batch_size,options.prefetch_factor,true));
-      models.front()->calibrate_selection(trial,std::move(loader),values);
+      auto loader = std::make_shared<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path, options.batch_size, options.prefetch_factor, true));
+      models.front()->calibrate_selection(trial, std::move(loader), values);
      });
-     if (measurement) measurement->recalibration_seconds+=elapsed(started);
+     if (measurement) measurement->recalibration_seconds += elapsed(started);
     }};
-    result.selected = select_training_artifact(candidates, effective_final_policy(options.lane_configuration), artifacts.config.task, options.output_dir, evaluate_native,std::move(normalization));
+    result.selected = select_training_artifact(candidates, effective_final_policy(options.lane_configuration), artifacts.config.task, options.output_dir, evaluate_native, std::move(normalization));
     if (!options.test_compiled_path.empty()) {
-     auto test=evaluation_runtime(options,true);
+     auto test = evaluation_runtime(options, true);
      const auto& artifact = result.selected->artifact;
      result.test_summary = evaluate_deployment(*test, EvaluationPurpose::FinalTest, {TrainingRecordScope::SelectedOutput, artifact.model_id, artifact.weights}, artifact.path);
     }
@@ -1201,14 +1203,14 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  if (main_process) result.checkpoint_path = last_checkpoint_path;
  return result;
 }
-TrainingRuntimeOwner::TrainingRuntimeOwner(const TrainRequest& options, TrainingRunObservation* observation) : impl_(std::make_unique<Impl>(options,observation)) {}
+TrainingRuntimeOwner::TrainingRuntimeOwner(const TrainRequest& options, TrainingRunObservation* observation) : impl_(std::make_unique<Impl>(options, observation)) {}
 TrainingRuntimeOwner::~TrainingRuntimeOwner() = default;
 TrainRunResult TrainingRuntimeOwner::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<AdmittedFile>& calibration_split) { return impl_->run(writer, calibration_split); }
 }  // namespace
-TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::stop_token()> deployment_stop,TrainingRunObservation* observation) {
+TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::stop_token()> deployment_stop, TrainingRunObservation* observation) {
  std::unique_ptr<TrainingTelemetryWriter> writer;
  std::optional<AdmittedFile> calibration_split;
- auto result = TrainingRuntimeOwner(options,observation).run(writer, calibration_split);
+ auto result = TrainingRuntimeOwner(options, observation).run(writer, calibration_split);
  if (!options.deployment || !writer || !result.selected) return result;
  auto& outcome = result.deployment.emplace();
  outcome.precision = options.deployment->precision;

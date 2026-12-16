@@ -89,7 +89,12 @@ mod tests {
                 crate::generated::default_workflowsexplorenumanode().unwrap()
             );
             assert!(matches!(
-                update(feature, &mut settings, Message::Transfer(SourceTransfer::GdrCopy)).unwrap(),
+                update(
+                    feature,
+                    &mut settings,
+                    Message::Transfer(SourceTransfer::GdrCopy)
+                )
+                .unwrap(),
                 EditSchedule::FlushNow
             ));
             assert!(matches!(
@@ -111,7 +116,14 @@ mod tests {
         let mut settings = crate::view::settings::installed_settings_model();
         let before = binding(FeatureId::Predict, settings.draft.as_ref().unwrap()).unwrap();
         assert!(binding(FeatureId::Live, settings.draft.as_ref().unwrap()).is_none());
-        assert!(update(FeatureId::Live, &mut settings, Message::Transfer(SourceTransfer::GdrCopy)).is_err());
+        assert!(
+            update(
+                FeatureId::Live,
+                &mut settings,
+                Message::Transfer(SourceTransfer::GdrCopy)
+            )
+            .is_err()
+        );
         assert!(update(FeatureId::Live, &mut settings, Message::NumaNode(3)).is_err());
         let after = binding(FeatureId::Predict, settings.draft.as_ref().unwrap()).unwrap();
         assert_eq!(after.sourcetransfer.value, before.sourcetransfer.value);

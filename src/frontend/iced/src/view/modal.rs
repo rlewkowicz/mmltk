@@ -397,7 +397,10 @@ pub(super) fn release_header(include_settings: bool) -> impl widget::Operation {
         }
         fn focusable(&mut self, id: Option<&widget::Id>, _: Rectangle, state: &mut dyn Focusable) {
             if id == Some(&widget::Id::new(status::TRIGGER_ID))
-                || (self.include_settings && [status::INFO_ID,status::SETTINGS_ID].into_iter().any(|control|id==Some(&widget::Id::new(control))))
+                || (self.include_settings
+                    && [status::INFO_ID, status::SETTINGS_ID]
+                        .into_iter()
+                        .any(|control| id == Some(&widget::Id::new(control))))
             {
                 state.unfocus();
             }

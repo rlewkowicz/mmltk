@@ -51,7 +51,7 @@ inline constexpr auto analyzed_endpoints = [] consteval {
  std::array<AnalyzedEndpoints, 2> endpoints{};  // indexed by estimated
  for (const auto entry : frameworks::reflection::enum_entries<AnalysisDuration>()) {
   const auto clock = analysis_clocks[static_cast<std::size_t>(entry.value)];
-  if (clock.origin == AnalysisOrigin::Readback || clock.origin==AnalysisOrigin::Operation) continue;
+  if (clock.origin == AnalysisOrigin::Readback || clock.origin == AnalysisOrigin::Operation) continue;
   auto& quality = endpoints[clock.estimated];
   auto& endpoint = clock.origin == AnalysisOrigin::Source ? quality.source : quality.arrival;
   if (!endpoint.name.empty()) throw "repeated analyzed origin and clock";

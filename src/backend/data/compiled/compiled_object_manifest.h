@@ -20,9 +20,9 @@
 #include "src/backend/data/compiled/compiled_tensor_format.h"
 namespace mmltk::backend::data::tensor {
 inline constexpr std::string_view coordinator_name = "dataset.mmltk";
-inline constexpr std::array<std::uint8_t, 8> coordinator_magic{'M','M','L','T','K','C','1','3'};
+inline constexpr std::array<std::uint8_t, 8> coordinator_magic{'M', 'M', 'L', 'T', 'K', 'C', '1', '3'};
 struct Coordinator final {
- std::array<std::uint8_t,8> tag = coordinator_magic;
+ std::array<std::uint8_t, 8> tag = coordinator_magic;
  std::uint32_t version = kTensorVersion;
  CompileBackend backend{};
  std::uint8_t resize{};
@@ -40,7 +40,7 @@ struct Membership final {
 };
 struct SourceRecord final {
  Source source{};
- std::array<std::uint8_t,40> name{};
+ std::array<std::uint8_t, 40> name{};
 };
 MMLTK_REFLECT_FIELDS(Coordinator)
 MMLTK_REFLECT_FIELDS(Membership)
@@ -73,8 +73,8 @@ struct ShardIndex final {
  // Derive every address from counts and sizes, independent of placement.
  void layout(std::size_t catalog_bytes, std::size_t semantic_bytes, std::uint64_t image_bytes);
  [[nodiscard]] Bytes encode(std::span<const std::uint8_t> catalog);
- [[nodiscard]] static ShardIndex read(const BlockTarget&, const Coordinator&, std::span<const std::uint8_t> catalog, common::concurrency::CancellationObservation,
-                                      std::size_t remaining = COMPILED_METADATA_CAPACITY);
+ [[nodiscard]] static ShardIndex read(
+  const BlockTarget&, const Coordinator&, std::span<const std::uint8_t> catalog, common::concurrency::CancellationObservation, std::size_t remaining = COMPILED_METADATA_CAPACITY);
 };
 struct Manifest final {
  // Recovery can report an authenticated attempt even when its split links
@@ -95,8 +95,7 @@ struct Manifest final {
  [[nodiscard]] static std::uint64_t minimum_bytes(const Destinations&, std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t splits, std::size_t images, std::size_t stride);
  void plan();
  [[nodiscard]] Bytes encode();
- [[nodiscard]] static Manifest decode_bytes(std::span<const std::uint8_t>, common::concurrency::CancellationObservation = {}, bool intent = false,
-                                            std::vector<std::uint64_t>* shard_rows = nullptr);
+ [[nodiscard]] static Manifest decode_bytes(std::span<const std::uint8_t>, common::concurrency::CancellationObservation = {}, bool intent = false, std::vector<std::uint64_t>* shard_rows = nullptr);
  [[nodiscard]] bool same_attempt(const Manifest&) const noexcept;
  void verify_rows(std::span<const ShardIndex>, common::concurrency::CancellationObservation) const;
  [[nodiscard]] const Membership& membership(Split) const;
@@ -116,6 +115,7 @@ public:
  [[nodiscard]] Split split(const std::filesystem::path&) const;
  [[nodiscard]] bool matches(const std::filesystem::path&, Split) const;
  void require_unchanged() const;
+
 private:
  std::filesystem::path root_;
  common::io::FileHandle file_;
@@ -151,6 +151,7 @@ public:
  [[nodiscard]] FileHeader header() const;
  [[nodiscard]] std::span<const std::uint8_t> cpu_bytes(std::uint32_t shard, std::uint64_t offset, std::size_t count) const;
  void require_unchanged() const;
+
 private:
  [[nodiscard]] ImageEntry entry(std::uint32_t slot, const Membership&) const;
  struct Generation final {

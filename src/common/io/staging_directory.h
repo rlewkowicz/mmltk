@@ -6,10 +6,10 @@
 #include <string_view>
 namespace mmltk::common::io {
 struct StagedNode {
- std::uint64_t mount{},inode{};
+ std::uint64_t mount{}, inode{};
  unsigned type{};
  [[nodiscard]] static StagedNode capture(int descriptor) noexcept;
- [[nodiscard]] bool matches(int parent,const char* name) const noexcept;
+ [[nodiscard]] bool matches(int parent, const char* name) const noexcept;
 };
 [[nodiscard]] bool same_staged_node(int descriptor, int parent, const char* name) noexcept;
 // Owns a uniquely named staging directory created beside `destination`, and removes the tree again on
@@ -25,7 +25,7 @@ public:
  StagingDirectory& operator=(StagingDirectory&&) = delete;
  [[nodiscard]] const std::filesystem::path& path() const noexcept;
  [[nodiscard]] bool unchanged() const noexcept;
- void retire_exchange(ScopedFd prior) noexcept { node_=std::move(prior); }
+ void retire_exchange(ScopedFd prior) noexcept { node_ = std::move(prior); }
  void published() noexcept;
 
 private:

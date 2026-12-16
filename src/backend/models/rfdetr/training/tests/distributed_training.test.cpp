@@ -38,28 +38,29 @@ std::array<int, 2> selected_devices(int count) {
  REQUIRE(devices[0] != devices[1]);
  return devices;
 }
-void require_successful_workers(Workers& workers,std::span<const int> devices) {
+void require_successful_workers(Workers& workers, std::span<const int> devices) {
  std::set<int> pids;
- visit_distributed_results(workers,devices,[&](std::size_t rank,const WorkerResult& result) {
-  CAPTURE(rank,result.assigned_device,result.pid,result.retired);
-  const int exit_code=WIFEXITED(result.status)?WEXITSTATUS(result.status):-1;
-  if (!result.setup_failure && result.pid>0 && result.pid!=::getpid() && exit_code==0 && result.cause.empty() && result.retired) {
+ visit_distributed_results(workers, devices, [&](std::size_t rank, const WorkerResult& result) {
+  CAPTURE(rank, result.assigned_device, result.pid, result.retired);
+  const int exit_code = WIFEXITED(result.status) ? WEXITSTATUS(result.status) : -1;
+  if (!result.setup_failure && result.pid > 0 && result.pid != ::getpid() && exit_code == 0 && result.cause.empty() && result.retired) {
    CHECK(pids.insert(result.pid).second);
    return;
   }
-  const int signal_number=WIFSIGNALED(result.status)?WTERMSIG(result.status):0;
-  CAPTURE(result.status,exit_code,signal_number,result.cause);
+  const int signal_number = WIFSIGNALED(result.status) ? WTERMSIG(result.status) : 0;
+  CAPTURE(result.status, exit_code, signal_number, result.cause);
   INFO(result.output);
   if (result.setup_failure)
    FAIL_CHECK("worker setup failed at " << process::child_setup_stage_label(result.setup_failure->stage) << ", errno " << result.setup_failure->error_number);
-  else FAIL_CHECK("training worker failed to complete and retire successfully");
+  else
+   FAIL_CHECK("training worker failed to complete and retire successfully");
  });
- REQUIRE(workers.size()==devices.size());
- REQUIRE(pids.size()==devices.size());
+ REQUIRE(workers.size() == devices.size());
+ REQUIRE(pids.size() == devices.size());
 }
 }  // namespace mmltk::backend::models::rfdetr::testsupport
 using namespace mmltk::backend::models::rfdetr::testsupport;
-namespace process=mmltk::frameworks::process;
+namespace process = mmltk::frameworks::process;
 TEST_CASE("Two selected GPUs retain the global training objective and early NCCL overlap", "[rfdetr][training][distributed][nccl]") {
  const auto count = mmltk::testsupport::checked_cuda_device_count();
  if (count < 2) SKIP("Two CUDA devices unavailable; NCCL training coverage unverified");
@@ -78,7 +79,7 @@ TEST_CASE("Two selected GPUs retain the global training objective and early NCCL
  SECTION("cancellation retains a real in-flight metric collective") { scenario = "cancel-metric"; }
  SECTION("cancellation retains real in-flight coalesced broadcasts") { scenario = "cancel-broadcast"; }
  CAPTURE(scenario);
- auto children = start_distributed_workers(store, devices, scenario,false,mmltk::backend::models::rfdetr::TrainingTransport::Ordinary);
+ auto children = start_distributed_workers(store, devices, scenario, false, mmltk::backend::models::rfdetr::TrainingTransport::Ordinary);
  visit_distributed_results(children, devices, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
   INFO(result.output);
   CHECK_FALSE(result.setup_failure.has_value());

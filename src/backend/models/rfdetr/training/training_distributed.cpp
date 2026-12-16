@@ -43,41 +43,40 @@ namespace mmltk::backend::models::rfdetr {
 namespace tc = mmltk::backend::ml::cuda;
 namespace gpu = mmltk::frameworks::gpu;
 namespace {
-namespace serial=frameworks::serialization;
-constexpr serial::wire::Limits failure_limits{.max_bytes=68U*1024U,.max_items=32,.max_depth=8};
+namespace serial = frameworks::serialization;
+constexpr serial::wire::Limits failure_limits{.max_bytes = 68U * 1024U, .max_items = 32, .max_depth = 8};
 std::vector<std::uint8_t> encode_failure(const TrainingFailure& cause) {
  serial::wire::ByteBuffer encoded;
- if (!serial::encode(cause,encoded,failure_limits)) throw std::runtime_error("training failure exceeds canonical bounds");
- const auto* begin=reinterpret_cast<const std::uint8_t*>(encoded.data());
- return {begin,begin+encoded.size()};
+ if (!serial::encode(cause, encoded, failure_limits)) throw std::runtime_error("training failure exceeds canonical bounds");
+ const auto* begin = reinterpret_cast<const std::uint8_t*>(encoded.data());
+ return {begin, begin + encoded.size()};
 }
 TrainingFailure decode_failure(std::span<const std::uint8_t> bytes) {
- const auto decoded=serial::decode<TrainingFailure>({std::as_bytes(bytes),{}},failure_limits);
+ const auto decoded = serial::decode<TrainingFailure>({std::as_bytes(bytes), {}}, failure_limits);
  if (!decoded) throw std::runtime_error("invalid distributed training first cause");
  return *decoded;
 }
-
 // One bounded attempt. There is no blocking fallback on the rank's exit
 // path. The launcher always retains independent process and release status.
-void send_failure(int descriptor,const std::vector<std::uint8_t>& wire) noexcept {
- if (descriptor>=0) (void)::send(descriptor,wire.data(),wire.size(),MSG_NOSIGNAL|MSG_DONTWAIT);
+void send_failure(int descriptor, const std::vector<std::uint8_t>& wire) noexcept {
+ if (descriptor >= 0) (void)::send(descriptor, wire.data(), wire.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 // One supervisor per rank. Only armed obligations have a deadline. A slot
 // stays allocated until its CUDA stream has passed the release callback or
 // its complete owner enters terminal custody.
 class CommunicationDeadlines final {
- using Clock=std::chrono::steady_clock;
+ using Clock = std::chrono::steady_clock;
  struct Expiry final {
-  std::vector<std::uint8_t> timeout,lost;
-  explicit Expiry(const std::string& session={},std::uint64_t model=0)
-   :timeout(encode_failure({session,model,1,"training publication or retirement timed out"})),
-    lost(encode_failure({session,model,1,"training parent control lost"})) {}
+  std::vector<std::uint8_t> timeout, lost;
+  explicit Expiry(const std::string& session = {}, std::uint64_t model = 0)
+      : timeout(encode_failure({session, model, 1, "training publication or retirement timed out"})), lost(encode_failure({session, model, 1, "training parent control lost"})) {}
  };
+
 public:
- void SetOrigin(const std::string& session,std::uint64_t model) {
-  Expiry next(session,model);
+ void SetOrigin(const std::string& session, std::uint64_t model) {
+  Expiry next(session, model);
   std::lock_guard lock(mutex_);
-  std::swap(next,expiry_);
+  std::swap(next, expiry_);
  }
  void RememberClaim(std::vector<std::uint8_t> wire) {
   std::lock_guard lock(mutex_);
@@ -90,55 +89,66 @@ public:
   Clock::time_point deadline{};
   void arm(CommunicationDeadlines* active) {
    if (!active) return;
-   owner=active;
+   owner = active;
    std::lock_guard lock(owner->mutex_);
-   deadline=Clock::now()+owner->limit_;
-   previous=owner->last_;
-   if (previous) previous->next=this;
-   else owner->first_=this;
-   owner->last_=this;
+   deadline = Clock::now() + owner->limit_;
+   previous = owner->last_;
+   if (previous)
+    previous->next = this;
+   else
+    owner->first_ = this;
+   owner->last_ = this;
    if (!previous) owner->changed_.notify_one();
   }
   void release() noexcept {
    if (!owner) return;
    std::lock_guard lock(owner->mutex_);
-   if (previous) previous->next=next;
-   else owner->first_=next;
-   if (next) next->previous=previous;
-   else owner->last_=previous;
+   if (previous)
+    previous->next = next;
+   else
+    owner->first_ = next;
+   if (next)
+    next->previous = previous;
+   else
+    owner->last_ = previous;
    if (!previous) owner->changed_.notify_one();
-   owner=nullptr;
-   next=previous=nullptr;
+   owner = nullptr;
+   next = previous = nullptr;
   }
-  static void complete(void* pending) noexcept {static_cast<Pending*>(pending)->release();}
+  static void complete(void* pending) noexcept { static_cast<Pending*>(pending)->release(); }
  };
  struct Scope final {
   Pending pending;
-  explicit Scope(CommunicationDeadlines* deadlines) {pending.arm(deadlines);}
-  ~Scope(){pending.release();}
-  Scope(const Scope&)=delete;
+  explicit Scope(CommunicationDeadlines* deadlines) { pending.arm(deadlines); }
+  ~Scope() { pending.release(); }
+  Scope(const Scope&) = delete;
  };
- CommunicationDeadlines(std::chrono::milliseconds limit,std::stop_token parent,int relay,std::atomic<bool>& reported)
-  :limit_(limit),supervisor_([this,parent,relay,&reported](std::stop_token stop) {
-   const auto wake=[this]{std::lock_guard lock(mutex_);changed_.notify_all();};
-   std::stop_callback cancelled(stop,wake);
-   std::stop_callback lost(parent,wake);
-   std::unique_lock lock(mutex_);
-   while (!stop.stop_requested() && !parent.stop_requested()) {
-    if (!first_) changed_.wait(lock);
-    else if (first_->deadline<=Clock::now()) break;
-    else {
-     const auto end=first_->deadline;
-     changed_.wait_until(lock,end);
-    }
-   }
-   if (stop.stop_requested()) return;
-   // The rendezvous, model owner, allocators or error streams can be the
-   // stalled resource. All bytes are ready before entering the obligation.
-   if (!reported.exchange(true))
-    send_failure(relay,!claim_.empty()?claim_:(parent.stop_requested()?expiry_.lost:expiry_.timeout));
-   ::_exit(124);
-  }) {}
+ CommunicationDeadlines(std::chrono::milliseconds limit, std::stop_token parent, int relay, std::atomic<bool>& reported)
+     : limit_(limit), supervisor_([this, parent, relay, &reported](std::stop_token stop) {
+        const auto wake = [this] {
+         std::lock_guard lock(mutex_);
+         changed_.notify_all();
+        };
+        std::stop_callback cancelled(stop, wake);
+        std::stop_callback lost(parent, wake);
+        std::unique_lock lock(mutex_);
+        while (!stop.stop_requested() && !parent.stop_requested()) {
+         if (!first_)
+          changed_.wait(lock);
+         else if (first_->deadline <= Clock::now())
+          break;
+         else {
+          const auto end = first_->deadline;
+          changed_.wait_until(lock, end);
+         }
+        }
+        if (stop.stop_requested()) return;
+        // The rendezvous, model owner, allocators or error streams can be the
+        // stalled resource. All bytes are ready before entering the obligation.
+        if (!reported.exchange(true)) send_failure(relay, !claim_.empty() ? claim_ : (parent.stop_requested() ? expiry_.lost : expiry_.timeout));
+        ::_exit(124);
+       }) {}
+
 private:
  std::mutex mutex_;
  std::condition_variable changed_;
@@ -150,16 +160,18 @@ private:
  std::jthread supervisor_;
 };
 }  // namespace
-void relay_training_failure(int descriptor,const TrainingFailure& cause) noexcept {
- if (descriptor<0) return;
- try {send_failure(descriptor,encode_failure(cause));} catch (...) {}
+void relay_training_failure(int descriptor, const TrainingFailure& cause) noexcept {
+ if (descriptor < 0) return;
+ try {
+  send_failure(descriptor, encode_failure(cause));
+ } catch (...) {}
 }
 std::optional<TrainingFailure> receive_training_failure(int descriptor) {
- std::array<std::uint8_t,failure_limits.max_bytes> bytes{};
+ std::array<std::uint8_t, failure_limits.max_bytes> bytes{};
  ssize_t received;
- do {received=::recv(descriptor,bytes.data(),bytes.size(),MSG_TRUNC|MSG_DONTWAIT);} while(received<0 && errno==EINTR);
- if (!received || (received<0 && (errno==EAGAIN || errno==EWOULDBLOCK))) return {};
- if (received<0 || static_cast<std::size_t>(received)>bytes.size()) throw std::runtime_error("invalid rank failure packet");
+ do { received = ::recv(descriptor, bytes.data(), bytes.size(), MSG_TRUNC | MSG_DONTWAIT); } while (received < 0 && errno == EINTR);
+ if (!received || (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) return {};
+ if (received < 0 || static_cast<std::size_t>(received) > bytes.size()) throw std::runtime_error("invalid rank failure packet");
  return decode_failure(std::span(bytes).first(static_cast<std::size_t>(received)));
 }
 struct DistributedContext::Transport final {
@@ -174,37 +186,37 @@ struct DistributedContext::Transport final {
  std::mutex origin_mutex;
  std::string session;
  std::uint64_t model{};
- int relay=-1;
+ int relay = -1;
  std::atomic<bool> reported{};
  std::unique_ptr<CommunicationDeadlines> deadlines;
  TrainingFailure origin(std::string_view reason) {
   std::lock_guard lock(origin_mutex);
-  return {session,model,1,std::string(reason.substr(0,65536))};
+  return {session, model, 1, std::string(reason.substr(0, 65536))};
  }
  TrainingFailure claim(const TrainingFailure& cause) {
   CommunicationDeadlines::Scope claiming(deadlines.get());
-  auto retained=cause;
+  auto retained = cause;
   if (store) try {
-   const auto wire=encode_failure(cause);
-   if (deadlines) deadlines->RememberClaim(wire);
-   retained=decode_failure(store->compareSet("training/session-first-cause",{},wire));
-  } catch (...) {
-   // Loss of the rendezvous must not replace the originating local failure.
-  }
+    const auto wire = encode_failure(cause);
+    if (deadlines) deadlines->RememberClaim(wire);
+    retained = decode_failure(store->compareSet("training/session-first-cause", {}, wire));
+   } catch (...) {
+    // Loss of the rendezvous must not replace the originating local failure.
+   }
   if (!reported.load()) {
-   const auto wire=encode_failure(retained);
-   if (!reported.exchange(true)) send_failure(relay,wire);
+   const auto wire = encode_failure(retained);
+   if (!reported.exchange(true)) send_failure(relay, wire);
   }
   return retained;
  }
 };
-void DistributedContext::SetOrigin(std::string_view session,std::uint64_t model) const {
+void DistributedContext::SetOrigin(std::string_view session, std::uint64_t model) const {
  if (!transport_) return;
  std::lock_guard lock(transport_->origin_mutex);
- if (transport_->session==session && transport_->model==model) return;
- transport_->session=session;
- transport_->model=model;
- if (transport_->deadlines) transport_->deadlines->SetOrigin(transport_->session,model);
+ if (transport_->session == session && transport_->model == model) return;
+ transport_->session = session;
+ transport_->model = model;
+ if (transport_->deadlines) transport_->deadlines->SetOrigin(transport_->session, model);
 }
 DistributedContext::DistributedContext() = default;
 DistributedContext::~DistributedContext() = default;
@@ -224,53 +236,53 @@ DistributedContext DistributedContext::from_backend(int rank, int world, int dev
 }
 c10::intrusive_ptr<c10d::Backend> DistributedContext::backend() const { return transport_->backend; }
 c10::intrusive_ptr<c10d::Store> DistributedContext::store() const { return transport_->store; }
-DistributedContext make_distributed_context(const TrainRequest& request,std::optional<std::chrono::milliseconds> timeout) {
- const int device=request.device_id, rank=request.distributed_rank, world=request.distributed_world_size;
+DistributedContext make_distributed_context(const TrainRequest& request, std::optional<std::chrono::milliseconds> timeout) {
+ const int device = request.device_id, rank = request.distributed_rank, world = request.distributed_world_size;
  if (!request.distributed_worker) {
   DistributedContext result;
-  result.device_id=device;
+  result.device_id = device;
   return result;
  }
  validate_train_placement(request);
  if (request.distributed_store_path.empty() || request.worker_plan.empty()) throw std::runtime_error("distributed training worker requires its materialized launch and store");
 #if defined(USE_C10D_NCCL)
  tc::TorchCudaDeviceGuard guard(tc::checked_device_index(device));
- const bool native=request.transport==TrainingTransport::NativeMultiRank;
+ const bool native = request.transport == TrainingTransport::NativeMultiRank;
  if (!gpu::DeviceDmaSession::Application().borrowed()) throw std::runtime_error("distributed worker requires an authenticated parent DMA session");
- const auto require_setting=[](const char* name,std::string_view expected) {
-  const char* value=std::getenv(name);
-  if (!value || expected!=value) throw std::runtime_error(std::string("unqualified distributed setting ")+name);
+ const auto require_setting = [](const char* name, std::string_view expected) {
+  const char* value = std::getenv(name);
+  if (!value || expected != value) throw std::runtime_error(std::string("unqualified distributed setting ") + name);
  };
- if (request.transport==TrainingTransport::Ordinary) {
-  require_setting("NCCL_VRAMSHARE_TRANSPORT","0");
+ if (request.transport == TrainingTransport::Ordinary) {
+  require_setting("NCCL_VRAMSHARE_TRANSPORT", "0");
   if (std::getenv("NCCL_VRAMSHARE_DISTRIBUTED")) throw std::runtime_error("strict protocol leaked into ordinary training");
  } else {
- require_setting("NCCL_VRAMSHARE_DISTRIBUTED","1");
- require_setting("NCCL_MULTI_RANK_GPU_ENABLE",native?"1":"0");
- require_setting("NCCL_VRAMSHARE_WRITE_ONLY_CE",request.transport==TrainingTransport::VulkanTransfer?"1":"0");
- require_setting("NCCL_VRAMSHARE_WRITE_ONLY_DIRECT",request.transport==TrainingTransport::VulkanTransfer?"0":"1");
+  require_setting("NCCL_VRAMSHARE_DISTRIBUTED", "1");
+  require_setting("NCCL_MULTI_RANK_GPU_ENABLE", native ? "1" : "0");
+  require_setting("NCCL_VRAMSHARE_WRITE_ONLY_CE", request.transport == TrainingTransport::VulkanTransfer ? "1" : "0");
+  require_setting("NCCL_VRAMSHARE_WRITE_ONLY_DIRECT", request.transport == TrainingTransport::VulkanTransfer ? "0" : "1");
  }
- const auto deadline=timeout.value_or(c10d::kProcessGroupNCCLDefaultTimeout);
- auto result=DistributedContext::from_backend(rank,world,device,{});
- auto& transport=*result.transport_;
- transport.timeout=deadline;
- transport.members=request.worker_plan;
+ const auto deadline = timeout.value_or(c10d::kProcessGroupNCCLDefaultTimeout);
+ auto result = DistributedContext::from_backend(rank, world, device, {});
+ auto& transport = *result.transport_;
+ transport.timeout = deadline;
+ transport.members = request.worker_plan;
  const auto& role = transport.role.emplace(request, rank);
- auto& owner=gpu::DeviceDmaSession::Application();
- transport.relay=owner.result_descriptor();
- transport.deadlines=std::make_unique<CommunicationDeadlines>(deadline,owner.parent_loss(),transport.relay,transport.reported);
+ auto& owner = gpu::DeviceDmaSession::Application();
+ transport.relay = owner.result_descriptor();
+ transport.deadlines = std::make_unique<CommunicationDeadlines>(deadline, owner.parent_loss(), transport.relay, transport.reported);
  CommunicationDeadlines::Scope admission(transport.deadlines.get());
  // The full world rendezvous owns identities and first cause. Local
  // exchanges send only their ordered representatives into the NCCL group.
  try {
-  transport.store=c10::make_intrusive<c10d::FileStore>(request.distributed_store_path.string(),world);
+  transport.store = c10::make_intrusive<c10d::FileStore>(request.distributed_store_path.string(), world);
   transport.store->setTimeout(deadline);
   if (const auto communicator = role.communicator()) {
-   auto options=c10::make_intrusive<c10d::ProcessGroupNCCL::Options>();
-   options->timeout=deadline;
-   auto backend=c10::make_intrusive<c10d::ProcessGroupNCCL>(transport.store,communicator->rank,communicator->size,std::move(options));
+   auto options = c10::make_intrusive<c10d::ProcessGroupNCCL::Options>();
+   options->timeout = deadline;
+   auto backend = c10::make_intrusive<c10d::ProcessGroupNCCL>(transport.store, communicator->rank, communicator->size, std::move(options));
    backend->setBoundDeviceId(tc::cuda_device(device));
-   transport.backend=std::move(backend);
+   transport.backend = std::move(backend);
   }
  } catch (...) {
   distributed_abort(result);
@@ -282,18 +294,22 @@ DistributedContext make_distributed_context(const TrainRequest& request,std::opt
  throw std::runtime_error("distributed RF-DETR training requires a LibTorch build with NCCL/c10d enabled");
 #endif
 }
-void distributed_abort(const DistributedContext& group,std::exception_ptr cause) noexcept {
+void distributed_abort(const DistributedContext& group, std::exception_ptr cause) noexcept {
  if (!group.transport_) return;
- auto& transport=*group.transport_;
+ auto& transport = *group.transport_;
  CommunicationDeadlines::Scope aborting(transport.deadlines.get());
  if (cause && !transport.reported) try {
-  try {std::rethrow_exception(cause);}
-  catch (const std::exception& error) {transport.claim(transport.origin(error.what()));}
-  catch (...) {transport.claim(transport.origin("unknown training communication failure"));}
- } catch (...) {}
+   try {
+    std::rethrow_exception(cause);
+   } catch (const std::exception& error) { transport.claim(transport.origin(error.what())); } catch (...) {
+    transport.claim(transport.origin("unknown training communication failure"));
+   }
+  } catch (...) {}
  if (!transport.aborted.exchange(true)) {
   if (group.transport_->local) group.transport_->local->Abort();
-  if (group.transport_->backend) try {group.transport_->backend->abort();} catch (...) {}
+  if (group.transport_->backend) try {
+    group.transport_->backend->abort();
+   } catch (...) {}
  }
 }
 TrainingFailure claim_training_failure(const DistributedContext& group, const TrainingFailure& cause) {
@@ -306,7 +322,10 @@ void distributed_shutdown(const DistributedContext& group) {
   try {
    if (group.transport_->local) group.transport_->local->Shutdown();
    if (group.transport_->backend) group.transport_->backend->shutdown();
-  } catch (...) {distributed_abort(group);throw;}
+  } catch (...) {
+   distributed_abort(group);
+   throw;
+  }
  }
 }
 struct TrainingCollectiveWork::Owner final {
@@ -314,7 +333,7 @@ struct TrainingCollectiveWork::Owner final {
   DistributedContext group;
   std::vector<torch::Tensor> tensors;
   c10::intrusive_ptr<c10d::Work> work;
-  at::cuda::CUDAEvent input,output;
+  at::cuda::CUDAEvent input, output;
   CommunicationDeadlines::Pending publication;
   bool submitted = false, joined = false;
   Slot() { tensors.reserve(1); }
@@ -326,7 +345,9 @@ struct TrainingCollectiveWork::Owner final {
   // Keep telemetry off the Torch pool. A producer or the accumulation
   // stream could otherwise borrow the same stream and inherit these waits.
   cudaStream_t observation{};
-  ~State() { if (observation) (void)cudaStreamDestroy(observation); }
+  ~State() {
+   if (observation) (void)cudaStreamDestroy(observation);
+  }
   std::vector<Slot> slots;
   std::size_t used = 0;
   std::vector<torch::Tensor> retained;
@@ -353,9 +374,9 @@ TrainingCollectiveWork& TrainingCollectiveWork::operator=(TrainingCollectiveWork
  }
  return *this;
 }
-std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, const torch::Tensor& tensor, detail::TrainingCollective operation,detail::TrainingPublicationTiming* timing) {
- using Kind=detail::TrainingCollective::Kind;
- if (operation.kind()==Kind::HierarchicalMoments) {
+std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, const torch::Tensor& tensor, detail::TrainingCollective operation, detail::TrainingPublicationTiming* timing) {
+ using Kind = detail::TrainingCollective::Kind;
+ if (operation.kind() == Kind::HierarchicalMoments) {
   if (!group.enabled || !group.transport_ || !group.transport_->local) throw std::invalid_argument("invalid hierarchical BatchNorm contribution");
   detail::HierarchicalMomentRows::require(tensor);
  }
@@ -366,8 +387,8 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
  if (group.enabled && group.device_id != state.device) throw std::invalid_argument("training collective transport uses a different CUDA device");
  if (group.enabled && (!group.transport_ || (!group.transport_->backend && !group.transport_->local) || group.transport_->aborted || group.transport_->shutdown))
   throw std::runtime_error("training collective transport is unavailable");
- if (operation.kind()==Kind::CardSum && (!group.enabled || !group.transport_->local)) throw std::invalid_argument("BatchNorm card sum requires local transport");
- if (group.enabled && operation.kind()!=Kind::Broadcast && (tensor.scalar_type()==at::kByte || tensor.scalar_type()==at::kChar || tensor.scalar_type()==at::kBool))
+ if (operation.kind() == Kind::CardSum && (!group.enabled || !group.transport_->local)) throw std::invalid_argument("BatchNorm card sum requires local transport");
+ if (group.enabled && operation.kind() != Kind::Broadcast && (tensor.scalar_type() == at::kByte || tensor.scalar_type() == at::kChar || tensor.scalar_type() == at::kBool))
   throw std::invalid_argument("8-bit reductions are outside the qualified training profile");
  const auto stream = tc::getCurrentCUDAStream(tc::checked_device_index(state.device));
  if (state.used && stream != state.stream) throw std::logic_error("collective operation changed its launch stream before settlement");
@@ -390,23 +411,23 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
   CommunicationDeadlines::Scope submission(group.transport_->deadlines.get());
   if (group.transport_->local) {
    slot.publication.arm(group.transport_->deadlines.get());
-   group.transport_->local->Submit(slot.tensors,operation,group.transport_->backend.get(),slot.work,slot.input,slot.output,CommunicationDeadlines::Pending::complete,&slot.publication,timing);
+   group.transport_->local->Submit(slot.tensors, operation, group.transport_->backend.get(), slot.work, slot.input, slot.output, CommunicationDeadlines::Pending::complete, &slot.publication, timing);
    return index;
   }
   if (timing) {
    // Serialize only observation events. The ordinary launch stream is free
    // to submit later ready buckets before this publication completes.
-   timing->recorded=false;
+   timing->recorded = false;
    try {
-    if (state.observation || cudaStreamCreateWithFlags(&state.observation,cudaStreamNonBlocking)==cudaSuccess) {
-     const auto observer=tc::getStreamFromExternal(state.observation,tc::checked_device_index(state.device));
+    if (state.observation || cudaStreamCreateWithFlags(&state.observation, cudaStreamNonBlocking) == cudaSuccess) {
+     const auto observer = tc::getStreamFromExternal(state.observation, tc::checked_device_index(state.device));
      slot.input.record(stream);
      slot.input.block(observer);
      timing->start(observer);
     }
-   } catch (...) { timing->recorded=false; }
+   } catch (...) { timing->recorded = false; }
   }
-  if (operation.kind()==Kind::Sum)
+  if (operation.kind() == Kind::Sum)
    slot.work = group.transport_->backend->allreduce(slot.tensors);
   else {
    c10d::BroadcastOptions options;
@@ -417,11 +438,13 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
   if (!slot.work) throw std::runtime_error("training collective returned no Work handle");
   if (timing && timing->recorded) {
    try {
-    const auto observer=tc::getStreamFromExternal(state.observation,tc::checked_device_index(state.device));
+    const auto observer = tc::getStreamFromExternal(state.observation, tc::checked_device_index(state.device));
     tc::TorchCudaStreamGuard guard(observer);
-    if (slot.work->wait()) timing->finish(observer);
-    else timing->recorded=false;
-   } catch (...) { timing->recorded=false; }
+    if (slot.work->wait())
+     timing->finish(observer);
+    else
+     timing->recorded = false;
+   } catch (...) { timing->recorded = false; }
   }
  } catch (...) {
   state.failure = cudaErrorUnknown;
@@ -430,14 +453,14 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
  }
  return index;
 }
-std::size_t TrainingCollectiveWork::all_reduce(const DistributedContext& group, const torch::Tensor& tensor,detail::TrainingPublicationTiming* timing) {
- return submit(group,tensor,detail::TrainingCollective::sum(),timing);
+std::size_t TrainingCollectiveWork::all_reduce(const DistributedContext& group, const torch::Tensor& tensor, detail::TrainingPublicationTiming* timing) {
+ return submit(group, tensor, detail::TrainingCollective::sum(), timing);
 }
-std::size_t TrainingCollectiveWork::hierarchical_moments(const DistributedContext& group,const torch::Tensor& packet,int card) {
- return submit(group,packet,detail::TrainingCollective::moments(card));
+std::size_t TrainingCollectiveWork::hierarchical_moments(const DistributedContext& group, const torch::Tensor& packet, int card) {
+ return submit(group, packet, detail::TrainingCollective::moments(card));
 }
-std::size_t TrainingCollectiveWork::card_sum(const DistributedContext& group,const torch::Tensor& tensor) { return submit(group,tensor,detail::TrainingCollective::card_sum()); }
-std::size_t TrainingCollectiveWork::broadcast(const DistributedContext& group, const torch::Tensor& tensor) { return submit(group,tensor,detail::TrainingCollective::broadcast()); }
+std::size_t TrainingCollectiveWork::card_sum(const DistributedContext& group, const torch::Tensor& tensor) { return submit(group, tensor, detail::TrainingCollective::card_sum()); }
+std::size_t TrainingCollectiveWork::broadcast(const DistributedContext& group, const torch::Tensor& tensor) { return submit(group, tensor, detail::TrainingCollective::broadcast()); }
 void TrainingCollectiveWork::retain(std::span<const torch::Tensor> tensors) {
  auto& state = *owner_->state;
  if (state.used || state.completion_recorded || state.failure != cudaSuccess) throw std::logic_error("collective storage must be retained before submission");
@@ -453,8 +476,10 @@ void TrainingCollectiveWork::join(std::size_t index) {
   tc::TorchCudaStreamGuard guard(state.stream);
   CommunicationDeadlines::Scope joining(slot.group.transport_->deadlines.get());
   if (slot.group.transport_->aborted) throw std::runtime_error("training collective was aborted before its stream join");
-  if (slot.group.transport_->local) slot.output.block(state.stream);
-  else if (!slot.work || !slot.work->wait()) throw std::runtime_error("training collective wait returned false");
+  if (slot.group.transport_->local)
+   slot.output.block(state.stream);
+  else if (!slot.work || !slot.work->wait())
+   throw std::runtime_error("training collective wait returned false");
   if (slot.group.transport_->aborted) throw std::runtime_error("training collective was aborted during its stream join");
   slot.joined = true;
  } catch (...) {
@@ -502,7 +527,7 @@ void TrainingCollectiveWork::settle() {
  if (uncertain()) throw std::runtime_error("training collective physical completion is unproved");
  // clear_completed can release the final group reference. Keep its deadline
  // owner alive through destruction of the pending settlement.
- const auto transport=state.used ? state.slots.front().group.transport_ : nullptr;
+ const auto transport = state.used ? state.slots.front().group.transport_ : nullptr;
  CommunicationDeadlines::Scope settling(transport ? transport->deadlines.get() : nullptr);
  if (!state.completion_recorded) record_completion();
  try {
@@ -653,58 +678,56 @@ TrainingPrecision agree_training_precision(const DistributedContext& distributed
 void agree_training_topology(const DistributedContext& distributed, int device) {
  if (!distributed.enabled) return;
 #if defined(USE_C10D_NCCL)
- auto& transport=*distributed.transport_;
+ auto& transport = *distributed.transport_;
  CommunicationDeadlines::Scope admitting(transport.deadlines.get());
- auto& session=gpu::DeviceDmaSession::Application();
- const auto& membership=transport.members;
+ auto& session = gpu::DeviceDmaSession::Application();
+ const auto& membership = transport.members;
  const auto& role = transport.role.value();
- const auto& local=membership.at(distributed.rank);
- auto* selected=session.Find(device);
- const bool strict=role.transport()!=TrainingTransport::Ordinary;
- if (!selected || (strict && selected->Recheck().state!=gpu::DmaState::CheckPending) || !selected->available() ||
-     selected->capability().identity.gpu_uuid!=local.gpu_uuid || local.device_id!=device)
-  throw std::runtime_error(strict?"distributed publication requires the verified GPU DMA exporter and live worker UUID":"ordinary training lost its selected CUDA UUID");
- namespace serial=frameworks::serialization;
- constexpr serial::wire::Limits admission_limits{.max_bytes=4096,.max_items=64,.max_depth=8};
- const auto record=[&](const TrainingWorker& member,int pid) {
-  auto* pool=session.Find(member.device_id);
-  if (!pool || !pool->available() || pool->capability().identity.gpu_uuid!=member.gpu_uuid)
-   throw std::runtime_error("training peer physical GPU changed");
-  const auto& backing=pool->backing();
-  return detail::WorkerAdmission{member,pid,backing.epoch,backing.inode,role.transport()};
+ const auto& local = membership.at(distributed.rank);
+ auto* selected = session.Find(device);
+ const bool strict = role.transport() != TrainingTransport::Ordinary;
+ if (!selected || (strict && selected->Recheck().state != gpu::DmaState::CheckPending) || !selected->available() || selected->capability().identity.gpu_uuid != local.gpu_uuid ||
+     local.device_id != device)
+  throw std::runtime_error(strict ? "distributed publication requires the verified GPU DMA exporter and live worker UUID" : "ordinary training lost its selected CUDA UUID");
+ namespace serial = frameworks::serialization;
+ constexpr serial::wire::Limits admission_limits{.max_bytes = 4096, .max_items = 64, .max_depth = 8};
+ const auto record = [&](const TrainingWorker& member, int pid) {
+  auto* pool = session.Find(member.device_id);
+  if (!pool || !pool->available() || pool->capability().identity.gpu_uuid != member.gpu_uuid) throw std::runtime_error("training peer physical GPU changed");
+  const auto& backing = pool->backing();
+  return detail::WorkerAdmission{member, pid, backing.epoch, backing.inode, role.transport()};
  };
- const auto key=[](int rank){return "training/device/"+std::to_string(rank);};
+ const auto key = [](int rank) { return "training/device/" + std::to_string(rank); };
  serial::wire::ByteBuffer encoded;
- if (!serial::encode(record(local,::getpid()),encoded,admission_limits)) throw std::runtime_error("worker admission exceeds canonical bounds");
- const auto* begin=reinterpret_cast<const std::uint8_t*>(encoded.data());
- transport.store->set(key(local.rank),std::vector<std::uint8_t>(begin,begin+encoded.size()));
+ if (!serial::encode(record(local, ::getpid()), encoded, admission_limits)) throw std::runtime_error("worker admission exceeds canonical bounds");
+ const auto* begin = reinterpret_cast<const std::uint8_t*>(encoded.data());
+ transport.store->set(key(local.rank), std::vector<std::uint8_t>(begin, begin + encoded.size()));
  std::set<int> processes;
- for (const auto& member:membership) {
-  const auto peer=transport.store->get(key(member.rank));
-  const auto decoded=serial::decode<detail::WorkerAdmission>({std::span(reinterpret_cast<const std::byte*>(peer.data()),peer.size()),{}},admission_limits);
-  if (!decoded || decoded->pid<=0 || !processes.insert(decoded->pid).second || *decoded!=record(member,decoded->pid))
+ for (const auto& member : membership) {
+  const auto peer = transport.store->get(key(member.rank));
+  const auto decoded = serial::decode<detail::WorkerAdmission>({std::span(reinterpret_cast<const std::byte*>(peer.data()), peer.size()), {}}, admission_limits);
+  if (!decoded || decoded->pid <= 0 || !processes.insert(decoded->pid).second || *decoded != record(member, decoded->pid))
    throw std::runtime_error("inconsistent distributed training worker identity or backing");
  }
  if (!strict) return;
  if (role.local_exchange())
-  transport.local=std::make_unique<detail::TrainingCardExchange>(device,role.communicator().has_value(),session.TakeLocalChannel(),*transport.timeout,
-    [&distributed](std::exception_ptr cause) noexcept {distributed_abort(distributed,cause);});
+  transport.local = std::make_unique<detail::TrainingCardExchange>(
+   device, role.communicator().has_value(), session.TakeLocalChannel(), *transport.timeout, [&distributed](std::exception_ptr cause) noexcept { distributed_abort(distributed, cause); });
  // First admission in these actual processes checks both stages, including
  // guard words, unaligned byte broadcasts, scratch reuse and the final ack.
- const auto options=torch::TensorOptions().device(tc::cuda_device(device));
- for (const auto type:{at::kByte,at::kInt,at::kLong,at::kFloat,at::kDouble,at::kHalf,at::kBFloat16}) {
-  const bool bytes=type==at::kByte;
-  const std::int64_t length=bytes?(8LL<<20)+3:257;
-  auto guarded=torch::full({length+2},73,options.dtype(type));
-  auto payload=guarded.narrow(0,1,length);
-  for (int epoch=1;epoch<=2;++epoch) {
-   payload.fill_(distributed.rank+epoch);
+ const auto options = torch::TensorOptions().device(tc::cuda_device(device));
+ for (const auto type : {at::kByte, at::kInt, at::kLong, at::kFloat, at::kDouble, at::kHalf, at::kBFloat16}) {
+  const bool bytes = type == at::kByte;
+  const std::int64_t length = bytes ? (8LL << 20) + 3 : 257;
+  auto guarded = torch::full({length + 2}, 73, options.dtype(type));
+  auto payload = guarded.narrow(0, 1, length);
+  for (int epoch = 1; epoch <= 2; ++epoch) {
+   payload.fill_(distributed.rank + epoch);
    TrainingCollectiveWork work(device);
-   work.join(bytes?work.broadcast(distributed,payload):work.all_reduce(distributed,payload));
+   work.join(bytes ? work.broadcast(distributed, payload) : work.all_reduce(distributed, payload));
    work.settle();
-   const int expected=bytes?epoch:distributed.world_size*epoch+distributed.world_size*(distributed.world_size-1)/2;
-   if (!payload.eq(expected).all().item<bool>() || guarded[0].item<int>()!=73 || guarded[length+1].item<int>()!=73)
-    throw std::runtime_error("distributed publication guard or epoch mismatch");
+   const int expected = bytes ? epoch : distributed.world_size * epoch + distributed.world_size * (distributed.world_size - 1) / 2;
+   if (!payload.eq(expected).all().item<bool>() || guarded[0].item<int>() != 73 || guarded[length + 1].item<int>() != 73) throw std::runtime_error("distributed publication guard or epoch mismatch");
   }
  }
  distributed_barrier(distributed);

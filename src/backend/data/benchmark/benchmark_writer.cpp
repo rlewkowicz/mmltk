@@ -143,11 +143,11 @@ struct BenchmarkSplitWriter::Impl {
   }
   if (resolution == 0 || resolution > MAX_IMAGE_EXTENT) throw std::runtime_error("benchmark pixel membership is incomplete");
   const auto layout = compute_file_layout(common_math::checked_cast<std::uint32_t>(images.size(), "benchmark image count overflow"), stride, catalog_bytes.size());
-  if (request.journal.directory<0) (void)common_io::ensure_parent_directory(request.output_path);
-  const auto& scratch=request.journal.path.empty()?request.output_path:request.journal.path;
+  if (request.journal.directory < 0) (void)common_io::ensure_parent_directory(request.output_path);
+  const auto& scratch = request.journal.path.empty() ? request.output_path : request.journal.path;
   detail::StorageReservationPool storage(scratch, {}, execution ? &execution->storage() : nullptr);
-  staging = detail::StagedArtifact::create(storage, scratch, 0, "benchmark sparse staging",".tmp.XXXXXX",0644,request.journal.directory);
-  slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout,request.journal.path.empty()?nullptr:&pixel_sources);
+  staging = detail::StagedArtifact::create(storage, scratch, 0, "benchmark sparse staging", ".tmp.XXXXXX", 0644, request.journal.directory);
+  slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout, request.journal.path.empty() ? nullptr : &pixel_sources);
   entries.resize(images.size());
   input_roots.resize(images.size());
   if (execution) directory_pressure = std::make_unique<detail::CompileExecution::Readiness>(execution->execution(), detail::CompileChange::Pressure, [this](auto&, auto) { reclaim_directory(); });
@@ -455,31 +455,31 @@ void BenchmarkSplitWriter::write_pixel(std::size_t slot, std::size_t lane, const
    // Keep the production decoder's repair/quarantine decision on this exact
    // input, while leaving the final tensor untouched until selection settles.
    ImageDecoder decoder;
-   (void)decoder.decode_rgb(input->payload->encoded(),header,memory.first(ImageDecoder::plan(header).bytes()));
+   (void)decoder.decode_rgb(input->payload->encoded(), header, memory.first(ImageDecoder::plan(header).bytes()));
    std::filesystem::path path;
    {
     const std::lock_guard lock(state.facts_mutex);
-    const auto& image=state.images.at(slot);
-    const auto& root=state.input_roots.at(slot).empty()?state.sources.at(image.source_index).root:state.input_roots.at(slot);
-    path=cached_image_path(root,image.source_image_id);
+    const auto& image = state.images.at(slot);
+    const auto& root = state.input_roots.at(slot).empty() ? state.sources.at(image.source_index).root : state.input_roots.at(slot);
+    path = cached_image_path(root, image.source_image_id);
    }
-   state.slots_storage->record_source(common_math::checked_cast<std::uint32_t>(slot,"benchmark slot overflow"),std::move(path),input->payload->encoded(),plan);
+   state.slots_storage->record_source(common_math::checked_cast<std::uint32_t>(slot, "benchmark slot overflow"), std::move(path), input->payload->encoded(), plan);
   } else {
-  auto destination = state.slots_storage->pixels(common_math::checked_cast<std::uint32_t>(slot, "benchmark pixel slot overflow"));
-  detail::CompilePixelObserver observer;
-  if (state.trace.accepts("compile.pixel"))
-   observer = [&](const detail::CompilePixelObservation& value) {
-    trace_benchmark_event(state.trace, "compile.pixel", [&] {
-     auto fields = benchmark_observation_fields(value);
-     const std::lock_guard lock(state.facts_mutex);
-     const auto& image = state.images.at(slot);
-     fields["source"] = image.source_index;
-     fields["image_id"] = image.source_image_id;
-     fields["slot"] = slot;
-     return fields;
-    });
-   };
-  scratch.write(plan, input->payload->encoded(), header, memory, {destination.data(), plan.destination()}, +[] {}, observer);
+   auto destination = state.slots_storage->pixels(common_math::checked_cast<std::uint32_t>(slot, "benchmark pixel slot overflow"));
+   detail::CompilePixelObserver observer;
+   if (state.trace.accepts("compile.pixel"))
+    observer = [&](const detail::CompilePixelObservation& value) {
+     trace_benchmark_event(state.trace, "compile.pixel", [&] {
+      auto fields = benchmark_observation_fields(value);
+      const std::lock_guard lock(state.facts_mutex);
+      const auto& image = state.images.at(slot);
+      fields["source"] = image.source_index;
+      fields["image_id"] = image.source_image_id;
+      fields["slot"] = slot;
+      return fields;
+     });
+    };
+   scratch.write(plan, input->payload->encoded(), header, memory, {destination.data(), plan.destination()}, +[] {}, observer);
   }
  } catch (const ImageDecodeError& error) {
   throw_if_benchmark_cancelled(state.cancellation);
@@ -643,9 +643,9 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
   if (index[slot].eligible() || !state.complete[slot] || !entry.eligible() || entry.original_width != image.source_width || entry.original_height != image.source_height)
    throw std::runtime_error("benchmark publication has unfinished or contradictory sample " + std::to_string(image.source_image_id));
   if (state.slots_storage->planning()) {
-   auto& source=state.pixel_sources.at(slot);
-   const auto published=cached_image_path(state.sources.at(image.source_index).root,image.source_image_id);
-   if (std::filesystem::exists(published)) source.path=published;
+   auto& source = state.pixel_sources.at(slot);
+   const auto published = cached_image_path(state.sources.at(image.source_index).root, image.source_image_id);
+   if (std::filesystem::exists(published)) source.path = published;
   }
   index[slot] = entry;
   layout.max_label_bytes = std::max(layout.max_label_bytes, size_t{entry.label_bytes});
@@ -666,7 +666,7 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
  state.staging.close();
  throw_if_benchmark_cancelled(request.cancel_requested);
  CompiledDatasetInfo info{request.output_path, header, std::move(class_catalog)};
- return {std::move(state.staging), std::move(info),std::move(state.pixel_sources)};
+ return {std::move(state.staging), std::move(info), std::move(state.pixel_sources)};
 }
 void BenchmarkSplitWriter::finish(const BenchmarkWriteRequest& request) {
  auto& files = impl_->output();

@@ -53,7 +53,7 @@ using RuntimeFailureClassifier = RuntimeStatus(const std::exception_ptr&) noexce
 [[nodiscard]] RuntimeStatus runtime_physical_failure(const std::exception_ptr&) noexcept;
 // End capture exactly once, preserving the issuing failure and any
 // independent retirement failure as separate exception objects.
-void finish_capture(std::exception_ptr issue,std::exception_ptr cleanup,RuntimeFailureClassifier&);
+void finish_capture(std::exception_ptr issue, std::exception_ptr cleanup, RuntimeFailureClassifier&);
 struct RuntimeShape final {
  std::uint8_t rank = 0U;
  std::array<std::int64_t, kMaximumRuntimeRank> extents{};

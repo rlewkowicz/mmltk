@@ -78,9 +78,9 @@ CompileProgress CompileTelemetry::snapshot(DatasetCompilePhase phase) const noex
  const size_t label_active = labels_.active_workers.load(std::memory_order_relaxed);
  const size_t pixel_active = pixels_.active_workers.load(std::memory_order_relaxed);
  if (phase == DatasetCompilePhase::Labels || phase == DatasetCompilePhase::Pixels) phase = label_done < num_images ? DatasetCompilePhase::Labels : DatasetCompilePhase::Pixels;
- const auto verified=verified_.load(std::memory_order_relaxed);
- const bool joint=verification_total_.load(std::memory_order_relaxed)!=0;
- const size_t total=directory_steps(num_images,joint);
+ const auto verified = verified_.load(std::memory_order_relaxed);
+ const bool joint = verification_total_.load(std::memory_order_relaxed) != 0;
+ const size_t total = directory_steps(num_images, joint);
  const Clock::duration::rep started_at_rep = started_at_rep_.load(std::memory_order_relaxed);
  const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now_().time_since_epoch() - Clock::duration{started_at_rep}).count();
  const std::uint64_t elapsed_seconds = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0U;
@@ -117,15 +117,15 @@ CompileProgress CompileTelemetry::snapshot(DatasetCompilePhase phase) const noex
  };
  if (phase == DatasetCompilePhase::Planning) { return progress(label_done); }
  if (phase == DatasetCompilePhase::Syncing || phase == DatasetCompilePhase::Publishing) {
-  CompileProgress complete = progress(total-(joint && phase==DatasetCompilePhase::Syncing?1U:0U));
+  CompileProgress complete = progress(total - (joint && phase == DatasetCompilePhase::Syncing ? 1U : 0U));
   complete.active_workers = 0U;
   return complete;
  }
  return progress(label_done + pixel_done + verified);
 }
 void CompileTelemetry::reset(const size_t num_images, size_t prepared, bool tensor) noexcept {
- verified_=0;
- verification_total_=tensor?num_images:0;
+ verified_ = 0;
+ verification_total_ = tensor ? num_images : 0;
  labels_.done.store(prepared, std::memory_order_relaxed);
  labels_.active_workers.store(0U, std::memory_order_relaxed);
  pixels_.done.store(0U, std::memory_order_relaxed);
@@ -186,23 +186,28 @@ void compiler_internal::ProgressCounter::add_completed(const size_t count) noexc
 }
 void compiler_internal::ProgressCounter::end_worker() noexcept { update_worker_count(false); }
 struct detail::DirectoryPublication final {
- DirectoryPublication(const DatasetCompilePlan& plan,tensor::Destinations targets)
-  : owner(std::in_place,plan.config.output_dir),ledger(owner->output()),destinations(std::move(targets)),
-    source(std::filesystem::weakly_canonical(std::filesystem::absolute(plan.config.source_dir))),splits(plan.splits),
-    sealed(plan.config.layout.format==CompileFormat::Tensor13?splits.size():0),sources(sealed.size()),started(sealed.size()) {}
- void start(const DatasetCompilePlan& plan,std::size_t ordinal,const std::filesystem::path& output) {
+ DirectoryPublication(const DatasetCompilePlan& plan, tensor::Destinations targets)
+     : owner(std::in_place, plan.config.output_dir),
+       ledger(owner->output()),
+       destinations(std::move(targets)),
+       source(std::filesystem::weakly_canonical(std::filesystem::absolute(plan.config.source_dir))),
+       splits(plan.splits),
+       sealed(plan.config.layout.format == CompileFormat::Tensor13 ? splits.size() : 0),
+       sources(sealed.size()),
+       started(sealed.size()) {}
+ void start(const DatasetCompilePlan& plan, std::size_t ordinal, const std::filesystem::path& output) {
   const std::lock_guard guard(mutex);
   if (!owner || (!started.empty() && started.at(ordinal))) throw std::logic_error("directory tensor publication has already settled");
-  if (destinations.options()!=plan.config.layout || owner->output()!=output || splits!=plan.splits ||
-      source!=std::filesystem::weakly_canonical(std::filesystem::absolute(plan.config.source_dir)))
-   throw std::logic_error(started.empty()?"directory layout, splits or paths changed after admission":"directory tensor layout, splits or paths changed after admission");
+  if (destinations.options() != plan.config.layout || owner->output() != output || splits != plan.splits ||
+      source != std::filesystem::weakly_canonical(std::filesystem::absolute(plan.config.source_dir)))
+   throw std::logic_error(started.empty() ? "directory layout, splits or paths changed after admission" : "directory tensor layout, splits or paths changed after admission");
   destinations.check();
-  if (plan.config.layout.format==CompileFormat::Legacy12) {
+  if (plan.config.layout.format == CompileFormat::Legacy12) {
    owner->check();
    return;
   }
   owner->prepare_directory();
-  started[ordinal]=true;
+  started[ordinal] = true;
  }
  std::optional<PublicationLock> owner;
  StorageReservationPool ledger;
@@ -214,15 +219,16 @@ struct detail::DirectoryPublication final {
  std::vector<TensorPixelSources> sources;
  std::vector<bool> started;
 };
-DatasetCompilePlan DatasetCompiler::prepare(CompilerConfig config, const std::vector<std::string>& splits, const mmltk::common::concurrency::CancellationObservation cancellation, CompiledPublicationDirectory* staging) {
+DatasetCompilePlan DatasetCompiler::prepare(
+ CompilerConfig config, const std::vector<std::string>& splits, const mmltk::common::concurrency::CancellationObservation cancellation, CompiledPublicationDirectory* staging) {
  mmltk::backend::imaging::resample::RgbImageResizer::require_method(config.resize_method);
  mmltk::common::logging::ScopedProfile profile{"compiler.prepare"};
  if (splits.empty()) { throw std::runtime_error("dataset compile plan requires at least one split"); }
  if (const auto valid = validate_compiler_config(config); !valid) { throw std::runtime_error(std::string(compiler_config_validation_message(valid.error()))); }
  if (config.worker_cpus.empty()) { config.worker_cpus = allowed_cpu_set(); }
  if (config.worker_cpus.empty()) { throw std::runtime_error("dataset compilation requires at least one allowed CPU"); }
- detail::protect_compilation_paths(config.source_dir,config.output_dir);
- if (config.layout.format==CompileFormat::Legacy12 && std::filesystem::exists(std::filesystem::path(config.output_dir)/tensor::coordinator_name))
+ detail::protect_compilation_paths(config.source_dir, config.output_dir);
+ if (config.layout.format == CompileFormat::Legacy12 && std::filesystem::exists(std::filesystem::path(config.output_dir) / tensor::coordinator_name))
   throw std::runtime_error("legacy compilation cannot replace a tensor split");
  compiler_internal::DatasetScan scan = compiler_internal::scan_dataset(config, splits, cancellation);
  DatasetCompilePlan plan;
@@ -230,29 +236,29 @@ DatasetCompilePlan DatasetCompiler::prepare(CompilerConfig config, const std::ve
  plan.class_catalog = std::move(scan.class_catalog);
  plan.source_category_base = scan.source_category_base;
  plan.splits = std::move(scan.splits);
- auto targets=staging ? staging->take_destinations(plan.config.output_dir,plan.config.layout) : tensor::Destinations(plan.config.layout);
+ auto targets = staging ? staging->take_destinations(plan.config.output_dir, plan.config.layout) : tensor::Destinations(plan.config.layout);
  if (plan.config.layout.format == CompileFormat::Tensor13) {
   std::uint64_t images{};
   for (const auto& split : plan.splits) {
    (void)tensor::split_id(split.split);
    images = common::math::checked_add(images, split.image_count, "tensor image count overflow");
   }
-  const auto stride=sizeof(float)*3ULL*plan.config.target_width*plan.config.target_height;
-  detail::protect_destinations(targets,plan.config.output_dir);
-  detail::protect_destinations(targets,plan.config.source_dir);
-  const auto catalog=encode_compiled_catalog(plan.class_catalog);
-  const auto semantics=tensor::encode_semantics(plan.class_catalog);
-  const auto minimum=tensor::Manifest::minimum_bytes(targets,catalog.size(),semantics.size(),plan.splits.size(),images,stride);
-  if (minimum>plan.config.layout.byte_budget) throw detail::InsufficientStorage("tensor indexes, pixels and controls exceed the object budget");
+  const auto stride = sizeof(float) * 3ULL * plan.config.target_width * plan.config.target_height;
+  detail::protect_destinations(targets, plan.config.output_dir);
+  detail::protect_destinations(targets, plan.config.source_dir);
+  const auto catalog = encode_compiled_catalog(plan.class_catalog);
+  const auto semantics = tensor::encode_semantics(plan.class_catalog);
+  const auto minimum = tensor::Manifest::minimum_bytes(targets, catalog.size(), semantics.size(), plan.splits.size(), images, stride);
+  if (minimum > plan.config.layout.byte_budget) throw detail::InsufficientStorage("tensor indexes, pixels and controls exceed the object budget");
  }
- if (staging || plan.config.layout.format==CompileFormat::Tensor13) {
-  plan.publication=std::make_shared<detail::DirectoryPublication>(plan,std::move(targets));
-  if (staging && !common::io::same_staged_node(plan.publication->owner->directory(),staging->check_staging(),"."))
-   throw std::runtime_error("private Directory publication changed during admission");
+ if (staging || plan.config.layout.format == CompileFormat::Tensor13) {
+  plan.publication = std::make_shared<detail::DirectoryPublication>(plan, std::move(targets));
+  if (staging && !common::io::same_staged_node(plan.publication->owner->directory(), staging->check_staging(), ".")) throw std::runtime_error("private Directory publication changed during admission");
  }
  return plan;
 }
-std::optional<common::io::FileSnapshot> DatasetCompiler::compile(const DatasetCompilePlan& plan, const size_t split_index, CompileTelemetry* const telemetry, const mmltk::common::concurrency::CancellationObservation cancellation) {
+std::optional<common::io::FileSnapshot> DatasetCompiler::compile(
+ const DatasetCompilePlan& plan, const size_t split_index, CompileTelemetry* const telemetry, const mmltk::common::concurrency::CancellationObservation cancellation) {
  mmltk::common::logging::ScopedProfile profile{"compiler.total"};
  if (split_index >= plan.splits.size()) { throw std::runtime_error("dataset compile split index is out of range"); }
  CompilerConfig effective_config = plan.config;
@@ -260,15 +266,16 @@ std::optional<common::io::FileSnapshot> DatasetCompiler::compile(const DatasetCo
  if (const auto valid = validate_compiler_config(effective_config); !valid) { throw std::runtime_error(std::string(compiler_config_validation_message(valid.error()))); }
  compiler_internal::check_compilation_cancelled(cancellation);
  const std::filesystem::path split_dir = std::filesystem::path(effective_config.source_dir) / effective_config.split;
- const auto out_dir=detail::publication_path(effective_config.output_dir);
+ const auto out_dir = detail::publication_path(effective_config.output_dir);
  std::optional<detail::PublicationLock> legacy;
- if (plan.publication) plan.publication->start(plan,split_index,out_dir);
+ if (plan.publication)
+  plan.publication->start(plan, split_index, out_dir);
  else {
-  if (effective_config.layout.format!=CompileFormat::Legacy12) throw std::logic_error("directory tensor destinations were not admitted");
+  if (effective_config.layout.format != CompileFormat::Legacy12) throw std::logic_error("directory tensor destinations were not admitted");
   legacy.emplace(out_dir);
   legacy->prepare_directory();
  }
- const bool joint=effective_config.layout.format==CompileFormat::Tensor13;
+ const bool joint = effective_config.layout.format == CompileFormat::Tensor13;
  const uint32_t width = effective_config.target_width;
  const uint32_t height = effective_config.target_height;
  const uint32_t channels = 3;
@@ -283,17 +290,17 @@ std::optional<common::io::FileSnapshot> DatasetCompiler::compile(const DatasetCo
  mmltk::common::logging::profile_set_value("compiler.num_images", num_images);
  mmltk::common::logging::profile_set_value("compiler.image_stride_bytes", image_stride);
  if (telemetry != nullptr) {
-  std::size_t total=num_images,prepared=0;
+  std::size_t total = num_images, prepared = 0;
   if (joint) {
-   total=0;
+   total = 0;
    const std::lock_guard guard(plan.publication->mutex);
-   for (std::size_t i=0;i<plan.splits.size();++i) {
-    total+=plan.splits[i].image_count;
-    if (!plan.publication->sealed.at(i).path().empty()) prepared+=plan.splits[i].image_count;
+   for (std::size_t i = 0; i < plan.splits.size(); ++i) {
+    total += plan.splits[i].image_count;
+    if (!plan.publication->sealed.at(i).path().empty()) prepared += plan.splits[i].image_count;
    }
   }
-  if (!prepared || telemetry->verification_total_.load()!=total || telemetry->labels_.done.load()!=prepared) {
-   telemetry->reset(total,prepared,joint);
+  if (!prepared || telemetry->verification_total_.load() != total || telemetry->labels_.done.load() != prepared) {
+   telemetry->reset(total, prepared, joint);
    telemetry->enter_labels();
    telemetry->enter_pixels();
   }
@@ -313,12 +320,12 @@ std::optional<common::io::FileSnapshot> DatasetCompiler::compile(const DatasetCo
    static_cast<double>((static_cast<std::size_t>(num_images) * image_stride)) / (1024.0 * 1024.0 * 1024.0));
  });
  const std::filesystem::path out_path = out_dir / (effective_config.split + ".bin");
- const auto scratch=joint ? plan.publication->destinations.journal(split_index,out_path,plan.publication->owner->directory()) :
-                            tensor::Destinations::Journal{out_path,plan.publication?plan.publication->owner->directory():-1};
- detail::StorageReservationPool destination(scratch.path,{},plan.publication?&plan.publication->ledger:nullptr);
- auto staged = detail::StagedArtifact::create(destination, scratch.path, 0, "directory compiled staging",".tmp.XXXXXX",0644,scratch.directory);
+ const auto scratch = joint ? plan.publication->destinations.journal(split_index, out_path, plan.publication->owner->directory())
+                            : tensor::Destinations::Journal{out_path, plan.publication ? plan.publication->owner->directory() : -1};
+ detail::StorageReservationPool destination(scratch.path, {}, plan.publication ? &plan.publication->ledger : nullptr);
+ auto staged = detail::StagedArtifact::create(destination, scratch.path, 0, "directory compiled staging", ".tmp.XXXXXX", 0644, scratch.directory);
  auto& fd = staged.file();
- detail::CompiledSlotStorage storage(staged, layout,joint?&plan.publication->sources.at(split_index):nullptr);
+ detail::CompiledSlotStorage storage(staged, layout, joint ? &plan.publication->sources.at(split_index) : nullptr);
  constexpr std::array classes{detail::CompileWorkClass::Extraction, detail::CompileWorkClass::Annotations, detail::CompileWorkClass::Pixels, detail::CompileWorkClass::Output};
  const auto label_window =
   compiler_internal::DirectoryLabels::resources(2048, compiler_internal::directory_line_window, detail::CompiledLabelWorkspace::initial_capacity, class_catalog.has_keypoints()).bytes;
@@ -372,54 +379,58 @@ std::optional<common::io::FileSnapshot> DatasetCompiler::compile(const DatasetCo
  compiler_internal::check_compilation_cancelled(cancellation);
  std::optional<common::io::FileSnapshot> produced;
  if (joint) {
-  auto& publication=*plan.publication;
+  auto& publication = *plan.publication;
   std::optional<tensor::Destinations> targets;
   std::vector<detail::StagedArtifact> sealed;
   {
    const std::lock_guard lock(publication.mutex);
-   if (publication.sealed.size()!=plan.splits.size() || !publication.sealed[split_index].path().empty()) throw std::logic_error("split already sealed");
-   publication.sealed[split_index]=std::move(staged);
-   if (std::ranges::any_of(publication.sealed,[](const auto& artifact){return artifact.path().empty();})) return {};
-   sealed=std::move(publication.sealed);
+   if (publication.sealed.size() != plan.splits.size() || !publication.sealed[split_index].path().empty()) throw std::logic_error("split already sealed");
+   publication.sealed[split_index] = std::move(staged);
+   if (std::ranges::any_of(publication.sealed, [](const auto& artifact) { return artifact.path().empty(); })) return {};
+   sealed = std::move(publication.sealed);
    targets.emplace(std::move(publication.destinations));
   }
   std::vector<detail::SealedTensorSplit> inputs;
   inputs.reserve(sealed.size());
-  for (std::size_t i=0;i<sealed.size();++i) inputs.push_back({publication.splits[i].split,sealed[i],publication.sources[i]});
-  detail::TensorWorkers workers{execution,files};
-  const auto* hooks=effective_config.observation;
-  if (hooks && hooks->pixel) workers.observe=[&](auto slot,const auto&,const auto& observation){hooks->pixel(hooks->context,slot,observation);};
-  if (hooks && hooks->task) workers.task=[&](auto slot,bool done){hooks->task(hooks->context,detail::CompileTaskKind::Pixels,slot,done);};
+  for (std::size_t i = 0; i < sealed.size(); ++i) inputs.push_back({publication.splits[i].split, sealed[i], publication.sources[i]});
+  detail::TensorWorkers workers{execution, files};
+  const auto* hooks = effective_config.observation;
+  if (hooks && hooks->pixel) workers.observe = [&](auto slot, const auto&, const auto& observation) { hooks->pixel(hooks->context, slot, observation); };
+  if (hooks && hooks->task) workers.task = [&](auto slot, bool done) { hooks->task(hooks->context, detail::CompileTaskKind::Pixels, slot, done); };
   if (telemetry) {
-   workers.completed=[&] { telemetry->add_pixel_done(1); };
-   workers.progress.verified=[&](std::uint64_t done,std::uint64_t slots) {
+   workers.completed = [&] { telemetry->add_pixel_done(1); };
+   workers.progress.verified = [&](std::uint64_t done, std::uint64_t slots) {
     if (!slots) return;
-    telemetry->verified_=done*telemetry->verification_total_.load()/slots;
-    telemetry->publish_counter(done==slots);
+    telemetry->verified_ = done * telemetry->verification_total_.load() / slots;
+    telemetry->publish_counter(done == slots);
    };
   }
-  const auto before_commit=[&] {
-   detail::protect_compilation_paths(effective_config.source_dir,out_dir);
+  const auto before_commit = [&] {
+   detail::protect_compilation_paths(effective_config.source_dir, out_dir);
    if (telemetry) {
     telemetry->enter_finalizing();
     telemetry->enter_syncing();
     telemetry->flush();
    }
   };
-  produced=detail::compile_tensor(inputs,{*publication.owner,*targets,publication.ledger,workers,before_commit,
-    [](const TensorPublication&) {}},cancellation).coordinator;
-  if (telemetry) { telemetry->enter_publishing(); telemetry->flush(); }
+  produced = detail::compile_tensor(inputs, {*publication.owner, *targets, publication.ledger, workers, before_commit, [](const TensorPublication&) {}}, cancellation).coordinator;
+  if (telemetry) {
+   telemetry->enter_publishing();
+   telemetry->flush();
+  }
   sealed.clear();
   const std::lock_guard lock(publication.mutex);
   publication.owner.reset();
  } else {
-  if (telemetry) { telemetry->enter_publishing(); telemetry->flush(); }
+  if (telemetry) {
+   telemetry->enter_publishing();
+   telemetry->flush();
+  }
   compiler_internal::check_compilation_cancelled(cancellation);
-  detail::protect_compilation_paths(effective_config.source_dir,out_dir);
-  if (std::filesystem::exists(out_dir/tensor::coordinator_name) || std::filesystem::is_symlink(out_path))
-   throw std::runtime_error("legacy compilation cannot replace a tensor or linked split");
-  (plan.publication?*plan.publication->owner:*legacy).check();
-  staged.publish(out_path,cancellation,detail::StagedArtifact::Publication::DurableReplace,!plan.publication);
+  detail::protect_compilation_paths(effective_config.source_dir, out_dir);
+  if (std::filesystem::exists(out_dir / tensor::coordinator_name) || std::filesystem::is_symlink(out_path)) throw std::runtime_error("legacy compilation cannot replace a tensor or linked split");
+  (plan.publication ? *plan.publication->owner : *legacy).check();
+  staged.publish(out_path, cancellation, detail::StagedArtifact::Publication::DurableReplace, !plan.publication);
  }
  mmltk::common::logging::debug([&](spdlog::logger& log) { log.debug("[compile] Written {} ({:.2f} GB)", out_path.string(), static_cast<double>(layout.total_size) / (1024.0 * 1024.0 * 1024.0)); });
  return produced;

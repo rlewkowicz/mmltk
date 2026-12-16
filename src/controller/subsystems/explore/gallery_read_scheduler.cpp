@@ -51,7 +51,7 @@ GalleryReadScheduler::GalleryReadScheduler(std::size_t nproc, const mmltk::frame
     : acceptance_(configuration.acceptance),
       diagnostics_(configuration.diagnostics),
       device_(execution.device),
-      image_stream_({.slots = nproc + 1U, .workers = nproc, .device = execution.device, .loading = configuration.loading, .execution = execution, .grouped_reads=true}) {
+      image_stream_({.slots = nproc + 1U, .workers = nproc, .device = execution.device, .loading = configuration.loading, .execution = execution, .grouped_reads = true}) {
  if (image_stream_.workers().size() != nproc) throw contracts::InvalidIntentError("Explore nproc exceeds the current Linux CPU affinity");
  lanes_.reserve(nproc);
  for (std::size_t index = 0U; index != nproc; ++index) lanes_.push_back(std::make_unique<Lane>(index, image_stream_.metadata_storage(index)));
@@ -255,7 +255,7 @@ void GalleryReadScheduler::ReadLanePayload(Lane& lane) {
    normalized(lane.donor_instance->bbox_y2, lane.store->header().image_height),
   };
   store_payload(lane.pinned.data(), lane.layout.donor_box, std::span{donor_box});
-  const auto donor_row=lane.store->annotations(lane.donor_index);
+  const auto donor_row = lane.store->annotations(lane.donor_index);
   const auto donor_runs = donor_row.instance_rle(*lane.donor_instance);
   store_payload(lane.pinned.data(), lane.layout.donor_rle.offset, donor_runs);
   store_payload(lane.pinned.data(), lane.layout.donor_joints.offset, donor_row.instance_joints(lane.donor_ordinal));
@@ -319,7 +319,8 @@ void GalleryReadScheduler::SubmitRead(Lane& lane, const bool observed) {
    return true;
   }};
  image_stream_.submit(lane.index, *lane.store, std::span{reads}.first(lane.donor_instance ? 2U : 1U), observer,
-  {.context = this, .complete = [](void* context, std::size_t index, std::exception_ptr error) noexcept { static_cast<GalleryReadScheduler*>(context)->FinishTransfer(index, error); }},current_demand_.token(lane.DemandGeneration()));
+  {.context = this, .complete = [](void* context, std::size_t index, std::exception_ptr error) noexcept { static_cast<GalleryReadScheduler*>(context)->FinishTransfer(index, error); }},
+  current_demand_.token(lane.DemandGeneration()));
 }
 GalleryReadScheduler::PayloadLayout GalleryReadScheduler::LayoutFor(
  const GalleryProductState& product, const std::uint32_t compiled_index, const bool has_donor, const std::size_t donor_rle_count, const std::size_t donor_joint_count) const {
@@ -331,7 +332,7 @@ GalleryReadScheduler::PayloadLayout GalleryReadScheduler::LayoutFor(
  const auto pixels = static_cast<std::size_t>(header.image_width) * header.image_height;
  if (pixels > std::numeric_limits<std::size_t>::max() / channels_bytes) throw std::overflow_error("Explore thumbnail payload exceeds addressable storage");
  result.pixel_bytes = pixels * channels_bytes;
- const auto row=product.store->annotations(compiled_index);
+ const auto row = product.store->annotations(compiled_index);
  const auto labels = row.labels;
  result.annotations.count = labels.size();
  result.joints.count = row.joints.size();
@@ -361,7 +362,7 @@ GalleryReadScheduler::PayloadLayout GalleryReadScheduler::LayoutFor(
 }
 void GalleryReadScheduler::PrepareLaneStorage(const GalleryProductState& product, Lane& lane, const std::uint32_t compiled_index, const std::uint32_t slot, const std::uint64_t generation) {
  image_stream_.bind_current_context();
- lane.project_donor=image_stream_.admit(*product.store,current_demand_.token(generation)).actual()==data::SourceTransfer::DmaRequired;
+ lane.project_donor = image_stream_.admit(*product.store, current_demand_.token(generation)).actual() == data::SourceTransfer::DmaRequired;
  lane.store = product.store;
  lane.identity = {
   .incarnation = lane.store.get(),
@@ -381,7 +382,7 @@ void GalleryReadScheduler::PrepareLaneStorage(const GalleryProductState& product
  if (copy_paste_requested) {
   lane.donor_index = rfdetr::select_augmentation_preview_donor_image(product.annotated_indices, compiled_index, lane.preview_key);
   if (lane.donor_index != compiled_index) {
-   const auto donor_row=product.store->annotations(lane.donor_index);
+   const auto donor_row = product.store->annotations(lane.donor_index);
    const auto donor_instances = donor_row.labels;
    const auto count = static_cast<std::size_t>(std::ranges::count_if(donor_instances, [](const auto& instance) { return !instance.is_crowd(); }));
    if (count != 0U) {

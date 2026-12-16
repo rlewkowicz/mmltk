@@ -29,17 +29,16 @@ std::vector<LiveCropPlacement> LiveCaptureFacts::admitted_placements() const {
  for (const auto& region : regions) {
   if (!region.fits_within(source_extent)) throw std::invalid_argument("Live crop placement exceeds source");
   result.push_back(
-   {static_cast<std::int32_t>(std::int64_t{region.x} - (source_extent.width - region.width) / 2),
-    static_cast<std::int32_t>(std::int64_t{region.y} - (source_extent.height - region.height) / 2),
+   {static_cast<std::int32_t>(std::int64_t{region.x} - (source_extent.width - region.width) / 2), static_cast<std::int32_t>(std::int64_t{region.y} - (source_extent.height - region.height) / 2),
     {region.width, region.height}});
  }
  return result;
 }
-void LiveCaptureFacts::desktop_route(bool direct,bool qualifying,bool bound,std::string refusal) {
- desktop_transport=direct?capture::DesktopTransport::DesktopVramDma:capture::DesktopTransport::PipeWire;
- qualification_run=direct && qualifying;
- route_verified=direct && bound && !qualifying;
- transport_refusal=std::move(refusal);
+void LiveCaptureFacts::desktop_route(bool direct, bool qualifying, bool bound, std::string refusal) {
+ desktop_transport = direct ? capture::DesktopTransport::DesktopVramDma : capture::DesktopTransport::PipeWire;
+ qualification_run = direct && qualifying;
+ route_verified = direct && bound && !qualifying;
+ transport_refusal = std::move(refusal);
 }
 LiveCaptureFacts LiveCaptureFacts::initial(LiveSource source) {
  constexpr auto mode = [](LiveSource value) constexpr {
@@ -65,8 +64,7 @@ capture::Status check_layout(std::span<const VisualRegion> regions, const LiveCa
  for (auto i = regions.begin(); i != regions.end(); ++i) {
   if (!i->fits_within(facts.source_extent)) return {StatusCode::kInvalidArgument, "Live crops must be positive and fit the source"};
   for (auto j = regions.begin(); j != i; ++j)
-   if (i->x < j->x + j->width && j->x < i->x + i->width && i->y < j->y + j->height && j->y < i->y + i->height)
-    return {StatusCode::kInvalidArgument, "Live crop interiors must be disjoint"};
+   if (i->x < j->x + j->width && j->x < i->x + i->width && i->y < j->y + j->height && j->y < i->y + i->height) return {StatusCode::kInvalidArgument, "Live crop interiors must be disjoint"};
  }
  const auto bounds = regions.empty() ? VisualRegion{0, 0, facts.source_extent.width, facts.source_extent.height} : live_crop_bounds(regions);
  if (!bounds.valid() || bounds.width > facts.maximum_crop.width || bounds.height > facts.maximum_crop.height)

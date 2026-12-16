@@ -16,7 +16,7 @@ namespace mmltk::frameworks::gpu {
 class TerminalCudaRetirementOwner;
 class DeviceContext;
 class DeviceDmaPool;
-}
+}  // namespace mmltk::frameworks::gpu
 namespace mmltk::backend::data {
 class CompiledSourceReader;
 // A system-local physical image loader. Policy owners assign bounded slots and
@@ -37,7 +37,7 @@ public:
  private:
   friend class CompiledImageStream;
   void ensure_bytes(std::size_t bytes);
-  bool begin_write(frameworks::gpu::DeviceDmaPool&,std::size_t);
+  bool begin_write(frameworks::gpu::DeviceDmaPool&, std::size_t);
   void retire();
   void write(std::size_t offset, std::span<const std::byte>);
   [[nodiscard]] int reset() noexcept;
@@ -66,7 +66,7 @@ public:
   StorageGrowthObserver storage_growth{};
   // Multi-image consumers acquire their simultaneous group at launch.
   // Holding one preloaded writer per lane can strand the last donor.
-  bool grouped_reads=false;
+  bool grouped_reads = false;
   unsigned rank{};
   std::stop_token stop{};
  };
@@ -93,7 +93,7 @@ public:
  // Capture the actual owner context on its GPU worker, never during Explore model construction.
  void bind_current_context(const frameworks::gpu::DeviceContext* = nullptr);
  // Select the operation's immutable generation before scheduling its work.
- CompiledSourceReader& admit(const CompiledDataset&,std::stop_token={});
+ CompiledSourceReader& admit(const CompiledDataset&, std::stop_token = {});
  [[nodiscard]] CompiledSourceReader* ranges(std::size_t slot) const;
  [[nodiscard]] CompiledSourceReader& reader() const;
  void retire_unused(std::size_t slot);
@@ -118,7 +118,8 @@ public:
  // source order while preserving packed destination offsets. At most one read
  // transaction per slot is admitted; prepared tasks yield after bounded chunks.
  // Visible work can cancel queued prefetch jobs.
- void submit(std::size_t slot, const CompiledDataset& source, std::span<const CompiledImageRead> reads, ReadObserver observer, CompletionObserver transfer = {nullptr, nullptr},std::stop_token stop={});
+ void submit(
+  std::size_t slot, const CompiledDataset& source, std::span<const CompiledImageRead> reads, ReadObserver observer, CompletionObserver transfer = {nullptr, nullptr}, std::stop_token stop = {});
  void cancel_reads() noexcept;
  void cancel_read(std::size_t slot) noexcept;
  void wait_reads();

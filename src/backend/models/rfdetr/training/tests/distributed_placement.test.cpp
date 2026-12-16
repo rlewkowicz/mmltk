@@ -50,7 +50,6 @@ TEST_CASE("Distributed ranks resolve independent known and unknown GPU locality"
  request.numa_nodes = {3, 3};
  CHECK_NOTHROW(select_distributed_training_partitions(request));
 }
-
 namespace {
 using namespace mmltk::backend::models::rfdetr;
 TrainRequest launch_request() {
@@ -60,10 +59,10 @@ TrainRequest launch_request() {
  request.weights_path = "weights.pt";
  request.output_dir = "output";
  request.device_id = 7;
- request.device_ids={7,4};
- request.workers=10;
- request.batch_size=12;
- request.numa_nodes={1,0};
+ request.device_ids = {7, 4};
+ request.workers = 10;
+ request.batch_size = 12;
+ request.numa_nodes = {1, 0};
  return request;
 }
 void check_rank_requests(const TrainRequest& launch) {
@@ -85,10 +84,10 @@ void check_rank_requests(const TrainRequest& launch) {
   CHECK(worker.numa_nodes.empty());
   CHECK(worker.worker_plan == launch.worker_plan);
   CHECK(worker.worker_devices == launch.worker_devices);
-  CHECK(worker.rank_batches==launch.rank_batches);
-  CHECK(worker.rank_caps==launch.rank_caps);
-  CHECK(worker.normalization==launch.normalization);
-  CHECK(training_execution_lanes(worker)==training_execution_lanes(launch));
+  CHECK(worker.rank_batches == launch.rank_batches);
+  CHECK(worker.rank_caps == launch.rank_caps);
+  CHECK(worker.normalization == launch.normalization);
+  CHECK(training_execution_lanes(worker) == training_execution_lanes(launch));
   CHECK(worker.device_id == placement.device_id);
   CHECK(worker.cpu_affinity == placement.cpu_affinity);
   CHECK(worker.numa_node == placement.numa_node);
@@ -116,12 +115,11 @@ void check_rank_requests(const TrainRequest& launch) {
   invalid = worker;
   invalid.distributed_world_size = 1;
   CHECK_THROWS(validate_train_placement(invalid));
-  worker.cpu_affinity="100";
+  worker.cpu_affinity = "100";
   CHECK_THROWS(validate_train_placement(worker));
  }
 }
 }  // namespace
-
 TEST_CASE("Distinct cards give every ordinary or write-only worker a communicator rank", "[rfdetr][placement][dma_distributed]") {
  using namespace mmltk::backend::models::rfdetr;
  auto request = launch_request();
@@ -153,52 +151,58 @@ TEST_CASE("Distinct cards give every ordinary or write-only worker a communicato
  CHECK(third.communicator() == TrainingWorkerRole::Communicator{2, 3});
  CHECK_FALSE(TrainingWorkerRole(TrainRequest{}, 0).communicator());
 }
-
-TEST_CASE("Worker placement owns rank budgets separately from physical GPU selection","[rfdetr][placement][dma_distributed]") {
+TEST_CASE("Worker placement owns rank budgets separately from physical GPU selection", "[rfdetr][placement][dma_distributed]") {
  using namespace mmltk::backend::models::rfdetr;
  auto request = launch_request();
- request.worker_devices={7,7,4,4};
- auto plan=select_distributed_training_partitions(request);
- REQUIRE(plan.size()==4);
+ request.worker_devices = {7, 7, 4, 4};
+ auto plan = select_distributed_training_partitions(request);
+ REQUIRE(plan.size() == 4);
  const TrainingBatchPartition partition(request);
- CHECK(partition.distribution().ranks==4);
- CHECK(partition.distribution().minimum_rank_batch==3);
- CHECK(std::ranges::equal(partition.card_totals(),std::array{6,6}));
+ CHECK(partition.distribution().ranks == 4);
+ CHECK(partition.distribution().minimum_rank_batch == 3);
+ CHECK(std::ranges::equal(partition.card_totals(), std::array{6, 6}));
  constexpr std::array cards{0, 0, 1, 1};
  constexpr std::array locals{0, 1, 0, 1};
- for (int i=0;i<4;++i) {
+ for (int i = 0; i < 4; ++i) {
   const TrainingWorkerRole role(request, i);
   CHECK(role.card() == cards[i]);
   CHECK(role.local_rank() == locals[i]);
   CHECK(role.transport() == TrainingTransport::CudaStore);
   for (int j = 0; j < 4; ++j) CHECK(role.same_card(j) == (cards[i] == cards[j]));
-  CHECK(plan[i].device_id==request.device_ids[cards[i]]);
-  CHECK(plan[i].local_rank==locals[i]);
+  CHECK(plan[i].device_id == request.device_ids[cards[i]]);
+  CHECK(plan[i].local_rank == locals[i]);
   CHECK(plan[i].numa_node == request.numa_nodes[cards[i]]);
-  CHECK(plan[i].worker_budget==(i<2?3:2));
-  plan[i].gpu_uuid=i<2?"GPU-A":"GPU-B";
-  plan[i].cpu_affinity=std::to_string(i);
+  CHECK(plan[i].worker_budget == (i < 2 ? 3 : 2));
+  plan[i].gpu_uuid = i < 2 ? "GPU-A" : "GPU-B";
+  plan[i].cpu_affinity = std::to_string(i);
  }
- request.worker_plan=plan;
- CHECK(training_transport(request.transport,2,true)==TrainingTransport::CudaStore);
- CHECK(training_transport(request.transport,2,false)==TrainingTransport::Ordinary);
- CHECK(training_transport(TrainingTransport::VulkanTransfer,2,true)==TrainingTransport::VulkanTransfer);
- auto topology=mmltk::common::system::NumaTopology{.cpus={{0,1,0,0},{1,1,0,1},{2,0,1,0},{3,0,1,1}}};
- REQUIRE_NOTHROW(validate_training_cores(plan,topology));
- topology.cpus[1].core=0;
- CHECK_THROWS(validate_training_cores(plan,topology));
+ request.worker_plan = plan;
+ CHECK(training_transport(request.transport, 2, true) == TrainingTransport::CudaStore);
+ CHECK(training_transport(request.transport, 2, false) == TrainingTransport::Ordinary);
+ CHECK(training_transport(TrainingTransport::VulkanTransfer, 2, true) == TrainingTransport::VulkanTransfer);
+ auto topology = mmltk::common::system::NumaTopology{};
+ topology.cpus = {{0, 1, 0, 0}, {1, 1, 0, 1}, {2, 0, 1, 0}, {3, 0, 1, 1}};
+ REQUIRE_NOTHROW(validate_training_cores(plan, topology));
+ topology.cpus[1].core = 0;
+ CHECK_THROWS(validate_training_cores(plan, topology));
  CHECK_THROWS(training_rank_request(request, 0, "store"));
- for (int scenario=0;scenario<7;++scenario) {
-  auto invalid=request;
-  auto& ranks=invalid.worker_plan;
-  switch(scenario) {
-   case 0: ranks[0].cpu_affinity="0-2";ranks[1].cpu_affinity="2-3";break;
-   case 1: ++ranks[0].worker_budget;--ranks[1].worker_budget;break;
-   case 2: ranks[0].numa_node=ranks[1].numa_node=0;break;
-   case 3: invalid.cpu_affinity="0-2";break;
-   case 4: ranks[1].local_rank=0;break;
-   case 5: ranks[0].rank=4;break;
-   case 6: ranks.pop_back();break;
+ for (int scenario = 0; scenario < 7; ++scenario) {
+  auto invalid = request;
+  auto& ranks = invalid.worker_plan;
+  switch (scenario) {
+   case 0:
+    ranks[0].cpu_affinity = "0-2";
+    ranks[1].cpu_affinity = "2-3";
+    break;
+   case 1:
+    ++ranks[0].worker_budget;
+    --ranks[1].worker_budget;
+    break;
+   case 2: ranks[0].numa_node = ranks[1].numa_node = 0; break;
+   case 3: invalid.cpu_affinity = "0-2"; break;
+   case 4: ranks[1].local_rank = 0; break;
+   case 5: ranks[0].rank = 4; break;
+   case 6: ranks.pop_back(); break;
   }
   CHECK_THROWS(validate_train_placement(invalid));
  }
@@ -212,35 +216,37 @@ TEST_CASE("Worker placement owns rank budgets separately from physical GPU selec
     CHECK(role.communicator() == TrainingWorkerRole::Communicator{rank, 4});
    } else {
     CHECK(role.local_exchange());
-    if (locals[rank] == 0) CHECK(role.communicator() == TrainingWorkerRole::Communicator{cards[rank], 2});
-    else CHECK_FALSE(role.communicator());
+    if (locals[rank] == 0)
+     CHECK(role.communicator() == TrainingWorkerRole::Communicator{cards[rank], 2});
+    else
+     CHECK_FALSE(role.communicator());
    }
   }
   check_rank_requests(request);
  }
- auto balanced=request;
- balanced.batch_size=30;
- balanced.rank_caps={15,15,10,10};
- balanced.rank_batches={10,10,5,5};
- balanced.normalization=TrainingNormalization::AlternateCardGlobal;
+ auto balanced = request;
+ balanced.batch_size = 30;
+ balanced.rank_caps = {15, 15, 10, 10};
+ balanced.rank_batches = {10, 10, 5, 5};
+ balanced.normalization = TrainingNormalization::AlternateCardGlobal;
  CHECK_THROWS(validate_train_placement(balanced));
- balanced.transport=TrainingTransport::CudaStore;
+ balanced.transport = TrainingTransport::CudaStore;
  check_rank_requests(balanced);
- balanced.automatic_batches=true;
+ balanced.automatic_batches = true;
  check_rank_requests(balanced);
  auto unbound = training_rank_request(request, 1, "store");
  unbound.transport = TrainingTransport::Ordinary;
  CHECK_THROWS(validate_train_placement(unbound));
  request.transport = TrainingTransport::Ordinary;
- request.worker_plan[2].gpu_uuid="GPU-A";
+ request.worker_plan[2].gpu_uuid = "GPU-A";
  CHECK_THROWS(validate_train_placement(request));
  request.worker_plan.clear();
- request.worker_devices={7,4,7,4};
+ request.worker_devices = {7, 4, 7, 4};
  CHECK_THROWS(validate_train_placement(request));
  request.worker_devices.clear();
- request.device_ids={7,7};
+ request.device_ids = {7, 7};
  CHECK_THROWS(validate_train_placement(request));
- request.device_ids={7,4};
- request.transport=TrainingTransport::NativeMultiRank;
+ request.device_ids = {7, 4};
+ request.transport = TrainingTransport::NativeMultiRank;
  CHECK_THROWS(validate_train_placement(request));
 }

@@ -67,8 +67,7 @@ void LiveMediaDataPlane::publish_manual_overlay(ManualOverlayDocumentSnapshot sn
 void LiveMediaDataPlane::clear_manual_overlay(const std::uint32_t width, const std::uint32_t height) { impl_->clear_manual_overlay(width, height); }
 LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig config) {
  if (!config.preferred_crop.valid()) throw std::invalid_argument("Live capture crop dimensions must be positive");
- if (config.crop_placements.size() > ml::runtime::kMaximumAnalysisRegions)
-  throw std::invalid_argument("Live crop layout has too many regions");
+ if (config.crop_placements.size() > ml::runtime::kMaximumAnalysisRegions) throw std::invalid_argument("Live crop layout has too many regions");
  if (config.source == LiveSource::Screen && !config.output_capacity.valid()) throw std::invalid_argument("Live Screen requires a receiver capacity");
  if (config.source == LiveSource::VideoDevice && !config.output_capacity.valid()) config.output_capacity = {config.capture.width, config.capture.height};
  if (!config.policies || !config.resource_worker.valid() || config.capture.cuda_device_index < 0 || config.ingress_slots == 0U || config.raw_history_slots == 0U || config.analysis_slots == 0U ||
@@ -400,17 +399,17 @@ void LiveMediaDataPlane::Impl::publish_terminal(std::shared_ptr<const capture::C
   auto cleanup = transfer_cleanup_;
   if (cleanup.ok() && cleanup_cuda_failure_ != cudaSuccess) cleanup = {capture::StatusCode::kCudaError, "Live CUDA retirement failed: " + std::to_string(static_cast<int>(cleanup_cuda_failure_))};
   terminal_.emplace(std::move(capture_terminal), std::move(first_failure_), std::move(cleanup));
-  facts_.route_verified=false;
+  facts_.route_verified = false;
   phase_ = PhysicalPhase::Terminal;
   listener = admitted_run_terminal_listener_;
   published = &*terminal_;
  }
- if (const auto& run=config_.capture.qualification) {
-  const auto& terminal=published->capture_terminal();
-  const auto& stats=terminal.final_stats;
-  run->retire(terminal.identity.session,terminal.kind==capture::CaptureStopKind::kRequested && terminal.status.ok() &&
-     published->status().ok() && published->cleanup_status().ok() && !stats.usb_corrupt_frames && !stats.short_frames && !stats.requeue_failures &&
-     (config_.source==LiveSource::Screen || (stats.bytes_captured && stats.filled_frames_published)));
+ if (const auto& run = config_.capture.qualification) {
+  const auto& terminal = published->capture_terminal();
+  const auto& stats = terminal.final_stats;
+  run->retire(terminal.identity.session, terminal.kind == capture::CaptureStopKind::kRequested && terminal.status.ok() && published->status().ok() && published->cleanup_status().ok() &&
+                                          !stats.usb_corrupt_frames && !stats.short_frames && !stats.requeue_failures &&
+                                          (config_.source == LiveSource::Screen || (stats.bytes_captured && stats.filled_frames_published)));
  }
  wake_condition_.notify_all();
  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {

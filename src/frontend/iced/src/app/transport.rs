@@ -338,7 +338,10 @@ impl App {
                 .observe(&crate::protocol::ServerRecord::SystemEvent(event.clone()))
                 .expect("test transport observation");
         }
-        if matches!(&event.event, crate::generated::ApplicationEvent::SettingsSetupChanged(_)) {
+        if matches!(
+            &event.event,
+            crate::generated::ApplicationEvent::SettingsSetupChanged(_)
+        ) {
             let _ = self.model.reduce_event(event.event);
             return;
         }

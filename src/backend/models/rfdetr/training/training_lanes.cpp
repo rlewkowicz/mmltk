@@ -311,7 +311,7 @@ void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& h
  auto& p = *impl_;
  if (p.prepared_schedule || p.preparation.valid()) throw std::logic_error("training already has a prepared draw");
  if (!schedule || !slice.count || lane_index >= p.lanes.size() || !p.pool) throw std::logic_error("training lookahead requires a nonempty destination lane");
- p.preparation_stop=std::stop_source{};
+ p.preparation_stop = std::stop_source{};
  p.prepared_lane = lane_index;
  p.prepared_schedule = std::move(schedule);
  p.prepared_history = &history;
@@ -338,8 +338,8 @@ void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& h
     torch_cuda::TorchCudaDeviceGuard device_guard(lane.stream.device_index());
     torch_cuda::TorchCudaStreamGuard stream_guard(lane.stream);
     p.prepared_batch = p.loader->describe_batch(*p.prepared_schedule, microbatch, p.global_batch, slice.begin, slice.count);
-    std::stop_callback cancel(p.prepared_batch.stop,[&]{p.preparation_stop.request_stop();});
-    p.prepared_batch.stop=p.preparation_stop.get_token();
+    std::stop_callback cancel(p.prepared_batch.stop, [&] { p.preparation_stop.request_stop(); });
+    p.prepared_batch.stop = p.preparation_stop.get_token();
     lane.input.donors.clear();
     if (p.augmentation.enabled && p.augmentation.copy_paste_probability > 0) {
      const auto donors = history.prepare_draw(*p.loader, *p.prepared_schedule, slice, microbatch, p.augmentation);
@@ -472,7 +472,7 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, 
      // A synchronized layer must follow its global target count. On the
      // ordinary path the count still overlaps the entire forward pass.
      std::optional<DeviceLossNormalizer> global_count;
-     if (synchronized_normalization) global_count.emplace(normalizer->consume(lane_index,lane.stream.stream()));
+     if (synchronized_normalization) global_count.emplace(normalizer->consume(lane_index, lane.stream.stream()));
      ModelOutputs outputs;
      if (route_uses_denoising(route)) {
       mmltk::common::logging::ScopedProfile profile_rfdetr_train_parallel_targets_handoff{"rfdetr.train.parallel.targets_handoff"};
@@ -489,7 +489,7 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, 
       mmltk::common::logging::ScopedProfile profile_rfdetr_train_parallel_targets_handoff{"rfdetr.train.parallel.targets_handoff"};
       target_consumer.handoff();
      }
-     if (!global_count) global_count.emplace(normalizer->consume(lane_index,lane.stream.stream()));
+     if (!global_count) global_count.emplace(normalizer->consume(lane_index, lane.stream.stream()));
      SupervisionTimingLease criterion_timing(lane_owner, route_is_active(route), SupervisionTimingLease::Kind::Criterion);
      loss_result = compute_routed_training_loss(*lane.model, route, outputs, prepared, *global_count, detection_config);
      criterion_timing.finish();

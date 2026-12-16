@@ -15,21 +15,24 @@ struct TrainingRunObservation;
 // of epoch checkpoints and calibration are outside this clock.
 class TrainingWindowSampler final {
 public:
- TrainingWindowSampler(int device,TrainingRunObservation& sink);
+ TrainingWindowSampler(int device, TrainingRunObservation& sink);
  void start_epoch();
  void start_attempt();
- void complete_attempt(std::uint64_t images,bool successful);
+ void complete_attempt(std::uint64_t images, bool successful);
  void finish_epoch();
+
 private:
- struct Counters final { std::int64_t requests,segments,pinned_requests,pinned_blocks; };
+ struct Counters final {
+  std::int64_t requests, segments, pinned_requests, pinned_blocks;
+ };
  [[nodiscard]] Counters counters() const;
  void drain() const;
  int device_;
  TrainingRunObservation& sink_;
  Counters before_{};
  void sample_memory();
- std::chrono::steady_clock::time_point started_{},epoch_{};
- std::uint64_t first_{},images_{},updates_{};
+ std::chrono::steady_clock::time_point started_{}, epoch_{};
+ std::uint64_t first_{}, images_{}, updates_{};
 };
 struct TrainingMetricSnapshot {
  double loss_sum = 0.0;

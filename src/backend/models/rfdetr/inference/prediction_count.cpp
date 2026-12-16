@@ -6,7 +6,7 @@ namespace mmltk::backend::models::rfdetr {
 PredictionCountStorage::PredictionCountStorage(
  int device, std::size_t capacity, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations)
     : storage_(device, {}, std::move(retirement), operations), host_(storage_.view({static_cast<std::int64_t>(capacity)}, at::kLong)), devices_(capacity), device_index_(device) {
- if (auto* activity=ml::runtime::AnalysisActivity::current) ++activity->count_registrations;
+ if (auto* activity = ml::runtime::AnalysisActivity::current) ++activity->count_registrations;
 }
 void PredictionCountStorage::Prepare(std::shared_ptr<PredictionCountStorage>& storage, std::size_t count, int device, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement,
  mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations) {
@@ -23,7 +23,7 @@ void PredictionCountStorage::Publish(std::size_t index, const torch::Tensor& cou
  output.count.PublishPending(count.data_ptr<std::int64_t>(), host.data_ptr<std::int64_t>(), shared_from_this(), output.value_capacity);
  if (readback == CountReadback::Immediate) {
   host.copy_(count, true);
-  if (auto* activity=ml::runtime::AnalysisActivity::current) activity->count_readback_bytes+=sizeof(std::int64_t);
+  if (auto* activity = ml::runtime::AnalysisActivity::current) activity->count_readback_bytes += sizeof(std::int64_t);
  }
 }
 CUresult PredictionCountStorage::ReleaseSettled() noexcept {

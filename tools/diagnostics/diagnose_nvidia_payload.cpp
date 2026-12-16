@@ -204,7 +204,8 @@ json headers(const std::set<std::string>& wanted, DevelopmentSelection& selected
    const auto package = capture({"dpkg-query", "-S", resolved.string()});
    if (package.exec_errno) throw std::system_error(package.exec_errno, std::generic_category(), "dpkg-query");
    records[path.filename().string()].push_back(
-    {{"path", path.string()}, {"resolved", resolved.string()}, {"development_selected", selected(resolved)}, {"package", trim(package.out)}, {"includes", includes(path)}, {"sha256", FileHasher{}(path)}, {"declarations", declarations(path)}});
+    {{"path", path.string()}, {"resolved", resolved.string()}, {"development_selected", selected(resolved)}, {"package", trim(package.out)}, {"includes", includes(path)},
+     {"sha256", FileHasher{}(path)}, {"declarations", declarations(path)}});
   }
   pending.insert(pending.end(), directories.rbegin(), directories.rend());
  }

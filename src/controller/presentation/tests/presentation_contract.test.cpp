@@ -102,10 +102,10 @@ TEST_CASE("Graphics signal publishes exact bounded image metadata with its physi
  CHECK(signal->metadata_bytes == second.size());
  CHECK(signal->transfer_sequence == 2U);
  CHECK(std::equal(second.begin(), second.end(), payload));
- const std::vector<std::byte> maximum(graphics::kWorkspaceMetadataByteCapacity,std::byte{0x37});
- graphics::publish_workspace_frame_signal(signal,5U,3U,presentation::WorkspacePresentationLayer::Primary,{1U,9U},5U,640U,480U,9U,maximum);
- CHECK(signal->metadata_bytes+graphics::kSamplingEnvelopeBytes==graphics::kGraphicsMetadataByteCapacity);
- CHECK(std::equal(maximum.begin(),maximum.end(),payload));
+ const std::vector<std::byte> maximum(graphics::kWorkspaceMetadataByteCapacity, std::byte{0x37});
+ graphics::publish_workspace_frame_signal(signal, 5U, 3U, presentation::WorkspacePresentationLayer::Primary, {1U, 9U}, 5U, 640U, 480U, 9U, maximum);
+ CHECK(signal->metadata_bytes + graphics::kSamplingEnvelopeBytes == graphics::kGraphicsMetadataByteCapacity);
+ CHECK(std::equal(maximum.begin(), maximum.end(), payload));
 }
 TEST_CASE("Committed visual frames exactly authorize one- and two-plane products") {
  auto backend = std::make_shared<FakeImageBackend>();
@@ -343,7 +343,7 @@ TEST_CASE("Presentation serializes consecutive growth through exact retirement a
  static_cast<void>(presentation.Select(source_a));
  writer_state->SignalReadiness();
  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.source == source_a; }));
- const auto first=presentation.snapshot();
+ const auto first = presentation.snapshot();
  const auto generation_a = first.capability.generation;
  REQUIRE(first.withdrawn.stop_possible());
  CHECK_FALSE(first.withdrawn.stop_requested());
@@ -438,30 +438,30 @@ TEST_CASE("Source admission writes retain complete packet and frame provenance",
   .device_uuid = {1U},
   .memory_type_bits = 1U
  };
- const bool typed=GENERATE(false,true);
+ const bool typed = GENERATE(false, true);
  if (typed) {
-  record.direct_sampling=1;
-  record.source_epoch=62;
-  record.source_inode=83;
-  record.source_buffer_bytes=record.source_bytes=frameworks::gpu::kDmaSourceBytes;
-  record.source_usage=1;
-  record.source_alignment=256;
-  record.source_version=frameworks::gpu::DmaBacking{}.version;
+  record.direct_sampling = 1;
+  record.source_epoch = 62;
+  record.source_inode = 83;
+  record.source_buffer_bytes = record.source_bytes = frameworks::gpu::kDmaSourceBytes;
+  record.source_usage = 1;
+  record.source_alignment = 256;
+  record.source_version = frameworks::gpu::DmaBacking{}.version;
   CHECK_FALSE(abi::valid(record));
-  record.descriptors=abi::kMaximumDescriptorCount;
+  record.descriptors = abi::kMaximumDescriptorCount;
   REQUIRE(abi::valid(record));
-  auto invalid=record;
+  auto invalid = record;
   --invalid.source_buffer_bytes;
   CHECK_FALSE(abi::valid(invalid));
-  invalid=record;
-  invalid.opcode=abi::Opcode::Ready;
+  invalid = record;
+  invalid.opcode = abi::Opcode::Ready;
   CHECK_FALSE(abi::valid(invalid));
-  invalid.descriptors=abi::kReadyDescriptorCount;
+  invalid.descriptors = abi::kReadyDescriptorCount;
   CHECK(abi::valid(invalid));
  }
  const auto admitted = record;
- CHECK_FALSE(channel.admit_source(record,7U,edge.get(),signal.descriptor(),edge.get(),19U,23U,typed ? -1 : edge.get()));
- REQUIRE(channel.admit_source(record, 7U, edge.get(), signal.descriptor(), edge.get(), 19U, 23U,typed ? edge.get() : -1));
+ CHECK_FALSE(channel.admit_source(record, 7U, edge.get(), signal.descriptor(), edge.get(), 19U, 23U, typed ? -1 : edge.get()));
+ REQUIRE(channel.admit_source(record, 7U, edge.get(), signal.descriptor(), edge.get(), 19U, 23U, typed ? edge.get() : -1));
  CHECK(channel.claimable(id) == !deferred);
  CHECK(channel.wants_write() == deferred);
  REQUIRE(capture.count == (capture.enabled ? (deferred ? 1U : 2U) : 0U));
@@ -481,7 +481,7 @@ TEST_CASE("Source admission writes retain complete packet and frame provenance",
  CHECK_FALSE(channel.terminal_error());
  abi::Record sent{};
  const auto descriptors = receive_workspace_record(peer.get(), sent);
- REQUIRE(descriptors.descriptor_count == abi::descriptor_count(abi::Opcode::Allocate,typed));
+ REQUIRE(descriptors.descriptor_count == abi::descriptor_count(abi::Opcode::Allocate, typed));
  for (std::size_t index = 0U; index < descriptors.descriptor_count; ++index) CHECK(::fcntl(descriptors.descriptors[index].get(), F_GETFD) >= 0);
  CHECK(abi::valid(sent));
  // Record is the canonical allocation-request wire layout.
@@ -753,14 +753,14 @@ TEST_CASE("A completed source can acquire and settle without any presented mailb
  using mmltk::testsupport::receive_workspace_record;
  using mmltk::testsupport::send_workspace_record;
  WorkspaceChannelFixture fixture;
- const bool blocked=GENERATE(false,true);
+ const bool blocked = GENERATE(false, true);
  testsupport::TestGate consumer{"graphics peer stays connected during delayed logical encoding"};
  std::atomic_uint64_t lost{};
- browser::VisualControlDelivery control([](auto,auto){},[&](auto peer){lost.store(peer);});
+ browser::VisualControlDelivery control([](auto, auto) {}, [&](auto peer) { lost.store(peer); });
  control.BeginPeer(1);
- testsupport::ScopedTestCleanup release{[&]{consumer.Release();}};
+ testsupport::ScopedTestCleanup release{[&] { consumer.Release(); }};
  if (blocked) {
-  control.Submit(1,[gate=consumer.receipt()]{gate.ArriveAndWait();},true);
+  control.Submit(1, [gate = consumer.receipt()] { gate.ArriveAndWait(); }, true);
   REQUIRE(consumer.WaitEntered(2s));
  }
  const presentation::WorkspaceSurfaceImportId arena{41U, 42U}, older{51U, 52U}, newer{61U, 62U};
@@ -768,10 +768,10 @@ TEST_CASE("A completed source can acquire and settle without any presented mailb
  fixture.AdmitSource(older, arena, layout, 2U);
  fixture.AdmitSource(newer, arena, layout, 3U);
  for (const auto id : {newer, older}) {
-  if (id==older) {
+  if (id == older) {
    control.EndPeer();
    control.BeginPeer(2);
-   CHECK(control.peer()==2);
+   CHECK(control.peer() == 2);
   }
   REQUIRE(fixture.channel.connected());
   auto acquired = WorkspaceChannelFixture::Acquisition(id);
@@ -785,7 +785,7 @@ TEST_CASE("A completed source can acquire and settle without any presented mailb
  fixture.Retire(older, 2U);
  fixture.Withdraw(newer);
  fixture.Retire(newer, 3U);
- CHECK(lost.load()==0);
+ CHECK(lost.load() == 0);
  control.EndPeer();
  CHECK(fixture.channel.claimable(arena));
  CHECK_FALSE(fixture.channel.terminal_error());

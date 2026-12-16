@@ -7,6 +7,7 @@ public:
  explicit DmaReceiptWatch(const char* path);
  [[nodiscard]] bool changed() const noexcept;
  [[nodiscard]] int descriptor() const noexcept { return changes_.get(); }
+
 private:
  common::io::ScopedFd changes_;
 };

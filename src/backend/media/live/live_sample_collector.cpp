@@ -592,7 +592,7 @@ bool LiveSampleCollector::active() const {
 }
 LiveSampleCollector::Credit LiveSampleCollector::Reserve(std::stop_token stop) {
  auto& s = *impl_;
- auto* window=performance::AnalysisMeasurement::at(performance::LiveMeasurement::active());
+ auto* window = performance::AnalysisMeasurement::at(performance::LiveMeasurement::active());
  std::unique_lock lock(s.mutex);
  const auto available = [&] {
   // Start requires an empty writer queue. Count even inactive forwards so
@@ -603,9 +603,9 @@ LiveSampleCollector::Credit LiveSampleCollector::Reserve(std::stop_token stop) {
  if (!available()) {
   s.state.pressure = s.active && !s.resolving;
   s.Change();
-  const auto before=window?common::system::steady_clock_now_ns():0;
+  const auto before = window ? common::system::steady_clock_now_ns() : 0;
   s.credits.wait(lock, stop, available);
-  if (window) window->durations[performance::AnalysisDuration::sample_credit].add(common::system::steady_clock_now_ns()-before);
+  if (window) window->durations[performance::AnalysisDuration::sample_credit].add(common::system::steady_clock_now_ns() - before);
   s.state.pressure = false;
   s.Change();
  }

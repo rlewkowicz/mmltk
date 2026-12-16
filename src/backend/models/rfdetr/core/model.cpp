@@ -1322,9 +1322,8 @@ void NativeRfDetrModel::Impl::optimize_for_inference(int batch_size, bool for_tr
  const bool selective = mode == CompilationMode::kSelective;
  // This region contains the only qualified running layers. Their host
  // order and communication must run even on repeated calls of one shape.
- const bool requires_eager_backbone=for_training && !detail::batch_norm_inventory(*this).empty();
- if (requires_eager_backbone && mode==CompilationMode::kFullTrace)
-  throw std::invalid_argument("full-trace training cannot replay synchronized BatchNorm callbacks");
+ const bool requires_eager_backbone = for_training && !detail::batch_norm_inventory(*this).empty();
+ if (requires_eager_backbone && mode == CompilationMode::kFullTrace) throw std::invalid_argument("full-trace training cannot replay synchronized BatchNorm callbacks");
  if (training_supervision_) training_supervision_->configure_compilation(for_training, selective);
  backbone_region_.prepare(for_training, selective && !requires_eager_backbone, batch_size);
  for (const auto& module : modules(false)) {

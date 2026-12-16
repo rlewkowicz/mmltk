@@ -130,7 +130,7 @@ impl Control {
     }
     fn header_actions(surface: Surface) -> &'static [Self] {
         match surface {
-            Surface::Page => &[Self::SystemInfo,Self::Settings],
+            Surface::Page => &[Self::SystemInfo, Self::Settings],
             Surface::Status => &[Self::Close],
             Surface::FileDialog | Surface::Settings | Surface::Reset => &[],
         }
@@ -358,7 +358,9 @@ impl Component {
     pub(crate) fn contains_control(&self, surface: Surface, control: Control) -> bool {
         match control {
             Control::Trigger => true,
-            Control::SystemInfo | Control::Settings | Control::Close => Control::header_actions(surface).contains(&control),
+            Control::SystemInfo | Control::Settings | Control::Close => {
+                Control::header_actions(surface).contains(&control)
+            }
             Control::Copy(id) | Control::Detail(id) | Control::Dismiss(id) => {
                 surface == Surface::Status && self.details.contains_key(&id)
             }
@@ -385,7 +387,13 @@ impl Component {
     pub fn trigger<'a>(&'a self, notices: &'a NoticeStore, compact: bool) -> Element<'a, Message> {
         let alert = !notices.is_empty();
         let label: Element<'a, Message> = if compact {
-            text(if alert {format!("! {}",notices.len())} else {"Status".into()}).size(13).into()
+            text(if alert {
+                format!("! {}", notices.len())
+            } else {
+                "Status".into()
+            })
+            .size(13)
+            .into()
         } else if alert {
             row![
                 overlay::warning_icon(),
@@ -406,7 +414,11 @@ impl Component {
         overlay::control(
             Control::Trigger,
             container(label).center(Fill).into(),
-            if compact { COMPACT_STATUS_WIDTH } else { STATUS_WIDTH },
+            if compact {
+                COMPACT_STATUS_WIDTH
+            } else {
+                STATUS_WIDTH
+            },
             alert,
             self.environment,
         )

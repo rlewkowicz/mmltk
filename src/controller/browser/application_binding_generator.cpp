@@ -435,11 +435,10 @@ public:
              "pub edit: fn(&mut GuiSettingsState, T) -> SettingsValueUpdate }\n";
   EmitPredictionSourceBinding();
   EmitWorkflowSettingsBinding<mmltk::backend::media::capture::CaptureSelection>("CaptureBinding", "capture_binding", DraftAccess::Copy);
-  symbols_.Reserve("module","CLEAN_CAPTURE_ORDERS","validated capture channel orders");
+  symbols_.Reserve("module", "CLEAN_CAPTURE_ORDERS", "validated capture channel orders");
   output_ << "pub const CLEAN_CAPTURE_ORDERS: &[SourceChannels] = &[";
-  for (const auto& order:reflect::enum_entries<mmltk::frameworks::gpu::SourceChannels>())
-   if (mmltk::backend::media::capture::CaptureSelection{.clean_order=order.value}.valid_order())
-    output_ << "SourceChannels::" << rust_identifier(order.name,true) << ",";
+  for (const auto& order : reflect::enum_entries<mmltk::frameworks::gpu::SourceChannels>())
+   if (mmltk::backend::media::capture::CaptureSelection{.clean_order = order.value}.valid_order()) output_ << "SourceChannels::" << rust_identifier(order.name, true) << ",";
   output_ << "];\n";
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
@@ -1609,28 +1608,29 @@ private:
   namespace r = mmltk::backend::models::rfdetr;
   symbols_.Reserve("module", "TRAINING_MODEL_CAPACITY", "native model admission");
   output_ << "pub const TRAINING_MODEL_CAPACITY: usize = " << r::kMaximumTrainingModels << ";\n";
-  for (const auto* name:{"training_pair_available","training_worker_devices","training_transport","training_local_exchange"})
-   symbols_.Reserve("module",name,"native training worker placement");
-  output_ << "pub fn training_pair_available(cards: usize) -> bool { cards == " << r::kPublicationCards << " }\n"
+  for (const auto* name : {"training_pair_available", "training_worker_devices", "training_transport", "training_local_exchange"}) symbols_.Reserve("module", name, "native training worker placement");
+  output_ << "pub fn training_pair_available(cards: usize) -> bool { cards == " << r::kPublicationCards
+          << " }\n"
              "pub fn training_worker_devices(devices: &[i32], paired: bool) -> Vec<i32> { if paired && training_pair_available(devices.len()) {"
-             "devices.iter().flat_map(|device| [*device; " << r::kWorkersPerCard << "]).collect() } else { Vec::new() } }\n"
+             "devices.iter().flat_map(|device| [*device; "
+          << r::kWorkersPerCard
+          << "]).collect() } else { Vec::new() } }\n"
              "pub fn training_transport(selected: TrainingTransport, cards: usize, paired: bool) -> TrainingTransport {\n"
              "if !training_pair_available(cards) { return TrainingTransport::"
-          << rust_identifier(reflect::enum_name(r::training_transport(r::TrainingTransport::Ordinary,1,false)),true)
-          << "; } match (selected, paired) {\n";
-  for (const auto entry:reflect::enum_entries<r::TrainingTransport>()) {
-   for (bool paired:{false,true}) {
-    const auto admitted=r::training_transport(entry.value,r::kPublicationCards,paired);
-    output_ << "(TrainingTransport::" << rust_identifier(reflect::enum_name(entry.value),true) << ", " << (paired?"true":"false")
-            << ") => TrainingTransport::" << rust_identifier(reflect::enum_name(admitted),true) << ",\n";
+          << rust_identifier(reflect::enum_name(r::training_transport(r::TrainingTransport::Ordinary, 1, false)), true) << "; } match (selected, paired) {\n";
+  for (const auto entry : reflect::enum_entries<r::TrainingTransport>()) {
+   for (bool paired : {false, true}) {
+    const auto admitted = r::training_transport(entry.value, r::kPublicationCards, paired);
+    output_ << "(TrainingTransport::" << rust_identifier(reflect::enum_name(entry.value), true) << ", " << (paired ? "true" : "false")
+            << ") => TrainingTransport::" << rust_identifier(reflect::enum_name(admitted), true) << ",\n";
    }
   }
   output_ << "} }\n";
   output_ << "pub fn training_local_exchange(selected: TrainingTransport, paired: bool) -> bool { match (selected, paired) {\n";
-  for (const auto entry:reflect::enum_entries<r::TrainingTransport>()) {
-   for (bool paired:{false,true})
-    output_ << "(TrainingTransport::" << rust_identifier(reflect::enum_name(entry.value),true) << ", " << (paired?"true":"false")
-            << ") => " << (r::training_local_exchange(entry.value,paired)?"true":"false") << ",\n";
+  for (const auto entry : reflect::enum_entries<r::TrainingTransport>()) {
+   for (bool paired : {false, true})
+    output_ << "(TrainingTransport::" << rust_identifier(reflect::enum_name(entry.value), true) << ", " << (paired ? "true" : "false") << ") => "
+            << (r::training_local_exchange(entry.value, paired) ? "true" : "false") << ",\n";
   }
   output_ << "} }\n";
   symbols_.Reserve("module", "train_scheduler_available", "native recipe admission");

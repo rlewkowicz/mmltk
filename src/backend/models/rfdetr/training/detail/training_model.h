@@ -39,20 +39,20 @@ struct PhaseTiming;
 namespace detail {
 struct TrainingContinuation;
 class TrainingBatchTrial;
-}
+}  // namespace detail
 // One trajectory owns all mutable training state. The session grants this owner
 // a complete communication turn; no trajectory creates its own ordering protocol.
 class TrainingModel final {
 public:
- TrainingModel(TrainRequest, const TrainingBatchPartition&, std::size_t model_index, RuntimeContext&, std::unique_ptr<mmltk::backend::data::DatasetLoader>, std::shared_ptr<NativeRfDetrModel>, const TrainingDataPlan&,
-  std::shared_ptr<const TrainingEpochDraws>, DistributedContext, TrainingPrecision, DetectionConfig, std::function<void(std::uint64_t, std::exception_ptr)> failure);
+ TrainingModel(TrainRequest, const TrainingBatchPartition&, std::size_t model_index, RuntimeContext&, std::unique_ptr<mmltk::backend::data::DatasetLoader>, std::shared_ptr<NativeRfDetrModel>,
+  const TrainingDataPlan&, std::shared_ptr<const TrainingEpochDraws>, DistributedContext, TrainingPrecision, DetectionConfig, std::function<void(std::uint64_t, std::exception_ptr)> failure);
  ~TrainingModel();
  TrainingModel(const TrainingModel&) = delete;
  TrainingModel& operator=(const TrainingModel&) = delete;
  void stage_resume(const DecodedNativeModelState&, const detail::TrainingContinuation&, std::shared_ptr<const TrainingEpochDraws>);
  void commit_resume();
- void start(std::shared_ptr<mmltk::common::concurrency::WorkerPool>,TrainingRunObservation* observation=nullptr,detail::TrainingBatchTrial* trial=nullptr);
- void begin_epoch(std::shared_ptr<const TrainingEpochDraws>,bool defer_draws=false);
+ void start(std::shared_ptr<mmltk::common::concurrency::WorkerPool>, TrainingRunObservation* observation = nullptr, detail::TrainingBatchTrial* trial = nullptr);
+ void begin_epoch(std::shared_ptr<const TrainingEpochDraws>, bool defer_draws = false);
  void begin_draws();
  [[nodiscard]] bool exhausted() const;
  // Returns successful global image count; an overflow consumes the attempt but
@@ -62,7 +62,7 @@ public:
  void end_epoch();
  void capture_training_banks();
  void prepare_evaluation();
- void calibrate_selection(NativeRfDetrModel&,std::shared_ptr<data::DatasetLoader>,std::vector<NormalizedModelStateEntry>&);
+ void calibrate_selection(NativeRfDetrModel&, std::shared_ptr<data::DatasetLoader>, std::vector<NormalizedModelStateEntry>&);
  void admit_batch_grant(const TrainingBatchGrant&);
  [[nodiscard]] std::size_t active_batch_norm() const;
  [[nodiscard]] std::size_t admitted_lanes() const;

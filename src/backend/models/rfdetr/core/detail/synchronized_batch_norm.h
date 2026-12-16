@@ -4,14 +4,14 @@
 #include <vector>
 #include <torch/nn/modules/batchnorm.h>
 #include <torch/types.h>
-
 namespace mmltk::backend::models::rfdetr::detail {
 class BatchNormExchange {
 public:
- virtual BatchMoments forward_statistics(SynchronizedBatchNormImpl&, const torch::Tensor& features)=0;
- virtual torch::Tensor backward_statistics(SynchronizedBatchNormImpl&, const torch::Tensor& sum, const torch::Tensor& projected)=0;
+ virtual BatchMoments forward_statistics(SynchronizedBatchNormImpl&, const torch::Tensor& features) = 0;
+ virtual torch::Tensor backward_statistics(SynchronizedBatchNormImpl&, const torch::Tensor& sum, const torch::Tensor& projected) = 0;
+
 protected:
- ~BatchNormExchange()=default;
+ ~BatchNormExchange() = default;
 };
 // Uses the donor's actual registered parameters and running buffers, including
 // their state keys. Unbound/inference invocation is ordinary BatchNorm2d.
@@ -20,10 +20,11 @@ public:
  using torch::nn::BatchNorm2dImpl::BatchNorm2dImpl;
  [[nodiscard]] torch::Tensor forward(const torch::Tensor& input);
  [[nodiscard]] bool active() const;
- void bind(BatchNormExchange* exchange) noexcept { exchange_=exchange; }
+ void bind(BatchNormExchange* exchange) noexcept { exchange_ = exchange; }
  [[nodiscard]] BatchNormExchange& exchange() const;
  [[nodiscard]] BatchMoments observe(const torch::Tensor& input);
  void neutral_backward();
+
 private:
  BatchNormExchange* exchange_{};
 };

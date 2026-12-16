@@ -397,7 +397,7 @@ TargetStagingSlot& TargetScratch::acquire_staging_slot(
  staging_slot_acquired_ = true;
  return slot;
 }
-void TargetScratch::upload_staging(const TargetStagingSlot& staging, int64_t instances, bool include_masks,bool direct) {
+void TargetScratch::upload_staging(const TargetStagingSlot& staging, int64_t instances, bool include_masks, bool direct) {
  auto& slot = staging_slots_[active_staging_slot_];
  const auto device = torch_cuda::cuda_device(device_id);
  if (slot.consumers_pending) {
@@ -415,11 +415,11 @@ void TargetScratch::upload_staging(const TargetStagingSlot& staging, int64_t ins
  if (direct) {
   // Only scheduling control crosses the host boundary on a disk route.
   // Device kernels fill every numeric field in the existing reducer arena.
-  slot.device_metadata.narrow(0,0,staging.metadata.numel()).zero_();
-  for (const auto* field:{&staging.image_ids,&staging.offsets,&staging.counts})
-   device_view(staging,*field).copy_(*field,true);
-  if (instances) device_view(staging,staging.sampling_keys).narrow(0,0,instances).copy_(staging.sampling_keys.narrow(0,0,instances),true);
- } else slot.device_metadata.narrow(0, 0, staging.metadata.numel()).copy_(staging.metadata, true);
+  slot.device_metadata.narrow(0, 0, staging.metadata.numel()).zero_();
+  for (const auto* field : {&staging.image_ids, &staging.offsets, &staging.counts}) device_view(staging, *field).copy_(*field, true);
+  if (instances) device_view(staging, staging.sampling_keys).narrow(0, 0, instances).copy_(staging.sampling_keys.narrow(0, 0, instances), true);
+ } else
+  slot.device_metadata.narrow(0, 0, staging.metadata.numel()).copy_(staging.metadata, true);
  if (!direct && include_masks && instances > 0) {
   const auto source = staging.packed_masks.narrow(0, 0, instances).reshape({-1});
   slot.device_masks.narrow(0, 0, source.numel()).copy_(source, true);
@@ -589,46 +589,47 @@ void validate_feature_active_target(const int64_t label, const std::span<const f
  if (!finite_and_normalized) { throw std::runtime_error("feature-active RF-DETR target box must be finite normalized cxcywh with positive extent"); }
 }
 namespace {
-void project_target_rows(const data::Batch& batch,const AugmentationBatchPlan* plans,const TargetStagingSlot& control,
-                         int width,int height,TargetDestination destination,cudaStream_t stream) {
- auto& reader=*batch.ranges;
- const auto* ordinals=control.labels.data_ptr<std::int64_t>();
- for (std::size_t i=0;i<batch.num_images;++i) {
-  const auto first=control.offsets.data_ptr<std::int64_t>()[i];
-  const auto count=control.counts.data_ptr<std::int64_t>()[i];
+void project_target_rows(const data::Batch& batch, const AugmentationBatchPlan* plans, const TargetStagingSlot& control, int width, int height, TargetDestination destination, cudaStream_t stream) {
+ auto& reader = *batch.ranges;
+ const auto* ordinals = control.labels.data_ptr<std::int64_t>();
+ for (std::size_t i = 0; i < batch.num_images; ++i) {
+  const auto first = control.offsets.data_ptr<std::int64_t>()[i];
+  const auto count = control.counts.data_ptr<std::int64_t>()[i];
   if (!count) continue;
-  const auto last=first+count-1;
-  const auto* plan=plans?&plans->images[i]:nullptr;
-  const bool paste=plan && plan->paste_donor_slot>=0;
-  const bool flip=plan && plan->horizontal_flip && control.keypoints.size(1);
-  const auto donor=paste?std::optional{plan->paste_sampling_identity>>32}:std::nullopt;
-  reader.annotations(batch.image_indices[i],donor,flip,stream,[&](const data::AnnotationSlices& inputs) {
-   TargetProjection p{.inputs=inputs};
-   p.width=width;
-   p.height=height;
-   p.words=static_cast<unsigned>(control.mask_words_per_instance);
-   p.joint_capacity=static_cast<unsigned>(control.keypoints.size(1));
-   p.changed=augmentation_changes_support(plan);
-   p.horizontal_flip=flip;
+  const auto last = first + count - 1;
+  const auto* plan = plans ? &plans->images[i] : nullptr;
+  const bool paste = plan && plan->paste_donor_slot >= 0;
+  const bool flip = plan && plan->horizontal_flip && control.keypoints.size(1);
+  const auto donor = paste ? std::optional{plan->paste_sampling_identity >> 32} : std::nullopt;
+  reader.annotations(batch.image_indices[i], donor, flip, stream, [&](const data::AnnotationSlices& inputs) {
+   TargetProjection p{.inputs = inputs};
+   p.width = width;
+   p.height = height;
+   p.words = static_cast<unsigned>(control.mask_words_per_instance);
+   p.joint_capacity = static_cast<unsigned>(control.keypoints.size(1));
+   p.changed = augmentation_changes_support(plan);
+   p.horizontal_flip = flip;
    if (plan) {
-    std::ranges::copy(plan->forward,p.forward);
-    std::ranges::copy(plan->inverse,p.inverse);
-    p.erasure=plan->erasure;
+    std::ranges::copy(plan->forward, p.forward);
+    std::ranges::copy(plan->inverse, p.inverse);
+    p.erasure = plan->erasure;
    }
    if (paste) {
-    p.has_paste=!plan->paste_masked || plan->paste_support_count;
-    p.paste_masked=plan->paste_masked;
-    p.paste_ordinal=static_cast<unsigned>(plan->paste_sampling_identity);
-    std::ranges::copy(plan->paste_inverse,p.paste_inverse);
+    p.has_paste = !plan->paste_masked || plan->paste_support_count;
+    p.paste_masked = plan->paste_masked;
+    p.paste_ordinal = static_cast<unsigned>(plan->paste_sampling_identity);
+    std::ranges::copy(plan->paste_inverse, p.paste_inverse);
    }
-   for (auto row=first;row<=last;++row) {
-    p.row=row;
-    p.occluder=ordinals[row]>=0 && ordinals[last]<0?last:-1;
-    if (ordinals[row]<0) p.use_donor();
-    else p.ordinal=static_cast<unsigned>(ordinals[row]);
-    ensure_cuda_ok(project_compiled_target(p,destination,stream),"project compiled numeric target");
+   for (auto row = first; row <= last; ++row) {
+    p.row = row;
+    p.occluder = ordinals[row] >= 0 && ordinals[last] < 0 ? last : -1;
+    if (ordinals[row] < 0)
+     p.use_donor();
+    else
+     p.ordinal = static_cast<unsigned>(ordinals[row]);
+    ensure_cuda_ok(project_compiled_target(p, destination, stream), "project compiled numeric target");
    }
-  },batch.stop);
+  }, batch.stop);
  }
 }
 }  // namespace
@@ -674,7 +675,7 @@ PreparedTargets build_targets(const mmltk::backend::data::Batch& batch, int imag
  scratch.ensure_instance_capacity(std::max<int64_t>(maximum_instances, 1));
  if (include_masks) { scratch.ensure_packed_mask_capacity(std::max<int64_t>(maximum_instances, 1), image_height, image_width); }
  scratch.ensure_copy_resources(device_id);
- const bool direct=batch.ranges && batch.ranges->actual()==data::SourceTransfer::DmaRequired;
+ const bool direct = batch.ranges && batch.ranges->actual() == data::SourceTransfer::DmaRequired;
  auto& staging = scratch.acquire_staging_slot(batch.num_images, maximum_instances, include_masks, image_height, image_width, joint_capacity);
  StagingSubmissionGuard staging_submission(scratch);
  auto image_ids_cpu = staging.image_ids.narrow(0, 0, static_cast<int64_t>(batch.num_images));
@@ -760,20 +761,20 @@ PreparedTargets build_targets(const mmltk::backend::data::Batch& batch, int imag
     if (!batch.draw_keys.empty())
      staging.sampling_keys.data_ptr<std::int64_t>()[target_index] = std::bit_cast<std::int64_t>(training_stochastic_key(image_key, instance.source_ordinal, instance_index, 0, 0x544152));
     if (direct) {
-     labels[target_index]=instance_index;
-     if (batch.draw_keys.empty()) staging.sampling_keys.data_ptr<std::int64_t>()[target_index]=0;
+     labels[target_index] = instance_index;
+     if (batch.draw_keys.empty()) staging.sampling_keys.data_ptr<std::int64_t>()[target_index] = 0;
     }
-    if (!direct || training_supervision_enabled(supervision)) write_cxcywh_box(boxes,target_index,transformed);
-    if (direct && training_supervision_enabled(supervision)) validate_feature_active_target(instance.class_id,std::span<const float,4>(&boxes[target_index][0],4),object_classes);
+    if (!direct || training_supervision_enabled(supervision)) write_cxcywh_box(boxes, target_index, transformed);
+    if (direct && training_supervision_enabled(supervision)) validate_feature_active_target(instance.class_id, std::span<const float, 4>(&boxes[target_index][0], 4), object_classes);
     if (!direct) {
-    labels[target_index] = static_cast<int64_t>(instance.class_id);
-    pack_joints(target_index, entry.instance_joints(instance_index), instance.class_id, image_plan, false);
-    if (erasure_bytes != nullptr) { std::memcpy(erasure_bytes + target_index * sizeof(erasure), &erasure, sizeof(erasure)); }
-    if (include_masks) {
-     std::copy(inverse.begin(), inverse.end(), &inverse_transforms[target_index][0]);
-     std::copy(
-      paste_plan != nullptr ? paste_plan->paste_inverse.begin() : identity.begin(), paste_plan != nullptr ? paste_plan->paste_inverse.end() : identity.end(), &occluder_transforms[target_index][0]);
-    }
+     labels[target_index] = static_cast<int64_t>(instance.class_id);
+     pack_joints(target_index, entry.instance_joints(instance_index), instance.class_id, image_plan, false);
+     if (erasure_bytes != nullptr) { std::memcpy(erasure_bytes + target_index * sizeof(erasure), &erasure, sizeof(erasure)); }
+     if (include_masks) {
+      std::copy(inverse.begin(), inverse.end(), &inverse_transforms[target_index][0]);
+      std::copy(
+       paste_plan != nullptr ? paste_plan->paste_inverse.begin() : identity.begin(), paste_plan != nullptr ? paste_plan->paste_inverse.end() : identity.end(), &occluder_transforms[target_index][0]);
+     }
     }
 #if MMLTK_ENABLE_PROFILING
     if (include_masks) ++mask_instances;
@@ -808,29 +809,29 @@ PreparedTargets build_targets(const mmltk::backend::data::Batch& batch, int imag
      staging.sampling_keys.data_ptr<std::int64_t>()[paste_index] = std::bit_cast<std::int64_t>(training_stochastic_key(image_key, paste_plan->paste_sampling_identity, 0, 0, 0x5041535445));
     const auto& paste_box = donor_support.box_xyxy;
     if (direct) {
-     labels[paste_index]=-1;
-     if (batch.draw_keys.empty()) staging.sampling_keys.data_ptr<std::int64_t>()[paste_index]=0;
+     labels[paste_index] = -1;
+     if (batch.draw_keys.empty()) staging.sampling_keys.data_ptr<std::int64_t>()[paste_index] = 0;
      if (training_supervision_enabled(supervision)) {
-      write_cxcywh_box(boxes,paste_index,paste_box);
-      validate_feature_active_target(paste_plan->paste_label,std::span<const float,4>(&boxes[paste_index][0],4),object_classes);
+      write_cxcywh_box(boxes, paste_index, paste_box);
+      validate_feature_active_target(paste_plan->paste_label, std::span<const float, 4>(&boxes[paste_index][0], 4), object_classes);
      }
     } else {
-    write_cxcywh_box(boxes, paste_index, paste_box);
-    labels[paste_index] = paste_plan->paste_label;
-    pack_joints(paste_index, {paste_plan->paste_joints, paste_plan->paste_joint_count}, paste_plan->paste_label, paste_plan, true);
-    if (erasure_bytes != nullptr) { std::memcpy(erasure_bytes + paste_index * sizeof(erasure), &erasure, sizeof(erasure)); }
-    areas[paste_index] = donor_support.area_pixels;
-    if (include_masks) {
-     std::copy(paste_plan->paste_inverse.begin(), paste_plan->paste_inverse.end(), &inverse_transforms[paste_index][0]);
-     std::copy(identity.begin(), identity.end(), &occluder_transforms[paste_index][0]);
-     occluder_indices[paste_index] = -1;
-     for (int64_t target_index = image_offset; target_index < original_end; ++target_index) occluder_indices[target_index] = paste_index;
-     pack_compiled_rle_pairs(
-      {paste_plan->paste_support, paste_plan->paste_support_count}, {packed_masks_data + paste_index * staging.mask_words_per_instance, static_cast<std::size_t>(staging.mask_words_per_instance)});
+     write_cxcywh_box(boxes, paste_index, paste_box);
+     labels[paste_index] = paste_plan->paste_label;
+     pack_joints(paste_index, {paste_plan->paste_joints, paste_plan->paste_joint_count}, paste_plan->paste_label, paste_plan, true);
+     if (erasure_bytes != nullptr) { std::memcpy(erasure_bytes + paste_index * sizeof(erasure), &erasure, sizeof(erasure)); }
+     areas[paste_index] = donor_support.area_pixels;
+     if (include_masks) {
+      std::copy(paste_plan->paste_inverse.begin(), paste_plan->paste_inverse.end(), &inverse_transforms[paste_index][0]);
+      std::copy(identity.begin(), identity.end(), &occluder_transforms[paste_index][0]);
+      occluder_indices[paste_index] = -1;
+      for (int64_t target_index = image_offset; target_index < original_end; ++target_index) occluder_indices[target_index] = paste_index;
+      pack_compiled_rle_pairs(
+       {paste_plan->paste_support, paste_plan->paste_support_count}, {packed_masks_data + paste_index * staging.mask_words_per_instance, static_cast<std::size_t>(staging.mask_words_per_instance)});
 #if MMLTK_ENABLE_PROFILING
-     ++mask_instances;
+      ++mask_instances;
 #endif
-    }
+     }
     }
    }
    offsets[image_pos] = image_offset;
@@ -859,7 +860,7 @@ PreparedTargets build_targets(const mmltk::backend::data::Batch& batch, int imag
   torch_cuda::TorchCudaDeviceGuard device_guard(mmltk::backend::ml::cuda::checked_device_index(device_id));
   const auto copy_stream = require_copy_stream(scratch);
   torch_cuda::TorchCudaStreamGuard stream_guard(copy_stream);
-  scratch.upload_staging(staging, total_instances, include_masks,direct);
+  scratch.upload_staging(staging, total_instances, include_masks, direct);
   image_ids_gpu = scratch.device_view(staging, image_ids_cpu);
   boxes_gpu = scratch.device_view(staging, staging.boxes).narrow(0, 0, total_instances);
   labels_gpu = scratch.device_view(staging, staging.labels).narrow(0, 0, total_instances);
@@ -869,17 +870,21 @@ PreparedTargets build_targets(const mmltk::backend::data::Batch& batch, int imag
   prepared.all_keypoint_counts = scratch.device_view(staging, staging.keypoint_counts).narrow(0, 0, total_instances);
   if (total_instances > 0) {
    if (direct) {
-    TargetDestination output{.boxes=boxes_gpu.data_ptr<float>(),.area=area_gpu.data_ptr<float>(),
-      .joints=prepared.all_keypoints.data_ptr<float>(),.labels=labels_gpu.data_ptr<std::int64_t>(),
-      .joint_counts=prepared.all_keypoint_counts.data_ptr<std::int64_t>()};
+    TargetDestination output{
+     .boxes = boxes_gpu.data_ptr<float>(),
+     .area = area_gpu.data_ptr<float>(),
+     .joints = prepared.all_keypoints.data_ptr<float>(),
+     .labels = labels_gpu.data_ptr<std::int64_t>(),
+     .joint_counts = prepared.all_keypoint_counts.data_ptr<std::int64_t>()
+    };
     if (include_masks) {
-     output.inverse=scratch.device_view(staging,staging.inverse_transforms).data_ptr<float>();
-     output.occlusion=scratch.device_view(staging,staging.occluder_inverse_transforms).data_ptr<float>();
-     output.masks=scratch.device_masks(total_instances).data_ptr<std::int64_t>();
-     output.occluder=scratch.device_view(staging,staging.occluder_mask_indices).data_ptr<std::int64_t>();
-     output.erasures=reinterpret_cast<AugmentationSpatialErasure*>(scratch.device_view(staging,staging.erasure).data_ptr());
+     output.inverse = scratch.device_view(staging, staging.inverse_transforms).data_ptr<float>();
+     output.occlusion = scratch.device_view(staging, staging.occluder_inverse_transforms).data_ptr<float>();
+     output.masks = scratch.device_masks(total_instances).data_ptr<std::int64_t>();
+     output.occluder = scratch.device_view(staging, staging.occluder_mask_indices).data_ptr<std::int64_t>();
+     output.erasures = reinterpret_cast<AugmentationSpatialErasure*>(scratch.device_view(staging, staging.erasure).data_ptr());
     }
-    project_target_rows(batch,augmentation_plan,staging,image_width,image_height,output,copy_stream.stream());
+    project_target_rows(batch, augmentation_plan, staging, image_width, image_height, output, copy_stream.stream());
    }
    if (!batch.draw_keys.empty()) prepared.sampling_keys = scratch.device_view(staging, staging.sampling_keys).narrow(0, 0, total_instances);
    if (include_masks) {

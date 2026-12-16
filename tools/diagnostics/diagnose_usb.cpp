@@ -125,18 +125,16 @@ struct Device {
 void controller_ownership(const fs::path& controller, const std::map<std::string, Device>& devices) {
  const auto group = resolved(controller / "iommu_group");
  const auto irqs = entries(controller / "msi_irqs");
- bool effective=!irqs.empty();
+ bool effective = !irqs.empty();
  if (irqs.empty()) std::cout << "  PCI MSI IRQ placement: unavailable\n";
  for (const auto& irq : irqs) {
   const auto number = irq.filename().string();
-  const auto active=read(fs::path("/proc/irq") / number / "effective_affinity_list");
-  effective&=!active.empty();
-  std::cout << "  PCI IRQ " << number << " effective CPUs=" << shown(active)
-            << " requested CPUs=" << shown(read(fs::path("/proc/irq") / number / "smp_affinity_list")) << '\n';
+  const auto active = read(fs::path("/proc/irq") / number / "effective_affinity_list");
+  effective &= !active.empty();
+  std::cout << "  PCI IRQ " << number << " effective CPUs=" << shown(active) << " requested CPUs=" << shown(read(fs::path("/proc/irq") / number / "smp_affinity_list")) << '\n';
  }
  std::cout << "  Active xHCI IRQ identity unverified. "
-           << (effective ? "Effective affinity entries alone cannot identify the live interrupt route." :
-                            "One or more effective affinity endpoints are missing.") << '\n';
+           << (effective ? "Effective affinity entries alone cannot identify the live interrupt route." : "One or more effective affinity endpoints are missing.") << '\n';
  std::cout << "  Controller IOMMU group: " << shown(group.filename().string()) << '\n';
  if (!group.empty()) {
   for (const auto& member : entries(group / "devices")) std::cout << "    " << member.filename().string() << " class=" << shown(read(member / "class")) << " driver=" << shown(driver(member)) << '\n';
@@ -158,13 +156,12 @@ std::string fourcc(std::uint32_t value) {
  return result;
 }
 void video_interfaces(const fs::path& path) {
- std::cout << "  Scoped USB producer inventory only, no streaming or DMA qualification. Module version="
-           << shown(read(sys / "module/usb_vram/version")) << " session device="
-           << shown(read(sys / "class/misc/mmltk-usb-vram/dev")) << '\n';
+ std::cout << "  Scoped USB producer inventory only, no streaming or DMA qualification. Module version=" << shown(read(sys / "module/usb_vram/version"))
+           << " session device=" << shown(read(sys / "class/misc/mmltk-usb-vram/dev")) << '\n';
  for (const auto& interface : entries(path)) {
   if (read(interface / "bInterfaceClass") != "0e") continue;
-  std::cout << "  Video interface " << interface.filename().string() << " subclass=" << shown(read(interface / "bInterfaceSubClass")) << " alternate=" << shown(read(interface / "bAlternateSetting")) << " driver=" << shown(driver(interface))
-            << '\n';
+  std::cout << "  Video interface " << interface.filename().string() << " subclass=" << shown(read(interface / "bInterfaceSubClass")) << " alternate=" << shown(read(interface / "bAlternateSetting"))
+            << " driver=" << shown(driver(interface)) << '\n';
   for (const auto& endpoint : entries(interface)) {
    if (!endpoint.filename().string().starts_with("ep_")) continue;
    std::cout << "    " << endpoint.filename().string() << " " << shown(read(endpoint / "direction")) << " " << shown(read(endpoint / "type"))

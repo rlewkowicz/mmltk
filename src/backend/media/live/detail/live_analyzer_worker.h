@@ -77,7 +77,7 @@ private:
  std::unique_ptr<ResultStorage> results_;
  LiveAnalysisProviderFactory factory_;
  DeviceFrameLease latest_, pending_;
- std::shared_ptr<LiveSourceProgress> progress_=std::make_shared<LiveSourceProgress>();
+ std::shared_ptr<LiveSourceProgress> progress_ = std::make_shared<LiveSourceProgress>();
  std::inplace_vector<ml::runtime::AnalysisRegion, ml::runtime::kMaximumAnalysisRegions> regions_;
  LiveAnalyzedInput completed_;
  LiveModelState state_;

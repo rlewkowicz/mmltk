@@ -8,22 +8,21 @@ export {
  namespace mmltk::container_commands {
  inline std::string tool(tools::command::Command selected) { return tools::command::shell_invocation(selected, {}, {}, "/workspace/build/tools/mmltk"); }
  using tools::command::Command;
- inline void compiler_devices(std::vector<std::string>& args,bool graphical,bool capture_rt,const std::vector<std::string>& raw_endpoints,bool uvc,bool usb_vram=false,bool ordinary=false) {
+ inline void compiler_devices(std::vector<std::string>& args, bool graphical, bool capture_rt, const std::vector<std::string>& raw_endpoints, bool uvc, bool usb_vram = false, bool ordinary = false) {
   // The device controller enforces major/minor permissions even through
   // alternative names on the host tree. No block or misc-class wildcards.
-  args.insert(args.end(),{"--security-opt","no-new-privileges","--security-opt","seccomp=unconfined","--cap-drop","ALL",
-               "--tmpfs","/host/dev:ro,nodev,noexec,nosuid","--env","MMLTK_COMPILE_HOST_ROOT=/host"});
+  args.insert(args.end(),
+   {"--security-opt", "no-new-privileges", "--security-opt", "seccomp=unconfined", "--cap-drop", "ALL", "--tmpfs", "/host/dev:ro,nodev,noexec,nosuid", "--env", "MMLTK_COMPILE_HOST_ROOT=/host"});
   if (graphical) {
-   for (const auto* rule:{"c 81:* rw","c 116:* rw","c 189:* rw","c 226:* rw"}) args.insert(args.end(),{"--device-cgroup-rule",rule});
+   for (const auto* rule : {"c 81:* rw", "c 116:* rw", "c 189:* rw", "c 226:* rw"}) args.insert(args.end(), {"--device-cgroup-rule", rule});
    if (capture_rt) {
-    for (const auto* capability:{"CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID","KILL","SYS_PTRACE"}) args.insert(args.end(),{"--cap-add",capability});
-    if (!ordinary) args.insert(args.end(),{"--volume","/proc/irq:/proc/irq:rw"});
-    if (usb_vram && std::filesystem::is_character_file(USB_VRAM_NODE))
-     args.insert(args.end(),{"--env","MMLTK_CAPTURE_KERNEL_SESSION=1","--device",USB_VRAM_NODE ":" USB_VRAM_NODE ":rw"});
-    if (uvc) args.insert(args.end(),{"--volume","/sys/bus/usb/drivers/uvcvideo:/sys/bus/usb/drivers/uvcvideo:rw"});
+    for (const auto* capability : {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL", "SYS_PTRACE"}) args.insert(args.end(), {"--cap-add", capability});
+    if (!ordinary) args.insert(args.end(), {"--volume", "/proc/irq:/proc/irq:rw"});
+    if (usb_vram && std::filesystem::is_character_file(USB_VRAM_NODE)) args.insert(args.end(), {"--env", "MMLTK_CAPTURE_KERNEL_SESSION=1", "--device", USB_VRAM_NODE ":" USB_VRAM_NODE ":rw"});
+    if (uvc) args.insert(args.end(), {"--volume", "/sys/bus/usb/drivers/uvcvideo:/sys/bus/usb/drivers/uvcvideo:rw"});
    }
   }
-  for (const auto& endpoint:raw_endpoints) args.insert(args.end(),{"--device",endpoint+":"+endpoint+":rw"});
+  for (const auto& endpoint : raw_endpoints) args.insert(args.end(), {"--device", endpoint + ":" + endpoint + ":rw"});
  }
  // The packaged acceptance child has two process roles: enumeration enters the
  // executable directly; execution may enter the owned private compositor.
@@ -279,7 +278,7 @@ Test options:
   using backend::media::capture::CaptureTransport;
   std::string routes;
   for (const auto entry : frameworks::reflection::enum_entries<CaptureTransport>()) {
-   if (entry.value == CaptureTransport::V4l2 || entry.value==CaptureTransport::Auto) continue;
+   if (entry.value == CaptureTransport::V4l2 || entry.value == CaptureTransport::Auto) continue;
    if (!routes.empty()) routes += ", ";
    routes += entry.name;
   }

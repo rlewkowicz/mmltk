@@ -5,7 +5,8 @@ pub(crate) const INFER_SPLITS_ID: &str = "train.dataset.infer_splits";
 
 use crate::fluent_theme::Element;
 use crate::generated::{
-    BenchmarkDatasetVariant, CoconutValidation, CompileBackend, CompileFormat, ImageResizeMode, RgbResizeMethod,
+    BenchmarkDatasetVariant, CoconutValidation, CompileBackend, CompileFormat, ImageResizeMode,
+    RgbResizeMethod,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
 use crate::view::shared::controls::button;
@@ -90,18 +91,24 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Outcome, St
             crate::generated::edit_workflowstrainrequesttestcompiledpath(draft, value)
         })?,
         Message::FormatChanged(tensor) => model.edit(cadence, |draft| {
-            crate::generated::edit_workflowstraincompileoutputformat(draft, if tensor {
-                CompileFormat::Tensor13
-            } else {
-                CompileFormat::Legacy12
-            })
+            crate::generated::edit_workflowstraincompileoutputformat(
+                draft,
+                if tensor {
+                    CompileFormat::Tensor13
+                } else {
+                    CompileFormat::Legacy12
+                },
+            )
         })?,
         Message::RawChanged(raw) => model.edit(cadence, |draft| {
-            crate::generated::edit_workflowstraincompileoutputbackend(draft, if raw {
-                CompileBackend::RawRegion
-            } else {
-                CompileBackend::File
-            })
+            crate::generated::edit_workflowstraincompileoutputbackend(
+                draft,
+                if raw {
+                    CompileBackend::RawRegion
+                } else {
+                    CompileBackend::File
+                },
+            )
         })?,
         Message::BudgetChanged(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstraincompileoutputbytebudget(draft, value)
@@ -216,7 +223,10 @@ pub fn view<'a>(
     )
 }
 
-fn output_settings<'a>(train: &'a crate::generated::TrainViewState, enabled: bool) -> Element<'a, Message> {
+fn output_settings<'a>(
+    train: &'a crate::generated::TrainViewState,
+    enabled: bool,
+) -> Element<'a, Message> {
     use crate::view::workflow::fields::number_u64;
     let layout = &train.compileoutput;
     let tensor = layout.format == CompileFormat::Tensor13;
@@ -226,7 +236,8 @@ fn output_settings<'a>(train: &'a crate::generated::TrainViewState, enabled: boo
             .id("train.dataset.tensor")
             .label("Seekable tensor storage")
             .on_toggle_maybe(enabled.then_some(Message::FormatChanged))
-    ].spacing(crate::view::workflow::FIELD_SPACING);
+    ]
+    .spacing(crate::view::workflow::FIELD_SPACING);
     if tensor {
         let raw = layout.backend == CompileBackend::RawRegion;
         fields = fields.push(
@@ -258,8 +269,10 @@ fn output_settings<'a>(train: &'a crate::generated::TrainViewState, enabled: boo
             fields = fields.push(
                 iced::widget::text_input(&format!("Shard {} destination", index + 1), current)
                     .id(format!("{}.{index}", field.stable_field_id))
-                    .on_input_maybe(enabled.then_some(move |path| Message::DestinationChanged(index, path)))
-                    .width(Fill)
+                    .on_input_maybe(
+                        enabled.then_some(move |path| Message::DestinationChanged(index, path)),
+                    )
+                    .width(Fill),
             );
         }
     }
@@ -790,10 +803,20 @@ mod tests {
     #[test]
     fn tensor_layout_edits_keep_split_paths_and_independent_storage() {
         let mut model = installed_settings_model();
-        let before = model.draft.as_ref().unwrap().workflows.train.request.traincompiledpath.clone();
+        let before = model
+            .draft
+            .as_ref()
+            .unwrap()
+            .workflows
+            .train
+            .request
+            .traincompiledpath
+            .clone();
         for change in [
-            Message::FormatChanged(true), Message::ShardsChanged(2),
-            Message::BudgetChanged(8000000), Message::RawChanged(true),
+            Message::FormatChanged(true),
+            Message::ShardsChanged(2),
+            Message::BudgetChanged(8000000),
+            Message::RawChanged(true),
             Message::DestinationChanged(1, "/dev/mmltk-nvme-b".into()),
             Message::DestinationChanged(0, "/dev/mmltk-nvme-a".into()),
         ] {

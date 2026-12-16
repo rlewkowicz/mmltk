@@ -62,67 +62,68 @@ void GalleryDescriptorStorage::PrepareDescriptors(const std::size_t cards, const
  }
  descriptor_layout_ = layout;
 }
-void GalleryDescriptorStorage::ProjectNumeric(data::CompiledSourceReader& reader,cudaStream_t stream,const ExploreDemandCheck& demand,std::uint64_t generation) {
- auto& buffers=storage_.buffers_;
- const auto& layout=descriptor_layout_;
- bool need_edges=layout.edges.count!=0;
- for (std::size_t index=0;index<layout.cards.count;++index) {
+void GalleryDescriptorStorage::ProjectNumeric(data::CompiledSourceReader& reader, cudaStream_t stream, const ExploreDemandCheck& demand, std::uint64_t generation) {
+ auto& buffers = storage_.buffers_;
+ const auto& layout = descriptor_layout_;
+ bool need_edges = layout.edges.count != 0;
+ for (std::size_t index = 0; index < layout.cards.count; ++index) {
   if (!demand(generation)) return;
-  const auto card=load_payload<explore::ExploreRenderCardDescriptor>(buffers.descriptors_.data(),layout.cards.offset+index*sizeof(explore::ExploreRenderCardDescriptor));
+  const auto card = load_payload<explore::ExploreRenderCardDescriptor>(buffers.descriptors_.data(), layout.cards.offset + index * sizeof(explore::ExploreRenderCardDescriptor));
   if (card.placeholder || !card.annotation_count) continue;
-  const bool flip=card.flip && layout.joints.count;
-  const auto donor=card.has_paste?std::optional{card.donor_index}:std::nullopt;
-  reader.annotations(card.compiled_index,donor,flip || need_edges,stream,[&](const data::AnnotationSlices& inputs) {
-   mmltk::backend::models::rfdetr::TargetProjection base{.inputs=inputs};
-   base.width=static_cast<int>(card.source_width);
-   base.height=static_cast<int>(card.source_height);
-   base.changed=card.transformed;
-   base.erasure=card.erasure;
-   base.horizontal_flip=flip;
-   std::ranges::copy(card.forward,base.forward);
+  const bool flip = card.flip && layout.joints.count;
+  const auto donor = card.has_paste ? std::optional{card.donor_index} : std::nullopt;
+  reader.annotations(card.compiled_index, donor, flip || need_edges, stream, [&](const data::AnnotationSlices& inputs) {
+   mmltk::backend::models::rfdetr::TargetProjection base{.inputs = inputs};
+   base.width = static_cast<int>(card.source_width);
+   base.height = static_cast<int>(card.source_height);
+   base.changed = card.transformed;
+   base.erasure = card.erasure;
+   base.horizontal_flip = flip;
+   std::ranges::copy(card.forward, base.forward);
    if (card.has_paste) {
-    base.has_paste=true;
-    base.paste_masked=card.paste_masked;
-    base.paste_ordinal=card.donor_ordinal;
-    std::ranges::copy(card.paste_inverse,base.paste_inverse);
+    base.has_paste = true;
+    base.paste_masked = card.paste_masked;
+    base.paste_ordinal = card.donor_ordinal;
+    std::ranges::copy(card.paste_inverse, base.paste_inverse);
    }
    if (need_edges) {
-    for (unsigned category=0;category<layout.classes.count;++category) {
-     const auto edges=class_edges_[category];
+    for (unsigned category = 0; category < layout.classes.count; ++category) {
+     const auto edges = class_edges_[category];
      if (!edges.count) continue;
-     auto* destination=static_cast<explore::detail::ExploreRenderEdgeAbi*>(buffers.edges_device_.data())+edges.offset;
-     ensure_gallery_cuda(explore::detail::project_compiled_edges_cuda(inputs.semantics,category,edges.count,destination,stream),"Explore skeleton projection failed");
+     auto* destination = static_cast<explore::detail::ExploreRenderEdgeAbi*>(buffers.edges_device_.data()) + edges.offset;
+     ensure_gallery_cuda(explore::detail::project_compiled_edges_cuda(inputs.semantics, category, static_cast<unsigned>(edges.count), destination, stream), "Explore skeleton projection failed");
     }
-    need_edges=false;
+    need_edges = false;
    }
-   for (unsigned selected=0;selected<card.annotation_count;++selected) {
+   for (unsigned selected = 0; selected < card.annotation_count; ++selected) {
     if (!demand(generation)) return;
-    const auto row=card.annotation_offset+selected;
-    const auto record=load_payload<explore::ExploreRenderAnnotationDescriptor>(buffers.descriptors_.data(),layout.annotations.offset+row*sizeof(explore::ExploreRenderAnnotationDescriptor));
-    auto p=base;
-    p.ordinal=record.source_ordinal;
-    p.occluder=record.occluder_index;
-    p.joint_capacity=record.joint_count;
-    if (record.donor) p.use_donor();
-    else std::ranges::copy(record.inverse,p.inverse);
+    const auto row = card.annotation_offset + selected;
+    const auto record = load_payload<explore::ExploreRenderAnnotationDescriptor>(buffers.descriptors_.data(), layout.annotations.offset + row * sizeof(explore::ExploreRenderAnnotationDescriptor));
+    auto p = base;
+    p.ordinal = record.source_ordinal;
+    p.occluder = record.occluder_index;
+    p.joint_capacity = record.joint_count;
+    if (record.donor)
+     p.use_donor();
+    else
+     std::ranges::copy(record.inverse, p.inverse);
     explore::detail::CompiledAnnotationOutput output{
-     static_cast<explore::ExploreRenderAnnotationDescriptor*>(buffers.annotations_device_.data())+row,
-     static_cast<data::RLEPair*>(buffers.rle_device_.data()),
-     static_cast<data::PackedKeypoint*>(buffers.joints_device_.data()),
-     record.card_index,record.rle_offset,record.rle_count,record.joint_offset};
-    ensure_gallery_cuda(explore::detail::project_compiled_annotation_cuda(p,output,stream),"Explore numeric projection failed");
+     static_cast<explore::ExploreRenderAnnotationDescriptor*>(buffers.annotations_device_.data()) + row, static_cast<data::RLEPair*>(buffers.rle_device_.data()),
+     static_cast<data::PackedKeypoint*>(buffers.joints_device_.data()), record.card_index, record.rle_offset, record.rle_count, record.joint_offset
+    };
+    ensure_gallery_cuda(explore::detail::project_compiled_annotation_cuda(p, output, stream), "Explore numeric projection failed");
    }
-  },demand.token(generation));
+  }, demand.token(generation));
  }
 }
-void GalleryDescriptorStorage::UploadDescriptors(const cudaStream_t stream, const bool upload_classes, const ExploreDemandCheck& demand, std::uint64_t generation,bool direct) {
+void GalleryDescriptorStorage::UploadDescriptors(const cudaStream_t stream, const bool upload_classes, const ExploreDemandCheck& demand, std::uint64_t generation, bool direct) {
  UploadDescriptor(storage_.buffers_.cards_device_, descriptor_layout_.cards.offset, descriptor_layout_.cards.count * sizeof(explore::ExploreRenderCardDescriptor), stream, demand, generation);
  if (!direct) {
- UploadDescriptor(
-  storage_.buffers_.annotations_device_, descriptor_layout_.annotations.offset, descriptor_layout_.annotations.count * sizeof(explore::ExploreRenderAnnotationDescriptor), stream, demand, generation);
- UploadDescriptor(storage_.buffers_.rle_device_, descriptor_layout_.rle.offset, descriptor_layout_.rle.count * sizeof(data::RLEPair), stream, demand, generation);
- UploadDescriptor(storage_.buffers_.joints_device_, descriptor_layout_.joints.offset, descriptor_layout_.joints.count * sizeof(data::PackedKeypoint), stream, demand, generation);
- UploadDescriptor(storage_.buffers_.edges_device_, descriptor_layout_.edges.offset, descriptor_layout_.edges.count * sizeof(explore::detail::ExploreRenderEdgeAbi), stream, demand, generation);
+  UploadDescriptor(
+   storage_.buffers_.annotations_device_, descriptor_layout_.annotations.offset, descriptor_layout_.annotations.count * sizeof(explore::ExploreRenderAnnotationDescriptor), stream, demand, generation);
+  UploadDescriptor(storage_.buffers_.rle_device_, descriptor_layout_.rle.offset, descriptor_layout_.rle.count * sizeof(data::RLEPair), stream, demand, generation);
+  UploadDescriptor(storage_.buffers_.joints_device_, descriptor_layout_.joints.offset, descriptor_layout_.joints.count * sizeof(data::PackedKeypoint), stream, demand, generation);
+  UploadDescriptor(storage_.buffers_.edges_device_, descriptor_layout_.edges.offset, descriptor_layout_.edges.count * sizeof(explore::detail::ExploreRenderEdgeAbi), stream, demand, generation);
  }
  if (upload_classes) {
   for (std::size_t category = 0; category < descriptor_layout_.classes.count; ++category) {

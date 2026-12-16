@@ -22,7 +22,8 @@ imaging::raster::AssistImage LiveDetectionCompletion::image() const {
  const auto& source = *pixels_;
  return {
   reinterpret_cast<const std::uint8_t*>(source.pixels), source.pitch_bytes, source.remaining_bytes(), {source.width, source.height}, {0, 0, source.width, source.height},
-  source.clean_order==frameworks::gpu::SourceChannels::Rgb ? imaging::raster::AssistPixelFormat::Rgb8 : imaging::raster::AssistPixelFormat::Bgr8, origin_->device, reinterpret_cast<std::uintptr_t>(source.ready), imaging::raster::AssistLease::Read<SourceRead>(pixels_, origin_->release)
+  source.clean_order == frameworks::gpu::SourceChannels::Rgb ? imaging::raster::AssistPixelFormat::Rgb8 : imaging::raster::AssistPixelFormat::Bgr8, origin_->device,
+  reinterpret_cast<std::uintptr_t>(source.ready), imaging::raster::AssistLease::Read<SourceRead>(pixels_, origin_->release)
  };
 }
 }  // namespace mmltk::backend::media::live

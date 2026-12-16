@@ -155,8 +155,14 @@ impl PixelTrace {
                     binding: 2,
                     resource: pixels.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry { binding:3,resource:empty.as_entire_binding() },
-                wgpu::BindGroupEntry { binding:4,resource:empty.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: empty.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: empty.as_entire_binding(),
+                },
             ],
         });
         let state = Arc::new(Probe {
@@ -186,9 +192,20 @@ impl PixelTrace {
         if frame.content_width == 0 || frame.content_height == 0 {
             return;
         }
-        let linear=metadata::linear_binding(frame,|sampling|
-            LinearBinding::new(&self.state.device,&self.state.queue,frame,sampling,&mut None));
-        let request = Request { surface, read, linear };
+        let linear = metadata::linear_binding(frame, |sampling| {
+            LinearBinding::new(
+                &self.state.device,
+                &self.state.queue,
+                frame,
+                sampling,
+                &mut None,
+            )
+        });
+        let request = Request {
+            surface,
+            read,
+            linear,
+        };
         let request = self
             .state
             .requests
@@ -312,17 +329,34 @@ impl Probe {
             parameters[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         self.queue.write_buffer(&self.parameters, 0, &parameters);
-        let typed=request.linear.as_ref().map(|binding|self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label:Some("mmltk occupied linear sample probe"),
-            layout:&self.pipeline.get_bind_group_layout(0),
-            entries:&[
-                wgpu::BindGroupEntry { binding:0,resource:wgpu::BindingResource::TextureView(&self.view) },
-                wgpu::BindGroupEntry { binding:1,resource:self.parameters.as_entire_binding() },
-                wgpu::BindGroupEntry { binding:2,resource:self.pixels.as_entire_binding() },
-                wgpu::BindGroupEntry { binding:3,resource:binding.pixels.as_entire_binding() },
-                wgpu::BindGroupEntry { binding:4,resource:binding.parameters.as_entire_binding() },
-            ],
-        }));
+        let typed = request.linear.as_ref().map(|binding| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mmltk occupied linear sample probe"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.parameters.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.pixels.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: binding.pixels.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: binding.parameters.as_entire_binding(),
+                    },
+                ],
+            })
+        });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mmltk sample read evidence"),

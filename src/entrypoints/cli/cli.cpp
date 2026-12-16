@@ -92,8 +92,8 @@ void run_compile(const data::CompilerConfig& config) {
  spdmon::ProgressBar bar("compile", 0U, "img");
  bar.set_postfix("scanning");
  mmltk::entrypoints::cli::CliSignalScope signals;
- const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signals);
- const data::DatasetCompilePlan plan = data::DatasetCompiler::prepare(config, {config.split},stop);
+ const auto stop = mmltk::common::concurrency::CancellationObservation::Borrow(signals);
+ const data::DatasetCompilePlan plan = data::DatasetCompiler::prepare(config, {config.split}, stop);
  struct ProgressState final {
   std::size_t* last_done;
   std::size_t* total;
@@ -111,7 +111,7 @@ void run_compile(const data::CompilerConfig& config) {
   }
   progress_state.bar->set_postfix(data::format_dataset_compile_tracks(progress.tracks));
  }}};
- data::DatasetCompiler::compile(plan, 0U, &telemetry,stop);
+ data::DatasetCompiler::compile(plan, 0U, &telemetry, stop);
  bar.close();
  const auto finished = std::chrono::steady_clock::now();
  const double seconds = std::chrono::duration<double>(finished - started).count();
@@ -125,9 +125,9 @@ void run_info(const std::string& compiled_path) {
  const data::CompiledFile selected(compiled_path);
  const auto header = selected.header();
  if (const auto& tensor = selected.object()) {
-  const auto& metadata=tensor->manifest().control;
-  std::printf("Tensor v%u · %s · generation %llu · %u shards · %llu bytes\n",metadata.version,data::tensor::uuid_text(metadata.object).c_str(),
-   static_cast<unsigned long long>(metadata.generation),metadata.shards,static_cast<unsigned long long>(metadata.object_bytes));
+  const auto& metadata = tensor->manifest().control;
+  std::printf("Tensor v%u · %s · generation %llu · %u shards · %llu bytes\n", metadata.version, data::tensor::uuid_text(metadata.object).c_str(), static_cast<unsigned long long>(metadata.generation),
+   metadata.shards, static_cast<unsigned long long>(metadata.object_bytes));
  }
  std::printf("File: %s\n", compiled_path.c_str());
  std::printf("Images: %u\n", header.num_images);
@@ -142,7 +142,7 @@ void run_info(const std::string& compiled_path) {
 void run_bench(const BenchCommandRequest& request) {
  mmltk::entrypoints::cli::CliSignalScope signals;
  data::DatasetLoader::Config config;
- config.stop=signals.token();
+ config.stop = signals.token();
  config.loading = request;
  config.compiled_path = request.compiled_path;
  config.batch_size = request.batch_size;
@@ -150,26 +150,24 @@ void run_bench(const BenchCommandRequest& request) {
  config.shuffle = true;
  data::CompiledTransferWindow transfers;
  data::DatasetLoader loader(config);
- auto* pool=gpu::DeviceDmaSession::Application().Find(config.device_id);
+ auto* pool = gpu::DeviceDmaSession::Application().Find(config.device_id);
  if (!pool) throw std::runtime_error("benchmark source backing unavailable");
  pool->context().Bind();
- const auto count=std::min(config.batch_size,loader.num_images());
- if (!count || !loader.image_stride() || count>std::numeric_limits<std::size_t>::max()/loader.image_stride())
-  throw std::invalid_argument("invalid benchmark output extent");
- const auto bytes=count*loader.image_stride();
- float* destination=nullptr;
- gpu::ensure_cuda_ok(cudaMalloc(&destination,bytes),"allocate benchmark consumer output");
- std::unique_ptr<float,decltype(&cudaFree)> output(destination,&cudaFree);
+ const auto count = std::min(config.batch_size, loader.num_images());
+ if (!count || !loader.image_stride() || count > std::numeric_limits<std::size_t>::max() / loader.image_stride()) throw std::invalid_argument("invalid benchmark output extent");
+ const auto bytes = count * loader.image_stride();
+ float* destination = nullptr;
+ gpu::ensure_cuda_ok(cudaMalloc(&destination, bytes), "allocate benchmark consumer output");
+ std::unique_ptr<float, decltype(&cudaFree)> output(destination, &cudaFree);
  gpu::ImageStream consumer(pool->context());
- const auto native=reinterpret_cast<cudaStream_t>(consumer.native_handle());
+ const auto native = reinterpret_cast<cudaStream_t>(consumer.native_handle());
 #if MMLTK_BUILD_RFDETR_NATIVE
- constexpr const char* workload="loader+transfer+FP32 model normalization";
+ constexpr const char* workload = "loader+transfer+FP32 model normalization";
 #else
- constexpr const char* workload="loader+transfer+retained D2D output";
+ constexpr const char* workload = "loader+transfer+retained D2D output";
 #endif
- std::printf("workload=%s requested=%s actual=%s final_output_bytes=%zu pool_epoch=%llu reason=%s\n",workload,
-  std::string(reflection::enum_name(request.source_transfer)).c_str(),std::string(reflection::enum_name(loader.reader().actual())).c_str(),
-  bytes,static_cast<unsigned long long>(loader.reader().backing().epoch),loader.reader().reason().c_str());
+ std::printf("workload=%s requested=%s actual=%s final_output_bytes=%zu pool_epoch=%llu reason=%s\n", workload, std::string(reflection::enum_name(request.source_transfer)).c_str(),
+  std::string(reflection::enum_name(loader.reader().actual())).c_str(), bytes, static_cast<unsigned long long>(loader.reader().backing().epoch), loader.reader().reason().c_str());
  std::printf("Benchmarking: %zu images, batch=%zu, stride=%zu, epochs=%d, gpu=%d\n", loader.num_images(), config.batch_size, loader.image_stride(), request.epochs, config.device_id);
  for (int epoch = 0; epoch < request.epochs; ++epoch) {
   const auto started = std::chrono::steady_clock::now();
@@ -177,39 +175,47 @@ void run_bench(const BenchCommandRequest& request) {
   loader.begin_epoch();
   data::Batch batch{};
   std::size_t total = 0U;
-  while (loader.next_batch(batch,config.stop)) {
-   loader.handoff_batch(batch,native);
-   const auto consume=[&](std::size_t row,const data::CompiledSlice& slice) {
-    auto* target=destination+row*loader.image_stride()/sizeof(float);
-    const auto* source=batch.device_images?batch.device_images+row*loader.image_stride()/sizeof(float):nullptr;
+  while (loader.next_batch(batch, config.stop)) {
+   loader.handoff_batch(batch, native);
+   const auto consume = [&](std::size_t row, const data::CompiledSlice& slice) {
+    auto* target = destination + row * loader.image_stride() / sizeof(float);
+    const auto* source = batch.device_images ? batch.device_images + row * loader.image_stride() / sizeof(float) : nullptr;
 #if MMLTK_BUILD_RFDETR_NATIVE
-    namespace model=mmltk::backend::models::rfdetr;
-    model::normalize_gpu_batch(source,target,1,1,loader.image_height(),loader.image_width(),model::GpuPreprocessOutputType::Float32,native,slice);
+    namespace model = mmltk::backend::models::rfdetr;
+    model::normalize_gpu_batch(source, target, 1, 1, loader.image_height(), loader.image_width(), model::GpuPreprocessOutputType::Float32, native, slice);
 #else
-    if (source) gpu::ensure_cuda_ok(cudaMemcpyAsync(target,source,loader.image_stride(),cudaMemcpyDeviceToDevice,native),"benchmark retained output");
-    else data::CompiledSourceReader::copy_output(slice,{target,loader.image_stride()/sizeof(float)},native);
+    if (source)
+     gpu::ensure_cuda_ok(cudaMemcpyAsync(target, source, loader.image_stride(), cudaMemcpyDeviceToDevice, native), "benchmark retained output");
+    else
+     data::CompiledSourceReader::copy_output(slice, {target, loader.image_stride() / sizeof(float)}, native);
 #endif
    };
    try {
-    if (batch.ranges) batch.ranges->images({batch.image_indices,batch.num_images},native,consume,batch.stop);
-    else for (std::size_t row=0;row<batch.num_images;++row) consume(row,{});
+    if (batch.ranges)
+     batch.ranges->images({batch.image_indices, batch.num_images}, native, consume, batch.stop);
+    else
+     for (std::size_t row = 0; row < batch.num_images; ++row) consume(row, {});
    } catch (...) {
-    auto primary=std::current_exception();
-    try { loader.release_batch(batch,native); } catch (...) {}
+    auto primary = std::current_exception();
+    try {
+     loader.release_batch(batch, native);
+    } catch (...) {}
     std::rethrow_exception(primary);
    }
    total += batch.num_images;
-   loader.release_batch(batch,native);
+   loader.release_batch(batch, native);
   }
   loader.synchronize();
   if (config.stop.stop_requested()) throw data::ReadCancelled();
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-  const auto& observed=transfers.counts();
+  const auto& observed = transfers.counts();
   std::printf("source_route=%s cumulative_host_bytes=%llu file_bytes=%llu raw_bytes=%llu physical_requests=%llu cache_hits=%llu aliases=%llu\n",
-    observed.raw_readers.load()?"raw":observed.file_readers.load()?"file":observed.gdr_readers.load()?"GdrCopy":"H2d",
-    static_cast<unsigned long long>(observed.host.load()),static_cast<unsigned long long>(observed.file.load()),
-    static_cast<unsigned long long>(observed.raw.load()),static_cast<unsigned long long>(observed.physical.load()),
-    static_cast<unsigned long long>(observed.hits.load()),static_cast<unsigned long long>(observed.aliases.load()));
+   observed.raw_readers.load()    ? "raw"
+   : observed.file_readers.load() ? "file"
+    : observed.gdr_readers.load() ? "GdrCopy"
+                                  : "H2d",
+   static_cast<unsigned long long>(observed.host.load()), static_cast<unsigned long long>(observed.file.load()), static_cast<unsigned long long>(observed.raw.load()),
+   static_cast<unsigned long long>(observed.physical.load()), static_cast<unsigned long long>(observed.hits.load()), static_cast<unsigned long long>(observed.aliases.load()));
   std::printf("Epoch %d: %zu images in %.2f sec (%.0f img/sec)\n", epoch, total, seconds, seconds > 0.0 ? static_cast<double>(total) / seconds : 0.0);
  }
 }
@@ -253,36 +259,42 @@ int handle_migrate(const std::span<const std::string_view> arguments, const logg
   std::puts(reflection::help("mmltk migrate [options]", "Verify and copy format-12 splits into one tensor object", kMigrationOptions).c_str());
   return 0;
  }
- auto parsed=reflection::parse<MigrationRequest>(arguments,kMigrationOptions);
+ auto parsed = reflection::parse<MigrationRequest>(arguments, kMigrationOptions);
  if (!parsed) throw parsed.error();
- const auto& request=parsed->request;
+ const auto& request = parsed->request;
  mmltk::entrypoints::cli::CliSignalScope signals;
- const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signals);
+ const auto stop = mmltk::common::concurrency::CancellationObservation::Borrow(signals);
  std::vector<data::CompiledSplitSource> inputs;
  data::CompiledSources sources;
  for (const auto& path : sources.enumerate(request.source_dir, stop)) inputs.push_back({path.stem().string(), path});
- spdmon::ProgressBar bar("migrate",0U,"steps");
+ spdmon::ProgressBar bar("migrate", 0U, "steps");
  std::uint64_t last{};
- for (const auto& item:data::inspect_tensor_generations(request.output_dir))
-  if (item.state==data::GenerationState::Pending || item.state==data::GenerationState::Damaged)
-   std::fprintf(stderr,"Retained %s tensor generation %llu at %s (%zu named members)\n",
-    item.state==data::GenerationState::Damaged?"damaged":"incomplete",static_cast<unsigned long long>(item.generation),item.path.c_str(),item.members.size());
- std::uint64_t copied{},verified{};
- const auto update=[&](std::uint64_t total) {
-  const auto completed=copied+verified;
-  if (!completed) { bar.set_total(total*2); return; }
-  if (completed!=2*total && completed>1 && completed-last<64 && completed!=total && verified!=1) return;
-  bar.add(completed-last);
-  last=completed;
-  bar.set_postfix("copied "+std::to_string(copied)+"/"+std::to_string(total)+" verified "+std::to_string(verified)+"/"+std::to_string(total));
+ for (const auto& item : data::inspect_tensor_generations(request.output_dir))
+  if (item.state == data::GenerationState::Pending || item.state == data::GenerationState::Damaged)
+   std::fprintf(stderr, "Retained %s tensor generation %llu at %s (%zu named members)\n", item.state == data::GenerationState::Damaged ? "damaged" : "incomplete",
+    static_cast<unsigned long long>(item.generation), item.path.c_str(), item.members.size());
+ std::uint64_t copied{}, verified{};
+ const auto update = [&](std::uint64_t total) {
+  const auto completed = copied + verified;
+  if (!completed) {
+   bar.set_total(total * 2);
+   return;
+  }
+  if (completed != 2 * total && completed > 1 && completed - last < 64 && completed != total && verified != 1) return;
+  bar.add(completed - last);
+  last = completed;
+  bar.set_postfix("copied " + std::to_string(copied) + "/" + std::to_string(total) + " verified " + std::to_string(verified) + "/" + std::to_string(total));
  };
- const auto publication=data::migrate_compiled_dataset(inputs,request.output_dir,request.layout,stop,{
-  .copied=[&](auto done,auto total){copied=done; update(total);},
-  .verified=[&](auto done,auto total){verified=done; update(total);}
- });
+ const auto publication = data::migrate_compiled_dataset(inputs, request.output_dir, request.layout, stop, {.copied = [&](auto done, auto total) {
+  copied = done;
+  update(total);
+ }, .verified = [&](auto done, auto total) {
+  verified = done;
+  update(total);
+ }});
  bar.close();
- std::printf("Published %llu images in %llu slots (%llu bytes)\n",static_cast<unsigned long long>(publication.images),
-  static_cast<unsigned long long>(publication.slots),static_cast<unsigned long long>(publication.bytes));
+ std::printf("Published %llu images in %llu slots (%llu bytes)\n", static_cast<unsigned long long>(publication.images), static_cast<unsigned long long>(publication.slots),
+  static_cast<unsigned long long>(publication.bytes));
  return 0;
 }
 int handle_dataset_export(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
@@ -375,8 +387,9 @@ int main(const int argc, char** argv) {
   if (borrower) {
    const auto inherited = first.substr(gpu::DeviceDmaSession::kInheritance.size());
    if (inherited.empty()) throw std::invalid_argument("missing DMA parent invitation");
-   sources=&gpu::DeviceDmaSession::Application(inherited);
-  } else if (!help_requested && command->starts_gpu_session) sources=&gpu::DeviceDmaSession::Application();
+   sources = &gpu::DeviceDmaSession::Application(inherited);
+  } else if (!help_requested && command->starts_gpu_session)
+   sources = &gpu::DeviceDmaSession::Application();
   return command->handler(arguments, logging_options, help_requested, sources);
  } catch (const std::exception& error) { logging::report_fatal("mmltk error", error.what()); } catch (...) {
   logging::report_fatal("mmltk error", "unknown exception");

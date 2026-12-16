@@ -65,7 +65,7 @@ using workspace_surface_import::Opcode;
 using workspace_surface_import::Record;
 // Allocation request eventfd, frame, and access descriptors fit the shell's
 // frozen control-message budget.
-constexpr std::size_t kControlBytes=CMSG_SPACE(sizeof(int)*workspace_surface_import::kMaximumDescriptorCount);
+constexpr std::size_t kControlBytes = CMSG_SPACE(sizeof(int) * workspace_surface_import::kMaximumDescriptorCount);
 static_assert(CMSG_SPACE(sizeof(int) * workspace_surface_import::kMaximumDescriptorCount) <= kControlBytes);
 // These records use the existing native stderr capture, as do the CUDA import
 // records. Observe descriptors only while their existing owners retain them.
@@ -335,7 +335,7 @@ struct WorkspaceSurfaceImportChannel::Impl {
   return false;
  }
  [[nodiscard]] bool send(const Record& record, const std::span<const int> descriptors) {
-  if (peer.get() < 0 || descriptors.size() != workspace_surface_import::descriptor_count(record.opcode,record.source_epoch!=0)) { return false; }
+  if (peer.get() < 0 || descriptors.size() != workspace_surface_import::descriptor_count(record.opcode, record.source_epoch != 0)) { return false; }
   if (pending.size() >= kPendingRecordCapacity) { return false; }
   PendingRecord outbound{.record = record, .descriptor_count = descriptors.size()};
   outbound.record.descriptors = static_cast<std::uint32_t>(descriptors.size());
@@ -736,18 +736,18 @@ bool WorkspaceSurfaceImportChannel::admit_arena(const WorkspaceSurfaceImportId i
  impl_->binding_route = id;
  return true;
 }
-bool WorkspaceSurfaceImportChannel::admit_source(
- Record record, const std::uint64_t generation, const int frame_edge, const int frame_signal, const int access_signal, const std::uint64_t selection_generation, const std::uint64_t frame_revision,int source) {
+bool WorkspaceSurfaceImportChannel::admit_source(Record record, const std::uint64_t generation, const int frame_edge, const int frame_signal, const int access_signal,
+ const std::uint64_t selection_generation, const std::uint64_t frame_revision, int source) {
  if (!connected() || frame_edge < 0 || frame_signal < 0 || access_signal < 0) return false;
  record.opcode = Opcode::Allocate;
- if ((record.source_epoch!=0)!=(source>=0)) return false;
- std::array<int,workspace_surface_import::kMaximumDescriptorCount> descriptors{};
- descriptors[workspace_surface_import::kAllocateFrameEdgeDescriptor]=frame_edge;
- descriptors[workspace_surface_import::kAllocateFrameSignalDescriptor]=frame_signal;
- descriptors[workspace_surface_import::kAllocateAccessDescriptor]=access_signal;
- descriptors[workspace_surface_import::kAllocateSourceDescriptor]=source;
- const auto count=workspace_surface_import::descriptor_count(record.opcode,source>=0);
- return impl_->admit(record,generation,std::span{descriptors}.first(count),selection_generation,frame_revision);
+ if ((record.source_epoch != 0) != (source >= 0)) return false;
+ std::array<int, workspace_surface_import::kMaximumDescriptorCount> descriptors{};
+ descriptors[workspace_surface_import::kAllocateFrameEdgeDescriptor] = frame_edge;
+ descriptors[workspace_surface_import::kAllocateFrameSignalDescriptor] = frame_signal;
+ descriptors[workspace_surface_import::kAllocateAccessDescriptor] = access_signal;
+ descriptors[workspace_surface_import::kAllocateSourceDescriptor] = source;
+ const auto count = workspace_surface_import::descriptor_count(record.opcode, source >= 0);
+ return impl_->admit(record, generation, std::span{descriptors}.first(count), selection_generation, frame_revision);
 }
 bool WorkspaceSurfaceImportChannel::read_settled(const WorkspaceSurfaceImportId id, const WorkspaceContentIdentity content, const std::uint64_t revision, const std::uint64_t transfer_sequence) {
  if (!connected() || !content.valid() || revision == 0U || transfer_sequence == 0U) return false;

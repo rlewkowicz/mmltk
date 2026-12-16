@@ -13,7 +13,7 @@ __global__ void pack_rgb(assist::Image input, assist::Canvas output, std::uint8_
   dst[0] = dst[1] = dst[2] = 0;
   return;
  }
- const auto load = [&](int sx, int sy, int c) { return input.descriptor.channel(input.pixels,sx,sy,c); };
+ const auto load = [&](int sx, int sy, int c) { return input.descriptor.channel(input.pixels, sx, sy, c); };
  if (r.width == input.width && r.height == input.height) {
   for (int c = 0; c < 3; ++c) dst[c] = load(static_cast<int>(x - r.x), static_cast<int>(y - r.y), c);
   return;

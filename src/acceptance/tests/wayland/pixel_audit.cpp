@@ -131,13 +131,13 @@ auto PixelBoundaryAudit::raw_complete() const -> bool {
  return failure.empty() && std::ranges::any_of(samples, [](const auto& entry) { return entry.second.complete(); });
 }
 namespace {
-bool same_canvas_identity(const nlohmann::json& canvas,const nlohmann::json& owned) {
- if (!owned.contains("typed_source")) return canvas==owned;
- auto physical=owned;
+bool same_canvas_identity(const nlohmann::json& canvas, const nlohmann::json& owned) {
+ if (!owned.contains("typed_source")) return canvas == owned;
+ auto physical = owned;
  physical.erase("typed_source");
- return physical==canvas;
+ return physical == canvas;
 }
-}
+}  // namespace
 auto PixelBoundaryAudit::viewer_nonblack_complete() const -> bool {
  if (!successful_viewer || !failure.empty()) return false;
  return std::ranges::any_of(samples, [&](const auto& entry) {
@@ -151,7 +151,8 @@ auto PixelBoundaryAudit::viewer_nonblack_complete() const -> bool {
   const auto& owned = publication.receivers[2];
   const auto attempt = publication.native.find({publication.forwarded.value("workspace_source", ""), scalar(publication.forwarded, "transfer_sequence")});
   const bool canvas_sampled = std::ranges::any_of(canvas.values, [](const auto& value) { return value.has_value(); });
-  if (attempt == publication.native.end() || (!publication.direct() && (!imported.complete() || !mailbox.complete())) || !owned.complete() || !canvas_sampled || !same_canvas_identity(canvas.identity,owned.identity))
+  if (attempt == publication.native.end() || (!publication.direct() && (!imported.complete() || !mailbox.complete())) || !owned.complete() || !canvas_sampled ||
+      !same_canvas_identity(canvas.identity, owned.identity))
    return false;
   const auto& native = attempt->second;
   return native.complete() && !native.publication_fact.empty() && native.identity == native.publication_fact && scalar(native.identity, "source_revision") == successful_viewer->second &&
@@ -231,7 +232,7 @@ auto PixelBoundaryAudit::reconcile(Publication& publication) -> void {
   if (owner < 3U && (scalar(identity, "transfer_sequence") != scalar(fact, "transfer_sequence") || scalar(identity, "timeline_ready") != scalar(fact, "timeline_ready") ||
                      scalar(identity, "timeline_release") != scalar(fact, "timeline_ready") + 1U))
    reject("Firefox physical timeline receipt differs");
-  if (owner==3U && identity.value("typed_source",false)!=acquired.value("typed_source",false)) reject("shader input differs from the occupied physical binding");
+  if (owner == 3U && identity.value("typed_source", false) != acquired.value("typed_source", false)) reject("shader input differs from the occupied physical binding");
   if (owner == 3U && (identity.value("workspace_source", "") != fact.value("workspace_source", "") || scalar(identity, "width") != scalar(fact, "capacity_width") ||
                       scalar(identity, "height") != scalar(fact, "capacity_height")))
    reject("Iced allocation differs from native publication");
@@ -252,7 +253,7 @@ auto PixelBoundaryAudit::reconcile(Publication& publication) -> void {
    if (direct) {
     publication.direct_counted = true;
     ++direct_joined;
-    if (acquired.value("typed_source",false)) ++typed_joined;
+    if (acquired.value("typed_source", false)) ++typed_joined;
    } else {
     publication.counted[owner - 1U] = true;
     ++joined[owner - 1U];
@@ -261,7 +262,7 @@ auto PixelBoundaryAudit::reconcile(Publication& publication) -> void {
  }
  if (publication.viewer) {
   const auto& canvas = publication.receivers[3];
-  if (!canvas.identity.empty() && !raw[3]->identity.empty() && !same_canvas_identity(canvas.identity,raw[3]->identity)) reject("canvas does not name the sampled physical publication");
+  if (!canvas.identity.empty() && !raw[3]->identity.empty() && !same_canvas_identity(canvas.identity, raw[3]->identity)) reject("canvas does not name the sampled physical publication");
   for (std::size_t index = 0U; index < 25U; ++index) {
    if (canvas.values[index] && (canvas.values[index]->x != coordinate(index % 5U, width) || canvas.values[index]->y != coordinate(index / 5U, height)))
     reject("canvas probe does not name its logical source sample");
@@ -419,12 +420,11 @@ auto PixelBoundaryAudit::consume(const nlohmann::json& record) -> void {
    return;
   }
   identity["pixel_probe"] = record.value("pixel_probe", false);
-  if (record.value("typed_source",false)) {
-   if (!record.value("direct_sampling",false) || !scalar(record,"source_generation") || !scalar(record,"source_epoch") ||
-       !scalar(record,"sample_pitch") || !scalar(record,"sample_range") || scalar(record,"sample_range")%4 ||
-       scalar(record,"sample_bias")>=scalar(record,"sample_range") || scalar(record,"sample_swap")>1)
+  if (record.value("typed_source", false)) {
+   if (!record.value("direct_sampling", false) || !scalar(record, "source_generation") || !scalar(record, "source_epoch") || !scalar(record, "sample_pitch") || !scalar(record, "sample_range") ||
+       scalar(record, "sample_range") % 4 || scalar(record, "sample_bias") >= scalar(record, "sample_range") || scalar(record, "sample_swap") > 1)
     reject("typed sample lacks physical source coverage");
-   identity["typed_source"]=true;
+   identity["typed_source"] = true;
   }
   if (!publication.forwarded.empty() && publication.forwarded != identity)
    reject("forwarded physical mailbox changed within a publication");
@@ -444,12 +444,12 @@ auto PixelBoundaryAudit::consume(const nlohmann::json& record) -> void {
  }
  auto& target = boundary == 0U ? publication.native[transfer] : publication.receivers[boundary - 1U];
  auto identity = identity_of(record, boundary);
- if (boundary==3U && record.value("typed_source",false)) {
-  if (scalar(record,"probe_stamp")!=0x4d4d4c54U || scalar(record,"probe_width")!=scalar(record,"content_width") ||
-      scalar(record,"probe_height")!=scalar(record,"content_height") || scalar(record,"probe_request_word")!=std::uint32_t(key.second))
+ if (boundary == 3U && record.value("typed_source", false)) {
+  if (scalar(record, "probe_stamp") != 0x4d4d4c54U || scalar(record, "probe_width") != scalar(record, "content_width") || scalar(record, "probe_height") != scalar(record, "content_height") ||
+      scalar(record, "probe_request_word") != std::uint32_t(key.second))
    reject("stale typed pixel probe");
-  if ((scalar(record,"sample_rgba")>>24U)!=255U) reject("typed clean pixels must preserve opaque alpha");
-  identity["typed_source"]=true;
+  if ((scalar(record, "sample_rgba") >> 24U) != 255U) reject("typed clean pixels must preserve opaque alpha");
+  identity["typed_source"] = true;
  }
  if (event == "presentation.frame.edge") {
   target.publication_fact = identity;

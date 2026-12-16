@@ -67,7 +67,7 @@ struct LivePerformance final {
 struct LiveSourceOrder {
  std::uint64_t session{}, ordinal{};
  [[nodiscard]] bool admits(capture::SourceArrival input) const noexcept {
-  return !session || (session==input.session && input.ordinal && input.ordinal<=ordinal && ordinal-input.ordinal<=kMaximumLiveFrameLag);
+  return !session || (session == input.session && input.ordinal && input.ordinal <= ordinal && ordinal - input.ordinal <= kMaximumLiveFrameLag);
  }
  bool operator==(const LiveSourceOrder&) const = default;
 };
@@ -76,9 +76,10 @@ struct LiveSourceOrder {
 // Native commit reads this retained state without taking either owner lock.
 class LiveSourceProgress final {
  std::atomic_uint64_t session_{}, newest_{}, generation_{};
+
 public:
  void arrived(capture::SourceArrival arrival) noexcept {
-  if (session_.load()!=arrival.session) {
+  if (session_.load() != arrival.session) {
    newest_.store(0);
    session_.store(arrival.session);
   }
@@ -86,15 +87,15 @@ public:
  }
  void install(std::uint64_t generation) noexcept { generation_.store(generation); }
  [[nodiscard]] LiveSourceOrder latest() const noexcept {
-  const auto session=session_.load();
-  const auto ordinal=newest_.load();
-  const auto current=session_.load();
-  return {current,session==current ? ordinal : 0};
+  const auto session = session_.load();
+  const auto ordinal = newest_.load();
+  const auto current = session_.load();
+  return {current, session == current ? ordinal : 0};
  }
- [[nodiscard]] bool admits(capture::SourceArrival input,std::uint64_t generation) const noexcept {
-  if (!generation || generation_.load()!=generation) return false;
-  const auto order=latest();
-  return order.session && order.admits(input) && generation_.load()==generation;
+ [[nodiscard]] bool admits(capture::SourceArrival input, std::uint64_t generation) const noexcept {
+  if (!generation || generation_.load() != generation) return false;
+  const auto order = latest();
+  return order.session && order.admits(input) && generation_.load() == generation;
  }
 };
 struct LiveModelState {
@@ -131,8 +132,8 @@ struct LiveCaptureFacts final {
  std::optional<capture::CaptureTransport> transport{};
  std::optional<capture::DesktopTransport> desktop_transport{};
  bool qualification_run{}, route_verified{}, active_hdmi{};
- MMLTK_MAX_BYTES(512U) std::string transport_refusal;
- void desktop_route(bool direct,bool qualifying,bool bound,std::string refusal);
+ MMLTK_MAX_BYTES(512U) std::string transport_refusal {};
+ void desktop_route(bool direct, bool qualifying, bool bound, std::string refusal);
  MMLTK_MAX_NAME_BYTES std::string pixel_format{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};

@@ -31,8 +31,13 @@ namespace mmltk::backend::data {
 struct CompiledDatasetInfo {
  CompiledDatasetInfo() = default;
  CompiledDatasetInfo(std::filesystem::path source, const FileHeader& header, std::shared_ptr<const catalog::ClassCatalog> classes)
-  : path(std::move(source)), image_count(header.num_images), width(header.image_width), height(header.image_height), channels(header.channels),
-    max_instances_per_image(header.max_instances_per_image), class_catalog(std::move(classes)) {}
+     : path(std::move(source)),
+       image_count(header.num_images),
+       width(header.image_width),
+       height(header.image_height),
+       channels(header.channels),
+       max_instances_per_image(header.max_instances_per_image),
+       class_catalog(std::move(classes)) {}
  std::filesystem::path path;
  std::uint32_t image_count = 0;
  std::uint32_t width = 0;
@@ -69,7 +74,10 @@ inline FileHeader read_compiled_header(const mmltk::common::io::FileHandle& file
  validate_compiled_header(header);
  return header;
 }
-namespace tensor { class Object; class LiveManifest; }
+namespace tensor {
+class Object;
+class LiveManifest;
+}  // namespace tensor
 // Own the descriptor that supplied the format decision. Legacy inspection
 // needs no resident index. Tensor selections borrow a complete indexed view.
 class CompiledFile final {
@@ -87,6 +95,7 @@ public:
  [[nodiscard]] FileHeader header() const;
  [[nodiscard]] CompiledDatasetInfo inspect() const;
  void require_unchanged() const;
+
 private:
  friend class CompiledDataset;
  std::filesystem::path path_;
@@ -101,6 +110,7 @@ public:
  [[nodiscard]] std::vector<std::filesystem::path> enumerate(const std::filesystem::path& root, common::concurrency::CancellationObservation = {}, std::size_t limit = 3);
  [[nodiscard]] CompiledFile select(const std::filesystem::path&, common::concurrency::CancellationObservation = {});
  void require_unchanged() const;
+
 private:
  struct Root {
   std::shared_ptr<const tensor::LiveManifest> live;

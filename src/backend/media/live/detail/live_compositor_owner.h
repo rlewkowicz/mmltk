@@ -32,7 +32,7 @@ public:
  // CLEANUP-IGNORE: Its constructor and lifecycle are independent from manual-overlay worker ownership.
  LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, std::uint32_t slot_count, std::uint32_t width,
   // CLEANUP-IGNORE: Physical compositor dimensions and CUDA context are explicit construction facts.
-  std::uint32_t height, LivePhysicalCudaContext cuda,std::optional<std::uint32_t> retained_layers={});
+  std::uint32_t height, LivePhysicalCudaContext cuda, std::optional<std::uint32_t> retained_layers = {});
  ~LiveCompositor();
  LiveCompositor(const LiveCompositor&) = delete;
  LiveCompositor& operator=(const LiveCompositor&) = delete;

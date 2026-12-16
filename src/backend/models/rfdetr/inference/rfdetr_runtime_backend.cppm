@@ -107,8 +107,8 @@ public:
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Run(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
   std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections = {}, bool include_masks = false, float confidence_threshold = 0.0F,
   mmltk::backend::ml::runtime::DetectorExecution* timing = nullptr);
- [[nodiscard]] mmltk::backend::ml::runtime::CapturedAnalysis Capture(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
-  mmltk::backend::ml::runtime::AnalysisAnnotationStorage output, float confidence_threshold);
+ [[nodiscard]] mmltk::backend::ml::runtime::CapturedAnalysis Capture(
+  const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input, mmltk::backend::ml::runtime::AnalysisAnnotationStorage output, float confidence_threshold);
  void ReleaseAfterCompletion(mmltk::backend::ml::runtime::RuntimeSubmission&& submission);
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeStatus Close() noexcept;
  [[nodiscard]] std::span<const RfdetrNamedOutputRole> output_roles() const noexcept;

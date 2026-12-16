@@ -13,7 +13,9 @@
 #include <memory>
 #include <stop_token>
 #include <vector>
-namespace mmltk::frameworks::gpu { class DeviceDmaPool; }
+namespace mmltk::frameworks::gpu {
+class DeviceDmaPool;
+}
 namespace mmltk::backend::media::live {
 class LiveCudaReleaseStatus;
 struct ScreenTransferTiming final {
@@ -36,13 +38,13 @@ struct ScreenCopyTarget final {
  std::shared_ptr<const Allocation> allocation;
  unsigned width{}, height{};
  std::uint8_t* direct{};
- frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
+ frameworks::gpu::SourceChannels order = frameworks::gpu::SourceChannels::Bgr;
  const frameworks::gpu::DeviceDmaPool::Lease* writer{};
 };
 enum class ScreenDisposition : std::uint8_t { Untouched, Settled, Pending, Uncertain };
 struct ScreenSubmission final {
  capture::Status status;
- ScreenDisposition disposition=ScreenDisposition::Untouched;
+ ScreenDisposition disposition = ScreenDisposition::Untouched;
 };
 // One transfer owner per screen source, called in the Live command/device scope.
 // DMA import uses a private CUDA context; persistent events order its direct GPU
@@ -51,7 +53,8 @@ struct ScreenSubmission final {
 // settle() releases the preceding submission, including its exact source lease.
 class ScreenFrameTransfer final {
 public:
- ScreenFrameTransfer(int cuda_device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release,capture::DesktopTransport route=capture::DesktopTransport::PipeWire,std::uint32_t windows=3,std::uint32_t independent=1);
+ ScreenFrameTransfer(int cuda_device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release,
+  capture::DesktopTransport route = capture::DesktopTransport::PipeWire, std::uint32_t windows = 3, std::uint32_t independent = 1);
  ~ScreenFrameTransfer();
  ScreenFrameTransfer(const ScreenFrameTransfer&) = delete;
  ScreenFrameTransfer& operator=(const ScreenFrameTransfer&) = delete;

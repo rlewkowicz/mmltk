@@ -75,10 +75,10 @@ class WaylandSession final {
 public:
  WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, TerminationMode terminal, std::string profile, bool diagnostics_enabled = true, bool dpi = false, bool host_to_device = true,
   std::string fault = {}, bool pixels_enabled = true, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture = nullptr, backend::media::capture::SourceRate dma_rate = {60000, 1001},
-  bool prefer_copy = false,LiveBenchmark benchmark={});
+  bool prefer_copy = false, LiveBenchmark benchmark = {});
  ~WaylandSession();
- void RunPerformance(nlohmann::json& retained,const nlohmann::json& host_baseline={});
- [[nodiscard]] const nlohmann::json& dispatch_receipt() const noexcept {return dispatch_receipt_;}
+ void RunPerformance(nlohmann::json& retained, const nlohmann::json& host_baseline = {});
+ [[nodiscard]] const nlohmann::json& dispatch_receipt() const noexcept { return dispatch_receipt_; }
  [[nodiscard]] const nlohmann::json& engine_receipt() const noexcept { return engine_receipt_; }
  void RunScenario(const std::string& viewer_scenario, bool last, bool dark = false, bool pending_reconstruction = false);
 
@@ -114,7 +114,7 @@ private:
  backend::media::capture::test_support::MonitorPattern monitor_{.stationary = true, .tiled = true};
  std::unique_ptr<backend::media::capture::test_support::ScreenCaptureFixture> screen_;
  LiveBenchmark benchmark_{};
- nlohmann::json engine_receipt_,selection_receipt_,dispatch_receipt_;
+ nlohmann::json engine_receipt_, selection_receipt_, dispatch_receipt_;
  int performance_device_{};
  std::filesystem::path performance_model_;
  unsigned selection_crops_{};

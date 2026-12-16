@@ -20,8 +20,7 @@ MMLTK_REFLECT_FIELDS(BrowserRuntimeConfig)
 using BrowserPresentation = mmltk::frameworks::reflection::CliScope<BrowserRuntimeConfig>::within<&BrowserRuntimeConfig::presentation>;
 inline constexpr std::array kBrowserExecutionOptions{
  MMLTK_CLI_NAMED(BrowserPresentation, cuda_device_index, "--device-id", "CUDA-visible visual device", "Execution", "--gpu"),
- MMLTK_CLI_OPTION(BrowserPresentation, numa_node, "GPU-local NUMA node (-1 selects automatic locality)", "Execution"),
- source_transfer_option<BrowserRuntimeConfig>()
+ MMLTK_CLI_OPTION(BrowserPresentation, numa_node, "GPU-local NUMA node (-1 selects automatic locality)", "Execution"), source_transfer_option<BrowserRuntimeConfig>()
 };
 [[nodiscard]] inline BrowserRuntimeConfig parse_browser_runtime_options(std::span<const std::string_view> arguments) {
  auto parsed = mmltk::frameworks::reflection::parse<BrowserRuntimeConfig>(arguments, kBrowserExecutionOptions);

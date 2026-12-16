@@ -200,7 +200,7 @@ public:
  }
  void Release() {
   const auto generation = std::atomic_ref{signal_->generation}.load(std::memory_order_acquire);
-  if (workspace_->Acquired(generation)) workspace_->CompleteRead(generation,0);
+  if (workspace_->Acquired(generation)) workspace_->CompleteRead(generation, 0);
  }
  void Abandon() {
   auto access = std::atomic_ref{signal_->access};
@@ -363,7 +363,7 @@ TEST_CASE("A submitted display read survives terminal loss until exact completio
  CHECK_FALSE(workspace->ReserveDisplayWrite());
  peer.TerminalComplete(reading);
  REQUIRE(workspace->TerminalReadComplete(product.revision()));
- workspace->CompleteRead(product.revision(),0);
+ workspace->CompleteRead(product.revision(), 0);
  CHECK_FALSE(workspace->Acquired(product.revision()));
 }
 TEST_CASE("Display producer detachment waits for actual raw readers and preserves retained products", "[gpu][workspace][display]") {
@@ -497,8 +497,8 @@ TEST_CASE("Workspace withdrawal linearizes against an external thread holding an
   CHECK_FALSE(peer.Acquire(offer, revision));
   if (acquired) {
    CHECK_FALSE(workspace->ReserveWrite());
-   workspace->CompleteRead(revision,0);
-   CHECK_THROWS(workspace->CompleteRead(revision,0));
+   workspace->CompleteRead(revision, 0);
+   CHECK_THROWS(workspace->CompleteRead(revision, 0));
   }
   REQUIRE(workspace->ReserveWrite());
   workspace->CancelWrite();
@@ -544,9 +544,9 @@ TEST_CASE("Lost acquisition notification requires the exact terminal completion 
  REQUIRE(workspace->TerminalReadComplete(revision));
  CHECK_FALSE(workspace->TerminalReadComplete(revision + 1U));
  CHECK_FALSE(peer.Acquire(peer.Access(), revision));
- workspace->CompleteRead(revision,0);
+ workspace->CompleteRead(revision, 0);
  CHECK_FALSE(workspace->TerminalReadComplete(revision));
- CHECK_THROWS(workspace->CompleteRead(revision,0));
+ CHECK_THROWS(workspace->CompleteRead(revision, 0));
  const auto old_receipt = (peer.Access() & ~kWorkspaceAccessMask) | kWorkspaceAccessReading;
  REQUIRE(workspace->ReserveWrite());
  workspace->CancelWrite();
@@ -925,7 +925,7 @@ TEST_CASE("Workspace retirement retains cross-device transfer and raw custody th
    test_support::CopyImagePlane(destination, clean);
   }});
   runtime.Publish(4U, 3U, [](auto clean, auto semantic, auto) {
-   for (const auto plane : {clean, semantic})
+   for (const auto& plane : {clean, semantic})
     std::memset(reinterpret_cast<void*>(plane.data), plane.descriptor.kind == ImagePlaneKind::Clean ? 37 : 91, plane.descriptor.pitch_bytes * plane.descriptor.height);
   });
   auto completed = runtime.Completed();
@@ -1183,7 +1183,7 @@ TEST_CASE("Workspace transfer routes preserve independent source and receiver pi
  backend->pitch_padding_bytes = 16U;
  SystemImageRuntime source({.device = 0, .backend = backend, .output_layout = ImageProductLayout::CleanAndSemantic});
  source.Publish(4U, 3U, [](auto clean, auto semantic, auto) {
-  for (const auto plane : {clean, semantic}) {
+  for (const auto& plane : {clean, semantic}) {
    for (std::uint32_t row = 0U; row < plane.descriptor.height; ++row)
     std::memset(reinterpret_cast<std::byte*>(plane.data) + row * plane.descriptor.pitch_bytes, plane.descriptor.kind == ImagePlaneKind::Clean ? 29 : 78, plane.descriptor.row_bytes());
   }
@@ -1193,7 +1193,7 @@ TEST_CASE("Workspace transfer routes preserve independent source and receiver pi
   backend->peer_access = device == 1;
   SystemImageRuntime receiver({.device = device, .backend = backend, .output_layout = ImageProductLayout::CleanAndSemantic});
   receiver.Publish(4U, 3U, [](auto clean, auto semantic, auto) {
-   for (const auto plane : {clean, semantic}) std::memset(reinterpret_cast<void*>(plane.data), 219, plane.descriptor.pitch_bytes * plane.descriptor.height);
+   for (const auto& plane : {clean, semantic}) std::memset(reinterpret_cast<void*>(plane.data), 219, plane.descriptor.pitch_bytes * plane.descriptor.height);
   });
   const auto paths = receiver.CopyFrom(source.Borrow());
   const auto expected = device == 0 ? ImageCopyPath::SameDevice : device == 1 ? ImageCopyPath::Peer : ImageCopyPath::PinnedStaging;
@@ -1236,7 +1236,7 @@ TEST_CASE("Cross-device display damage copies cropped planes and matches complet
  std::uint32_t width = 4U, height = 3U;
  const auto publish = [&] {
   source.Publish(source_stream, width, height, [&](auto clean, auto overlay, auto) {
-   for (const auto plane : {clean, overlay}) {
+   for (const auto& plane : {clean, overlay}) {
     if (!plane.valid()) continue;
     const auto index = plane.descriptor.kind == ImagePlaneKind::Clean ? 0U : 1U;
     for (std::uint32_t y = 0; y != height; ++y) std::memcpy(reinterpret_cast<std::byte*>(plane.data) + y * plane.descriptor.pitch_bytes, pixels[index].data() + y * 16U, width * 4U);
@@ -1432,7 +1432,7 @@ TEST_CASE("Alternating displays accumulate skipped damage and recover from histo
    for (std::size_t x = 0U; x != 16U; ++x) CHECK(*(reinterpret_cast<const std::uint8_t*>(plane.data) + y * plane.descriptor.pitch_bytes + x) == expected[y * 16U + x]);
  };
  product.Publish(stream, 4U, 3U, [](auto clean, auto semantic, auto) {
-  for (const auto plane : {clean, semantic}) std::memset(reinterpret_cast<void*>(plane.data), 0, plane.descriptor.pitch_bytes * plane.descriptor.height);
+  for (const auto& plane : {clean, semantic}) std::memset(reinterpret_cast<void*>(plane.data), 0, plane.descriptor.pitch_bytes * plane.descriptor.height);
  });
  history.Record(content(), {});
  present(0U, true);
@@ -1467,7 +1467,7 @@ TEST_CASE("Partial display copies retain raw reads until transfer settlement and
  auto workspace = ImageWorkspaceTestAccess::CreateAdmitted(backend, ImageWorkspaceTestAccess::Layout());
  const auto publish = [&] {
   source.Publish(4U, 3U, [](auto clean, auto semantic, auto) {
-   for (const auto plane : {clean, semantic}) std::memset(reinterpret_cast<void*>(plane.data), 0, plane.descriptor.pitch_bytes * plane.descriptor.height);
+   for (const auto& plane : {clean, semantic}) std::memset(reinterpret_cast<void*>(plane.data), 0, plane.descriptor.pitch_bytes * plane.descriptor.height);
   });
  };
  const auto finalize = test_support::FakeWorkspaceFinalizer(backend);
@@ -1538,235 +1538,253 @@ TEST_CASE("Workspace layout rejects overflow and inconsistent subresource bounds
 TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edits and final physical release", "[gpu][workspace][dma_edits][hardware]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable");
  DeviceDmaSession session;
- auto* pool=session.Find(0);
+ auto* pool = session.Find(0);
  REQUIRE(pool);
- const auto& context=pool->context();
+ const auto& context = pool->context();
  context.Bind();
- const auto epoch=pool->BeginProducer();
- mmltk::testsupport::ScopedTestCleanup stop([&]{static_cast<void>(pool->WithdrawProducer(epoch));});
- test_support::VulkanWorkspaceFixture allocation(0,4U,3U);
- auto layout=allocation.layout();
- layout.direct_sampling=true;
- auto workspace=ImageWorkspace::Create(context,layout);
+ const auto epoch = pool->BeginProducer();
+ mmltk::testsupport::ScopedTestCleanup stop([&] { static_cast<void>(pool->WithdrawProducer(epoch)); });
+ test_support::VulkanWorkspaceFixture allocation(0, 4U, 3U);
+ auto layout = allocation.layout();
+ layout.direct_sampling = true;
+ auto workspace = ImageWorkspace::Create(context, layout);
  REQUIRE(workspace->QueueAllocation(allocation.Export()));
- workspace->Admit(workspace->identity(),layout.device_incarnation);
+ workspace->Admit(workspace->identity(), layout.device_incarnation);
  context.Bind();
  const DmaRequest request{
-  .key={.generation=17,.useful_bytes=128},
-  .view={{SourceLayout::Packed,SourceChannels::Bgr,SourceElement::U8,8,4,32},0,128},
-  .padded_bytes=kDmaSlotBytes,.producer=DmaProducer::Cuda,.producer_epoch=epoch};
+  .key = {.generation = 17, .useful_bytes = 128},
+  .view = {{SourceLayout::Packed, SourceChannels::Bgr, SourceElement::U8, 8, 4, 32}, 0, 128},
+  .padded_bytes = kDmaSlotBytes,
+  .producer = DmaProducer::Cuda,
+  .producer_epoch = epoch
+ };
  const auto unexpected_conversion = [](ImagePlaneView, ImagePlaneView, std::uintptr_t) { FAIL("unexpected clean conversion"); };
  SECTION("Pitch padding requires initialized producer coverage") {
-  auto padded=pool->Reserve(request);
+  auto padded = pool->Reserve(request);
   REQUIRE(padded);
-  const auto submitted=padded.Submit();
-  REQUIRE(cuMemsetD2D8(submitted.address,32,21,24,4)==CUDA_SUCCESS);
-  REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+  const auto submitted = padded.Submit();
+  REQUIRE(cuMemsetD2D8(submitted.address, 32, 21, 24, 4) == CUDA_SUCCESS);
+  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
   ImageSourceBinding source{
-   .read=std::make_shared<DmaImageRead>(pool,padded.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),submitted.address),
-   .view=request.view,
-   .convert=unexpected_conversion};
+   .read = std::make_shared<DmaImageRead>(pool, padded.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), submitted.address),
+   .view = request.view,
+   .convert = unexpected_conversion
+  };
   REQUIRE(source.valid());
   CHECK_FALSE(source.sampleable());
  }
  std::stop_source display;
- auto verification=std::make_shared<CaptureQualification>(CaptureGraphics{"display",display.get_token()});
- const CaptureProduct product_identity{1,3,7,2,99};
+ auto verification = std::make_shared<CaptureQualification>(CaptureGraphics{"display", display.get_token()});
+ const CaptureProduct product_identity{1, 3, 7, 2, 99};
  SECTION("Unmatched or lost physical reads cannot confirm a run") {
-  auto selected=verification->select(pool,product_identity);
+  auto selected = verification->select(pool, product_identity);
   REQUIRE(selected);
-  CHECK_FALSE(verification->select(pool,product_identity));
-  SECTION("Failed commit") { selected->committed({1,3,8,2,99}); selected->released(99,true); }
-  SECTION("Missing commit") { selected->released(99,true); }
-  SECTION("Wrong revision") { selected->committed(product_identity); selected->released(98,true); }
-  SECTION("Revoked") { selected->committed(product_identity); selected->released(99,false); }
-  SECTION("Abandoned") { selected->committed(product_identity); selected.reset(); }
+  CHECK_FALSE(verification->select(pool, product_identity));
+  SECTION("Failed commit") {
+   selected->committed({1, 3, 8, 2, 99});
+   selected->released(99, true);
+  }
+  SECTION("Missing commit") { selected->released(99, true); }
+  SECTION("Wrong revision") {
+   selected->committed(product_identity);
+   selected->released(98, true);
+  }
+  SECTION("Revoked") {
+   selected->committed(product_identity);
+   selected->released(99, false);
+  }
+  SECTION("Abandoned") {
+   selected->committed(product_identity);
+   selected.reset();
+  }
   SECTION("Physical release pending at deadline") { selected->committed(product_identity); }
   SECTION("Replaced candidate") {
    selected.reset();
-   selected=verification->select(pool,{1,3,9,2,100});
+   selected = verification->select(pool, {1, 3, 9, 2, 100});
    REQUIRE(selected);
-   selected->committed({1,3,9,2,100});
-   selected->released(100,true);
-   verification->retire(2,true);
+   selected->committed({1, 3, 9, 2, 100});
+   selected->released(100, true);
+   verification->retire(2, true);
    verification->finish(true);
-   CHECK_THROWS(verification->await_stop({},std::chrono::milliseconds(0)));
+   CHECK_THROWS(verification->await_stop({}, std::chrono::milliseconds(0)));
    return;
   }
-  verification->retire(1,true);
+  verification->retire(1, true);
   verification->finish(true);
-  CHECK_THROWS(verification->await_stop({},std::chrono::milliseconds(0)));
-  if (selected) selected->released(99,true);
+  CHECK_THROWS(verification->await_stop({}, std::chrono::milliseconds(0)));
+  if (selected) selected->released(99, true);
   CHECK_THROWS(verification->result("display"));
  }
  SECTION("Initialized source preserves each display and release treatment") {
   enum class Draw { Clean, Exclusive, Shared, Recovered, Refused };
-  const auto draw=GENERATE(Draw::Clean,Draw::Exclusive,Draw::Shared,Draw::Recovered,Draw::Refused);
+  const auto draw = GENERATE(Draw::Clean, Draw::Exclusive, Draw::Shared, Draw::Recovered, Draw::Refused);
   static std::atomic_bool reject_in_place{};
-  reject_in_place=draw==Draw::Recovered || draw==Draw::Refused;
-  auto writer=pool->Reserve(request);
+  reject_in_place = draw == Draw::Recovered || draw == Draw::Refused;
+  auto writer = pool->Reserve(request);
   REQUIRE(writer);
-  const auto access=writer.Submit();
-  REQUIRE(cuMemsetD8(access.address,21,4096)==CUDA_SUCCESS);
-  REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
-  auto reader=std::make_shared<DmaImageRead>(pool,writer.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.initialized_bytes=128}),access.address);
-  const auto ticket=reader->lease.grant().ticket;
-  const auto crop=request.view.crop({2,1,4,3},request.key.useful_bytes);
+  const auto access = writer.Submit();
+  REQUIRE(cuMemsetD8(access.address, 21, 4096) == CUDA_SUCCESS);
+  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+  auto reader = std::make_shared<DmaImageRead>(pool, writer.PublishAndRead({.original = true, .visible = true, .valid_payload = true, .initialized_bytes = 128}), access.address);
+  const auto ticket = reader->lease.grant().ticket;
+  const auto crop = request.view.crop({2, 1, 4, 3}, request.key.useful_bytes);
   REQUIRE(crop);
   {
-   const ImageSourceBinding source{.read=reader,.view=*crop,.convert=unexpected_conversion};
+   const ImageSourceBinding source{.read = reader, .view = *crop, .convert = unexpected_conversion};
    ImageSourceBinding::SamplingRange range{};
    REQUIRE(source.sampleable(&range));
-   CHECK((range.crop==ImageRegion{2,1,4,3}));
-   CHECK(range.bytes==2*32+4*3);
+   CHECK((range.crop == ImageRegion{2, 1, 4, 3}));
+   CHECK(range.bytes == 2 * 32 + 4 * 3);
   }
   ImageStream stream(context);
-  ImageProductPool products(context,ImageProductLayout::CleanAndSemantic,2);
-  const auto blank=[&](std::uint64_t revision) {
-   auto next=products.Acquire();
-   products.PublishRetained(stream,next,4,3,revision,[&](auto pixels,auto layer,auto) {
+  ImageProductPool products(context, ImageProductLayout::CleanAndSemantic, 2);
+  const auto blank = [&](std::uint64_t revision) {
+   auto next = products.Acquire();
+   products.PublishRetained(stream, next, 4, 3, revision, [&](auto pixels, auto layer, auto) {
     stream.ClearPlane(pixels);
     stream.ClearPlane(layer);
    });
    return products.Commit(std::move(next));
   };
-  if (draw==Draw::Refused) {
-   auto initial=blank(97);
-   const auto clear=[](auto,auto,ImagePlaneView target,auto&,std::uintptr_t handle){
-    REQUIRE(cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,0,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))==CUDA_SUCCESS);
+  if (draw == Draw::Refused) {
+   auto initial = blank(97);
+   const auto clear = [](auto, auto, ImagePlaneView target, auto&, std::uintptr_t handle) {
+    REQUIRE(cuMemsetD2D8Async(target.data, target.descriptor.pitch_bytes, 0, target.descriptor.row_bytes(), target.descriptor.height, reinterpret_cast<CUstream>(handle)) == CUDA_SUCCESS);
    };
-   static_cast<void>(products.PrepareDisplay(stream,97,workspace,clear));
+   static_cast<void>(products.PrepareDisplay(stream, 97, workspace, clear));
    REQUIRE(products.SettleWorkspaces().completion_reached);
-   REQUIRE(products.PrepareDisplay(stream,97,workspace,clear));
-   REQUIRE(blank(98).revision()==98);
+   REQUIRE(products.PrepareDisplay(stream, 97, workspace, clear));
+   REQUIRE(blank(98).revision() == 98);
   }
-  auto candidate=products.Acquire();
-  CHECK_THROWS_AS(candidate.BindSource({.read=reader,.view=*crop}), std::invalid_argument);
-  auto selected=verification->select(pool,product_identity);
+  auto candidate = products.Acquire();
+  CHECK_THROWS_AS(candidate.BindSource({.read = reader, .view = *crop}), std::invalid_argument);
+  auto selected = verification->select(pool, product_identity);
   REQUIRE(selected);
-  candidate.BindSource({.read=reader,.view=*crop,
-   .convert=unexpected_conversion,
-   .compose=[](ImagePlaneView clean,ImagePlaneView,ImagePlaneView target,std::uintptr_t handle) {
-    if (clean.descriptor.format!=ImageFormat::Bgr8 || target.descriptor.format!=(clean.data==target.data?ImageFormat::Bgr8:ImageFormat::Rgba8))
-     throw std::runtime_error("wrong clean or edited color format");
-    if (cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,83U,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))!=CUDA_SUCCESS)
-     throw std::runtime_error("failed to submit workspace paint");
-    if (clean.data==target.data && reject_in_place.exchange(false)) throw std::length_error("reject submitted edit after paint");
-   },.qualification=selected});
+  candidate.BindSource({.read = reader, .view = *crop, .convert = unexpected_conversion, .compose = [](ImagePlaneView clean, ImagePlaneView, ImagePlaneView target, std::uintptr_t handle) {
+   if (clean.descriptor.format != ImageFormat::Bgr8 || target.descriptor.format != (clean.data == target.data ? ImageFormat::Bgr8 : ImageFormat::Rgba8))
+    throw std::runtime_error("wrong clean or edited color format");
+   if (cuMemsetD2D8Async(target.data, target.descriptor.pitch_bytes, 83U, target.descriptor.row_bytes(), target.descriptor.height, reinterpret_cast<CUstream>(handle)) != CUDA_SUCCESS)
+    throw std::runtime_error("failed to submit workspace paint");
+   if (clean.data == target.data && reject_in_place.exchange(false)) throw std::length_error("reject submitted edit after paint");
+  }, .qualification = selected});
   std::uint64_t released{};
-  candidate.ObserveRelease(std::make_shared<ImageReadObserver::element_type>([&](ImageReadReceipt receipt){released=receipt.revision;}));
+  candidate.ObserveRelease(std::make_shared<ImageReadObserver::element_type>([&](ImageReadReceipt receipt) { released = receipt.revision; }));
   ImagePlaneView semantic;
-  products.PublishRetained(stream,candidate,4,3,99,[&](ImagePlaneView clean,ImagePlaneView layer,std::uintptr_t handle) {
-   CHECK(clean.data==access.address+crop->offset);
-   semantic=layer;
-   REQUIRE(cuMemsetD2D8Async(layer.data,layer.descriptor.pitch_bytes,0,layer.descriptor.row_bytes(),layer.descriptor.height,reinterpret_cast<CUstream>(handle))==CUDA_SUCCESS);
+  products.PublishRetained(stream, candidate, 4, 3, 99, [&](ImagePlaneView clean, ImagePlaneView layer, std::uintptr_t handle) {
+   CHECK(clean.data == access.address + crop->offset);
+   semantic = layer;
+   REQUIRE(cuMemsetD2D8Async(layer.data, layer.descriptor.pitch_bytes, 0, layer.descriptor.row_bytes(), layer.descriptor.height, reinterpret_cast<CUstream>(handle)) == CUDA_SUCCESS);
   });
-  if (draw==Draw::Clean) candidate.RememberTransparentSemantic(semantic);
-  if (draw!=Draw::Shared) reader.reset();
-  if (draw==Draw::Refused) {
-   products.FinalizeWorkspace(candidate,{});
-   const auto done=products.SettleWorkspaces();
+  if (draw == Draw::Clean) candidate.RememberTransparentSemantic(semantic);
+  if (draw != Draw::Shared) reader.reset();
+  if (draw == Draw::Refused) {
+   products.FinalizeWorkspace(candidate, {});
+   const auto done = products.SettleWorkspaces();
    REQUIRE(done.completion_reached);
    REQUIRE_FALSE(done.failure);
    REQUIRE_FALSE(reject_in_place.load());
    REQUIRE(candidate.refusal());
-   CHECK_THROWS_AS(products.Commit(std::move(candidate)),std::length_error);
-   CHECK(products.SelectedFacts().revision==98);
-   candidate={};
-   REQUIRE(blank(100).revision()==100);
-   CHECK(products.SelectedFacts().revision==100);
+   CHECK_THROWS_AS(products.Commit(std::move(candidate)), std::length_error);
+   CHECK(products.SelectedFacts().revision == 98);
+   candidate = {};
+   REQUIRE(blank(100).revision() == 100);
+   CHECK(products.SelectedFacts().revision == 100);
    return;
   }
-  auto product=products.Commit(std::move(candidate));
+  auto product = products.Commit(std::move(candidate));
   selected->committed(product_identity);
-  const auto legacy=[](auto,auto,auto,auto,auto){FAIL("unexpected legacy finalization");};
-  if (!products.PrepareDisplay(stream,product.revision(),workspace,legacy)) {
-   const auto settled=products.SettleWorkspaces();
+  const auto legacy = [](auto, auto, auto, auto, auto) { FAIL("unexpected legacy finalization"); };
+  if (!products.PrepareDisplay(stream, product.revision(), workspace, legacy)) {
+   const auto settled = products.SettleWorkspaces();
    REQUIRE(settled.completion_reached);
    REQUIRE_FALSE(settled.failure);
-   REQUIRE(products.PrepareDisplay(stream,product.revision(),workspace,legacy));
+   REQUIRE(products.PrepareDisplay(stream, product.revision(), workspace, legacy));
   }
-  CHECK((products.StorageFootprint().preimage_reserved_bytes!=0)==(draw==Draw::Exclusive));
+  CHECK((products.StorageFootprint().preimage_reserved_bytes != 0) == (draw == Draw::Exclusive));
   context.Bind();
-  auto first=[](CUdeviceptr address) {
+  auto first = [](CUdeviceptr address) {
    std::uint8_t pixel{};
-   REQUIRE(cuMemcpyDtoH(&pixel,address,1)==CUDA_SUCCESS);
+   REQUIRE(cuMemcpyDtoH(&pixel, address, 1) == CUDA_SUCCESS);
    return pixel;
   };
-  auto clean=product.Borrow();
+  auto clean = product.Borrow();
   REQUIRE(clean.valid());
   REQUIRE(clean.plane(0).source());
-  CHECK(first(clean.plane(0).plane().data)==21);
-  CHECK(bool(clean.plane(0).source()->preimage)==(draw==Draw::Exclusive));
-  if (draw==Draw::Exclusive) {
-   CHECK(clean.plane(0).source()->preimage->original.ticket==ticket);
+  CHECK(first(clean.plane(0).plane().data) == 21);
+  CHECK(bool(clean.plane(0).source()->preimage) == (draw == Draw::Exclusive));
+  if (draw == Draw::Exclusive) {
+   CHECK(clean.plane(0).source()->preimage->original.ticket == ticket);
    CHECK_FALSE(pool->Acquire(ticket));
-   auto latest=pool->Latest();
+   auto latest = pool->Latest();
    REQUIRE(latest);
-   CHECK(latest.grant().provenance==ticket);
-   auto access_read=latest.Submit();
-   CHECK(first(access_read.address)==21);
-   CHECK(first(access_read.address+3*24+7*3)==21);
-   CHECK(first(access_read.address+24+6)==21);
-   latest.Complete({.original=true,.visible=true,.valid_payload=true});
-  } else CHECK(pool->Acquire(ticket));
-  auto sampled=workspace->SampledSource();
-  if (draw==Draw::Shared || draw==Draw::Recovered) {
+   CHECK(latest.grant().provenance == ticket);
+   auto access_read = latest.Submit();
+   CHECK(first(access_read.address) == 21);
+   CHECK(first(access_read.address + 3 * 24 + 7 * 3) == 21);
+   CHECK(first(access_read.address + 24 + 6) == 21);
+   latest.Complete({.original = true, .visible = true, .valid_payload = true});
+  } else
+   CHECK(pool->Acquire(ticket));
+  auto sampled = workspace->SampledSource();
+  if (draw == Draw::Shared || draw == Draw::Recovered) {
    CHECK_FALSE(reject_in_place.load());
-   CHECK(products.SelectedFacts().revision==99);
+   CHECK(products.SelectedFacts().revision == 99);
    CHECK_FALSE(sampled.typed());
-   CHECK(first(workspace->plane(4,3).data)==83);
-   CHECK(first(access.address+crop->offset)==21);
+   CHECK(first(workspace->plane(4, 3).data) == 83);
+   CHECK(first(access.address + crop->offset) == 21);
   } else {
    REQUIRE(sampled.valid());
-   CHECK(sampled.clean().data==access.address+crop->offset);
-   CHECK(first(sampled.clean().data)==(draw==Draw::Exclusive ? 83 : 21));
-   if (draw==Draw::Exclusive) CHECK_FALSE(pool->Acquire(sampled.read->lease.grant().ticket));
+   CHECK(sampled.clean().data == access.address + crop->offset);
+   CHECK(first(sampled.clean().data) == (draw == Draw::Exclusive ? 83 : 21));
+   if (draw == Draw::Exclusive) CHECK_FALSE(pool->Acquire(sampled.read->lease.grant().ticket));
   }
   WorkspaceAccessPeer peer(workspace);
-  REQUIRE(peer.Acquire(peer.Access(),product.revision()));
+  REQUIRE(peer.Acquire(peer.Access(), product.revision()));
   CHECK_FALSE(workspace->ReserveWrite());
-  CHECK(released==0);
-  if (draw==Draw::Exclusive) {
-   clean={};
-   auto next=products.Acquire();
-   products.PublishRetained(stream,next,4,3,100,[&](auto pixels,auto layer,auto) {
+  CHECK(released == 0);
+  if (draw == Draw::Exclusive) {
+   clean = {};
+   auto next = products.Acquire();
+   products.PublishRetained(stream, next, 4, 3, 100, [&](auto pixels, auto layer, auto) {
     stream.ClearPlane(pixels);
     stream.ClearPlane(layer);
    });
-   auto replacement=products.Commit(std::move(next));
-   CHECK(replacement.revision()==100);
-   CHECK(first(access.address+crop->offset)==83);
+   auto replacement = products.Commit(std::move(next));
+   CHECK(replacement.revision() == 100);
+   CHECK(first(access.address + crop->offset) == 83);
   }
-  const bool stop_first=draw==Draw::Clean || draw==Draw::Shared;
-  auto settle=[&] { verification->retire(1,true); verification->finish(true); };
+  const bool stop_first = draw == Draw::Clean || draw == Draw::Shared;
+  auto settle = [&] {
+   verification->retire(1, true);
+   verification->finish(true);
+  };
   if (stop_first) settle();
-  auto waiting=std::async(std::launch::async,[&] { verification->await_stop({},std::chrono::seconds(5)); });
-  workspace->CompleteRead(product.revision(),1,1);
+  auto waiting = std::async(std::launch::async, [&] { verification->await_stop({}, std::chrono::seconds(5)); });
+  workspace->CompleteRead(product.revision(), 1, 1);
   if (!stop_first) settle();
   REQUIRE_NOTHROW(waiting.get());
   CHECK_THROWS(verification->result("display"));
-  CHECK(released==product.revision());
-  if (draw==Draw::Exclusive) {
-   CHECK(first(access.address+crop->offset)==83);
-   auto independent=pool->AcquireDisplay(sampled.read->lease.grant().ticket);
+  CHECK(released == product.revision());
+  if (draw == Draw::Exclusive) {
+   CHECK(first(access.address + crop->offset) == 83);
+   auto independent = pool->AcquireDisplay(sampled.read->lease.grant().ticket);
    REQUIRE(independent);
-   sampled={};
-   CHECK(products.SelectedFacts().revision==100);
-   CHECK(first(access.address+crop->offset)==83);
-   independent={};
+   sampled = {};
+   CHECK(products.SelectedFacts().revision == 100);
+   CHECK(first(access.address + crop->offset) == 83);
+   independent = {};
    for (;;) {
-    const auto progress=pool->progress();
-    auto current=pool->Latest();
-    if (current && current.grant().ticket.slot==ticket.slot) break;
-    current={};
+    const auto progress = pool->progress();
+    auto current = pool->Latest();
+    if (current && current.grant().ticket.slot == ticket.slot) break;
+    current = {};
     REQUIRE(pool->WaitProgress(progress));
    }
-   CHECK(first(access.address+crop->offset)==21);
-   auto restored=pool->Latest();
+   CHECK(first(access.address + crop->offset) == 21);
+   auto restored = pool->Latest();
    REQUIRE(restored);
-   CHECK(restored.grant().ticket.slot==ticket.slot);
-   CHECK(restored.grant().ticket.generation!=ticket.generation);
+   CHECK(restored.grant().ticket.slot == ticket.slot);
+   CHECK(restored.grant().ticket.generation != ticket.generation);
   }
  }
 }
@@ -1929,7 +1947,7 @@ TEST_CASE("Display damage transfers preserve complete pixels in both physical de
  const auto publish = [&](bool changed) {
   producer.Bind();
   product.Publish(stream, 4U, 3U, [&](auto clean, auto overlay, auto execution) {
-   for (const auto plane : {clean, overlay}) {
+   for (const auto& plane : {clean, overlay}) {
     if (!plane.valid()) continue;
     const unsigned char base = plane.descriptor.kind == ImagePlaneKind::Clean ? 37U : 91U;
     REQUIRE(cuMemsetD2D8Async(plane.data, plane.descriptor.pitch_bytes, base, 16U, 3U, reinterpret_cast<CUstream>(execution)) == CUDA_SUCCESS);

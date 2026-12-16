@@ -18,34 +18,32 @@ namespace mmltk::backend::data::detail {
 namespace common_io = mmltk::common::io;
 namespace {
 void check_directory_name(const std::filesystem::path& path) {
- if (!path.has_filename() || path.native().contains('\0') ||
-     std::ranges::any_of(path,[](const auto& part){return part=="." || part=="..";}) ||
+ if (!path.has_filename() || path.native().contains('\0') || std::ranges::any_of(path, [](const auto& part) { return part == "." || part == ".."; }) ||
      (path.is_relative() && path.parent_path().has_parent_path()))
   throw std::invalid_argument("invalid directory-relative artifact path");
 }
-}
+}  // namespace
 int StagedArtifact::parent() const noexcept {
- if (bucket_.get()>=0) return bucket_.get();
- return directory_<0?AT_FDCWD:directory_;
+ if (bucket_.get() >= 0) return bucket_.get();
+ return directory_ < 0 ? AT_FDCWD : directory_;
 }
 StagedArtifact StagedArtifact::create(
  StorageReservationPool& destination, const std::filesystem::path& path, std::uint64_t promised, std::string_view description, std::string_view suffix, mode_t mode, int directory) {
  StagedArtifact result;
  result.mutation_ = std::make_unique<Mutation>();
  result.directory_ = directory;
- if (directory>=0) {
+ if (directory >= 0) {
   check_directory_name(path);
   if (suffix.contains('/') || suffix.contains('\0')) throw std::invalid_argument("invalid staged artifact suffix");
   if (path.is_absolute()) {
-   if (!common_io::same_staged_node(directory,AT_FDCWD,path.parent_path().c_str()))
-    throw std::runtime_error("staged artifact directory changed");
+   if (!common_io::same_staged_node(directory, AT_FDCWD, path.parent_path().c_str())) throw std::runtime_error("staged artifact directory changed");
   } else if (path.has_parent_path()) {
-   const auto bucket=path.parent_path();
-   result.bucket_=common_io::FileHandle(::openat(directory,bucket.c_str(),O_DIRECTORY|O_NOFOLLOW|O_RDONLY|O_CLOEXEC));
-   if (result.bucket_.get()<0) throw common_io::errno_error("cannot open staged artifact bucket",bucket.string());
+   const auto bucket = path.parent_path();
+   result.bucket_ = common_io::FileHandle(::openat(directory, bucket.c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC));
+   if (result.bucket_.get() < 0) throw common_io::errno_error("cannot open staged artifact bucket", bucket.string());
   }
  }
- result.temporary_ = (directory<0?path.string():path.filename().string()) + std::string(suffix);
+ result.temporary_ = (directory < 0 ? path.string() : path.filename().string()) + std::string(suffix);
  result.allocation_ = destination.reserve(promised, description);
  if (directory < 0)
   result.file_ = common_io::FileHandle::create_unique_output(result.temporary_, 0, mode);
@@ -75,11 +73,13 @@ StagedArtifact StagedArtifact::create(
  }
  // No allocating operation may intervene before cleanup owns the native name.
  result.cleanup_ = true;
- result.node_=common_io::StagedNode::capture(result.file_.get());
+ result.node_ = common_io::StagedNode::capture(result.file_.get());
  if (!result.node_.type) throw std::runtime_error("cannot identify staged artifact");
  if (directory >= 0 && mode != 0600 && ::fchmod(result.file_.get(), mode) != 0) throw common_io::errno_error("cannot set staged artifact mode");
- if (directory>=0 && path.has_parent_path()) result.path_=path.parent_path()/result.temporary_;
- else result.path_ = result.temporary_;
+ if (directory >= 0 && path.has_parent_path())
+  result.path_ = path.parent_path() / result.temporary_;
+ else
+  result.path_ = result.temporary_;
  return result;
 }
 StagedArtifact::StagedArtifact(StagedArtifact&& other) noexcept
@@ -87,7 +87,9 @@ StagedArtifact::StagedArtifact(StagedArtifact&& other) noexcept
       allocation_(std::move(other.allocation_)),
       path_(std::move(other.path_)),
       temporary_(std::move(other.temporary_)),
-      node_(other.node_), mapping_(std::move(other.mapping_)), sealed_(other.sealed_),
+      node_(other.node_),
+      mapping_(std::move(other.mapping_)),
+      sealed_(other.sealed_),
       cleanup_(std::exchange(other.cleanup_, false)),
       directory_(other.directory_),
       bucket_(std::move(other.bucket_)),
@@ -99,25 +101,25 @@ StagedArtifact& StagedArtifact::operator=(StagedArtifact&& other) noexcept {
   allocation_ = std::move(other.allocation_);
   path_ = std::move(other.path_);
   temporary_ = std::move(other.temporary_);
-  node_=other.node_; mapping_=std::move(other.mapping_); sealed_=other.sealed_;
+  node_ = other.node_;
+  mapping_ = std::move(other.mapping_);
+  sealed_ = other.sealed_;
   cleanup_ = std::exchange(other.cleanup_, false);
   directory_ = other.directory_;
-  bucket_=std::move(other.bucket_);
+  bucket_ = std::move(other.bucket_);
   file_ = std::move(other.file_);
  }
  return *this;
 }
 StagedArtifact::~StagedArtifact() { discard(); }
-bool StagedArtifact::unchanged() const noexcept {
- return (file_.get()>=0 || mapping_.mapped_bytes()) && node_.matches(parent(),temporary_.c_str());
-}
+bool StagedArtifact::unchanged() const noexcept { return (file_.get() >= 0 || mapping_.mapped_bytes()) && node_.matches(parent(), temporary_.c_str()); }
 void StagedArtifact::discard() noexcept {
  if (cleanup_ && unchanged()) {
-  (void)::unlinkat(parent(),temporary_.c_str(), 0);
+  (void)::unlinkat(parent(), temporary_.c_str(), 0);
   cleanup_ = false;
  }
- file_={};
- bucket_={};
+ file_ = {};
+ bucket_ = {};
  mapping_.unmap();
  allocation_.release();
 }
@@ -278,22 +280,22 @@ void StagedArtifact::reconcile() {
  const std::lock_guard lock(mutation_->mutex);
  (void)reconcile_locked();
 }
-void* StagedArtifact::map(std::size_t bytes,int protection,int flags) {
- if (file_.get()<0 || mapping_.mapped_bytes() || !bytes) throw std::logic_error("invalid staged mapping");
+void* StagedArtifact::map(std::size_t bytes, int protection, int flags) {
+ if (file_.get() < 0 || mapping_.mapped_bytes() || !bytes) throw std::logic_error("invalid staged mapping");
  reconcile();
  if (!unchanged()) throw std::runtime_error("staged artifact changed before mapping");
- auto* address=::mmap(nullptr,bytes,protection,flags,file_.get(),0);
- if (address==MAP_FAILED) throw common_io::errno_error("pin staged artifact",path_.string());
- mapping_.adopt(address,bytes);
- file_={};
+ auto* address = ::mmap(nullptr, bytes, protection, flags, file_.get(), 0);
+ if (address == MAP_FAILED) throw common_io::errno_error("pin staged artifact", path_.string());
+ mapping_.adopt(address, bytes);
+ file_ = {};
  return address;
 }
 void StagedArtifact::close() {
- if (file_.get()<0) return;
- sealed_=common_io::FileSnapshot::Read(file_.get(),path_);
+ if (file_.get() < 0) return;
+ sealed_ = common_io::FileSnapshot::Read(file_.get(), path_);
  // An inaccessible one-page VMA pins only the file object. No payload is
  // faulted in and construction descriptors retire even for sealed products.
- (void)map(1,PROT_NONE,MAP_PRIVATE);
+ (void)map(1, PROT_NONE, MAP_PRIVATE);
 }
 common_io::FileSnapshot StagedArtifact::sealed_snapshot() const {
  if (!sealed_ || !unchanged()) throw std::runtime_error("sealed artifact lost its original name");
@@ -308,16 +310,15 @@ void StagedArtifact::publish(const std::filesystem::path& destination, mmltk::co
  if (cancellation.requested()) throw std::runtime_error("dataset compilation cancelled");
  if (directory_ >= 0) {
   check_directory_name(destination);
-  const auto base=destination.parent_path();
-  if (base!=path_.parent_path() || (!base.empty() && !common_io::same_staged_node(parent(),directory_,base.c_str())))
-   throw std::runtime_error("staged artifact directory changed");
-  const auto name=destination.filename();
-  if (publication==Publication::DurableReplace && !overwrite) {
-   (void)common_io::commit_staged_path_atomically(temporary_,name,false,parent());
+  const auto base = destination.parent_path();
+  if (base != path_.parent_path() || (!base.empty() && !common_io::same_staged_node(parent(), directory_, base.c_str()))) throw std::runtime_error("staged artifact directory changed");
+  const auto name = destination.filename();
+  if (publication == Publication::DurableReplace && !overwrite) {
+   (void)common_io::commit_staged_path_atomically(temporary_, name, false, parent());
   } else {
-   if (publication==Publication::DurableReplace || !overwrite) throw std::logic_error("unsupported directory-relative replacement");
+   if (publication == Publication::DurableReplace || !overwrite) throw std::logic_error("unsupported directory-relative replacement");
    if (::renameat(parent(), temporary_.c_str(), parent(), name.c_str()) != 0) throw common_io::errno_error("cannot publish directory-relative staged artifact", destination.string());
-   if (publication==Publication::RenameAndSync && ::fsync(parent())) throw common_io::errno_error("fsync parent directory failed",base.string());
+   if (publication == Publication::RenameAndSync && ::fsync(parent())) throw common_io::errno_error("fsync parent directory failed", base.string());
   }
  } else if (publication == Publication::DurableReplace)
   common_io::publish_staged_path_atomically(path_, destination, overwrite);
@@ -326,8 +327,8 @@ void StagedArtifact::publish(const std::filesystem::path& destination, mmltk::co
   if (publication == Publication::RenameAndSync) common_io::sync_parent_directory(destination);
  }
  cleanup_ = false;
- file_={};
- bucket_={};
+ file_ = {};
+ bucket_ = {};
  if (sealed_) mapping_.unmap();
  allocation_.release();
 }

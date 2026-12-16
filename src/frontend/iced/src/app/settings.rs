@@ -98,13 +98,26 @@ impl App {
         }
         let request = crate::generated::SetupRequest {
             action,
-            revision: self.model.system_info.as_ref().map_or(0,|info| info.revision),
-            operation: self.model.system_info.as_ref().map_or(0,|info| info.operation),
+            revision: self
+                .model
+                .system_info
+                .as_ref()
+                .map_or(0, |info| info.revision),
+            operation: self
+                .model
+                .system_info
+                .as_ref()
+                .map_or(0, |info| info.operation),
         };
-        self.submit_intent(endpoint, |correlation| crate::generated::encode_settings_Setup(correlation,request));
+        self.submit_intent(endpoint, |correlation| {
+            crate::generated::encode_settings_Setup(correlation, request)
+        });
     }
 
-    pub(super) fn on_system_info(&mut self, message: crate::view::system_info::Message) -> Task<Message> {
+    pub(super) fn on_system_info(
+        &mut self,
+        message: crate::view::system_info::Message,
+    ) -> Task<Message> {
         use crate::view::system_info as info;
         if !self.settings.info_open() || self.status.open {
             return Task::none();
@@ -115,9 +128,12 @@ impl App {
                 return iced::widget::operation::focus(crate::view::status::INFO_ID);
             }
             info::Message::Setup(action) => self.request_setup(action),
-            info::Message::Edit(edit) => match info::apply(self.settings.state_mut(),edit) {
+            info::Message::Edit(edit) => match info::apply(self.settings.state_mut(), edit) {
                 Ok(schedule) => return self.handle_settings_schedule(schedule),
-                Err(detail) => self.model.report_error(crate::view_model::notices::Origin::Protocol,UiError::protocol(detail)),
+                Err(detail) => self.model.report_error(
+                    crate::view_model::notices::Origin::Protocol,
+                    UiError::protocol(detail),
+                ),
             },
         }
         Task::none()

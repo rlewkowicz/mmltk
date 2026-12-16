@@ -280,7 +280,7 @@ void test_current_recipe_malformed_values_and_historical_encodings_reject_atomic
 void test_ui_settings_round_trip() {
  SettingsViewStates states;
  auto [ui, train, validate, predict, annotate, export_state, explore] = mutable_settings_views(states);
- CHECK(train.request.source_transfer==mmltk::backend::data::SourceTransfer::Auto);
+ CHECK(train.request.source_transfer == mmltk::backend::data::SourceTransfer::Auto);
  CHECK(train.request.numa_node == -1);
  train.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  validate.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
@@ -317,8 +317,13 @@ void test_ui_settings_round_trip() {
  train.overwrite_compiled_dataset = true;
  train.compile_dimensions = true;
  train.compile_perceptual_downscale = true;
- train.compile_output={.format=mmltk::backend::data::CompileFormat::Tensor13,.backend=mmltk::backend::data::CompileBackend::RawRegion,
-   .shards=2,.destinations={"/dev/mmltk-nvme-a","/dev/mmltk-nvme-b"},.byte_budget=9876543210ULL};
+ train.compile_output = {
+  .format = mmltk::backend::data::CompileFormat::Tensor13,
+  .backend = mmltk::backend::data::CompileBackend::RawRegion,
+  .shards = 2,
+  .destinations = {"/dev/mmltk-nvme-a", "/dev/mmltk-nvme-b"},
+  .byte_budget = 9876543210ULL
+ };
  train.compile_resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinear;
  validate.request.compile_resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias;
  predict.request.resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias;
@@ -489,14 +494,14 @@ void test_ui_settings_round_trip() {
  apply_gui_settings(saved, loaded);
  REQUIRE((loaded.current_view == mmltk::controller::contracts::FeatureId::Annotate));
  REQUIRE((loaded_annotate.preset_name == "rf-detr-seg-medium"));
- CHECK(loaded_train.request.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
- CHECK(loaded_validate.request.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
+ CHECK(loaded_train.request.source_transfer == mmltk::backend::data::SourceTransfer::H2d);
+ CHECK(loaded_validate.request.source_transfer == mmltk::backend::data::SourceTransfer::H2d);
  CHECK(loaded_validate.request.numa_node == 3);
- CHECK(loaded_predict.request.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
+ CHECK(loaded_predict.request.source_transfer == mmltk::backend::data::SourceTransfer::H2d);
  CHECK(loaded_predict.request.numa_node == 2);
  CHECK(loaded_validate.request.compilation_mode == mmltk::backend::models::rfdetr::CompilationMode::kNone);
  CHECK(loaded_predict.request.compilation_mode == mmltk::backend::models::rfdetr::CompilationMode::kSelective);
- CHECK(loaded_explore.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
+ CHECK(loaded_explore.source_transfer == mmltk::backend::data::SourceTransfer::H2d);
  CHECK(loaded_explore.numa_node == 1);
  REQUIRE((loaded_train.request.train_compiled_path == "/tmp/train.bin"));
  REQUIRE((loaded_train.dataset_source_dir == "/tmp/dataset"));
@@ -504,7 +509,7 @@ void test_ui_settings_round_trip() {
  REQUIRE((loaded_train.overwrite_compiled_dataset));
  REQUIRE((loaded_train.compile_dimensions));
  CHECK(loaded_train.compile_perceptual_downscale);
- CHECK(loaded_train.compile_output==train.compile_output);
+ CHECK(loaded_train.compile_output == train.compile_output);
  CHECK(loaded_train.compile_resize_method == mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinear);
  CHECK(loaded_validate.request.compile_resize_method == mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias);
  CHECK(loaded_predict.request.resize_method == mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias);
@@ -1062,15 +1067,16 @@ void test_gui_json_persistence_enforces_reflected_field_policies() {
   for (std::size_t index = 0U; index <= mmltk::backend::models::rfdetr::kMaximumTrainingDevices; ++index) { ids.push_back(index); }
  }, false, false
   },
-  PersistenceCase{"transport must not wrap into the native experiment",[](nlohmann::json& document) {
-   auto& selection=document["workflows"]["train"]["training"];
-   selection["local_device_ids"]={0,1};
-   selection["worker_devices"]={0,0,1,1};
-   selection["transport"]=258;
-  },false,false},
-  PersistenceCase{"unregistered training transport",[](nlohmann::json& document) {
-   document["workflows"]["train"]["training"]["transport"]=4;
-  },false,false},
+  PersistenceCase{
+   "transport must not wrap into the native experiment",
+   [](nlohmann::json& document) {
+  auto& selection = document["workflows"]["train"]["training"];
+  selection["local_device_ids"] = {0, 1};
+  selection["worker_devices"] = {0, 0, 1, 1};
+  selection["transport"] = 258;
+ }, false, false
+  },
+  PersistenceCase{"unregistered training transport", [](nlohmann::json& document) { document["workflows"]["train"]["training"]["transport"] = 4; }, false, false},
   PersistenceCase{"container element conversion overflow", [](nlohmann::json& document) {
   document["workflows"]["train"]["training"]["local_device_ids"] = nlohmann::json::array({static_cast<std::uint64_t>(std::numeric_limits<int>::max()) + 1U});
  }, false, false},
@@ -1333,9 +1339,9 @@ void test_startup_transport_override_is_session_local_in_both_directions() {
   CHECK(persisted_state.workflows.train.request.deployment == build);
   mmltk::controller::SettingsSystem overridden;
   REQUIRE(overridden.Load(location, mmltk::backend::data::legacy_transfer(h2d)).applied());
-  const auto inspected=overridden.Setup({});
-  CHECK(inspected.source_override==mmltk::backend::data::legacy_transfer(h2d));
-  CHECK(inspected.saved_explore.source_transfer==persisted_state.workflows.explore.source_transfer);
+  const auto inspected = overridden.Setup({});
+  CHECK(inspected.source_override == mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(inspected.saved_explore.source_transfer == persisted_state.workflows.explore.source_transfer);
   const auto selected = overridden.snapshot().settings_state;
   build.calibration->source_transfer = mmltk::backend::data::legacy_transfer(h2d);
   CHECK(selected.workflows.train.request.deployment == build);
@@ -1454,93 +1460,93 @@ TEST_CASE("test_startup_transport_override_is_session_local_in_both_directions",
 TEST_CASE("test_explore_preview_candidate_is_atomic_and_persists_native_modes", "[gui][settings][explore]") { test_explore_preview_candidate_is_atomic_and_persists_native_modes(); }
 TEST_CASE("Historical loader choices migrate once without overriding current source intent", "[gui][settings][transport]") {
  using namespace mmltk::backend::data;
- for (const bool h2d:{true,false}) {
-  auto state=default_gui_settings_state();
-  auto saved=snapshot_gui_settings(state);
-  auto& workflows=saved.at("workflows");
-  auto old=[&](nlohmann::json& fields) {
+ for (const bool h2d : {true, false}) {
+  auto state = default_gui_settings_state();
+  auto saved = snapshot_gui_settings(state);
+  auto& workflows = saved.at("workflows");
+  auto old = [&](nlohmann::json& fields) {
    fields.erase("source_transfer");
    fields.erase("legacy_preference");
-   fields["h2d_dataloader"]=h2d;
+   fields["h2d_dataloader"] = h2d;
   };
-  for (const auto* name:{"train","validate","predict"}) old(workflows.at(name).at("execution"));
+  for (const auto* name : {"train", "validate", "predict"}) old(workflows.at(name).at("execution"));
   old(workflows.at("explore"));
-  apply_gui_settings(saved,state);
-  auto check=[&](const DataLoadingOptions& options) {
-   CHECK(options.source_transfer==SourceTransfer::Auto);
-   CHECK(options.legacy_preference==legacy_transfer(h2d));
-   CHECK(options.comparison()==legacy_transfer(h2d));
+  apply_gui_settings(saved, state);
+  auto check = [&](const DataLoadingOptions& options) {
+   CHECK(options.source_transfer == SourceTransfer::Auto);
+   CHECK(options.legacy_preference == legacy_transfer(h2d));
+   CHECK(options.comparison() == legacy_transfer(h2d));
   };
   check(state.workflows.train.request);
   check(state.workflows.validate.request);
   check(state.workflows.predict.request);
   check(state.workflows.explore);
-  const auto migrated=snapshot_gui_settings(state);
-  CHECK(migrated.dump().find("h2d_dataloader")==std::string::npos);
-  workflows.at("explore")["source_transfer"]=static_cast<int>(SourceTransfer::DmaRequired);
-  apply_gui_settings(saved,state);
-  CHECK(state.workflows.explore.source_transfer==SourceTransfer::DmaRequired);
-  workflows.at("explore")["legacy_preference"]=static_cast<int>(SourceTransfer::Auto);
-  CHECK_THROWS(apply_gui_settings(saved,state));
+  const auto migrated = snapshot_gui_settings(state);
+  CHECK(migrated.dump().find("h2d_dataloader") == std::string::npos);
+  workflows.at("explore")["source_transfer"] = static_cast<int>(SourceTransfer::DmaRequired);
+  apply_gui_settings(saved, state);
+  CHECK(state.workflows.explore.source_transfer == SourceTransfer::DmaRequired);
+  workflows.at("explore")["legacy_preference"] = static_cast<int>(SourceTransfer::Auto);
+  CHECK_THROWS(apply_gui_settings(saved, state));
  }
 }
-TEST_CASE("Capture confirmation rejects lost or replaced receipts and withdrawn presentation","[gui][settings][dma_settings]") {
+TEST_CASE("Capture confirmation rejects lost or replaced receipts and withdrawn presentation", "[gui][settings][dma_settings]") {
  using namespace mmltk::frameworks::gpu;
  mmltk::testsupport::ScopedTempDir root{"capture-receipt"};
  std::stop_source display;
  CaptureReceipt proof;
- proof.evidence.identity.route=DmaRoute::Desktop;
- proof.evidence.identity.graphics_session="original";
- const auto path=root.path()/"receipt";
- std::ofstream(path)<<"proof";
- proof.publication=mmltk::common::io::FileSnapshot::Read(path);
- CHECK_FALSE(proof.current({"changed",display.get_token()}));
+ proof.evidence.identity.route = DmaRoute::Desktop;
+ proof.evidence.identity.graphics_session = "original";
+ const auto path = root.path() / "receipt";
+ std::ofstream(path) << "proof";
+ proof.publication = mmltk::common::io::FileSnapshot::Read(path);
+ CHECK_FALSE(proof.current({"changed", display.get_token()}));
  std::filesystem::remove(path);
  CHECK_THROWS(proof.publication.RequireUnchanged(path));
- CHECK_FALSE(proof.current({"original",display.get_token()}));
- std::ofstream(path)<<"replacement";
+ CHECK_FALSE(proof.current({"original", display.get_token()}));
+ std::ofstream(path) << "replacement";
  CHECK_THROWS(proof.publication.RequireUnchanged(path));
- CHECK_FALSE(proof.current({"original",display.get_token()}));
+ CHECK_FALSE(proof.current({"original", display.get_token()}));
  display.request_stop();
- CHECK_FALSE(proof.current({"original",display.get_token()}));
+ CHECK_FALSE(proof.current({"original", display.get_token()}));
 }
-TEST_CASE("System Info never materializes a source or replays setup from a stale view","[gui][settings][dma_settings]") {
+TEST_CASE("System Info never materializes a source or replays setup from a stale view", "[gui][settings][dma_settings]") {
  using namespace mmltk::frameworks::gpu;
  mmltk::testsupport::ScopedTempDir root{"system-info"};
  std::promise<SystemInfo> completion;
  mmltk::controller::SettingsSystem settings{[&](mmltk::controller::SettingsSystem::event_type event) {
-  if (auto* setup=std::get_if<mmltk::controller::SetupChanged>(&event)) completion.set_value(std::move(setup->info));
+  if (auto* setup = std::get_if<mmltk::controller::SetupChanged>(&event)) completion.set_value(std::move(setup->info));
  }};
  REQUIRE(settings.Load(mmltk::controller::test_support::install_settings(root.path())).applied());
- const auto saved=settings.snapshot();
- const auto first=settings.Setup({});
- CHECK(first.phase==SetupPhase::Idle);
- CHECK(first.operation==0);
+ const auto saved = settings.snapshot();
+ const auto first = settings.Setup({});
+ CHECK(first.phase == SetupPhase::Idle);
+ CHECK(first.operation == 0);
  CHECK(first.devices.empty());
  CHECK(first.readers.empty());
- CHECK(first.slot_count==kDmaSlots);
- CHECK(first.slot_bytes==kDmaSlotBytes);
- const auto refreshed=settings.Setup({});
- CHECK(refreshed.revision>first.revision);
- CHECK_THROWS_AS(settings.Setup({SetupAction::Install,first.revision}), InvalidIntentError);
- CHECK_THROWS_AS(settings.Setup({SetupAction::Restore,first.revision}), InvalidIntentError);
- CHECK_THROWS_AS(settings.Setup({SetupAction::Cancel,refreshed.revision,1}), InvalidIntentError);
- CHECK_THROWS_AS(settings.Setup({SetupAction::Capture,refreshed.revision}), UnavailableError);
- const auto checking=settings.Setup({SetupAction::Check,refreshed.revision});
- CHECK(checking.phase==SetupPhase::Checking);
- const auto failed=completion.get_future().get();
- CHECK(failed.phase==SetupPhase::Failed);
- CHECK(failed.operation==checking.operation);
- CHECK(failed.revision>checking.revision);
+ CHECK(first.slot_count == kDmaSlots);
+ CHECK(first.slot_bytes == kDmaSlotBytes);
+ const auto refreshed = settings.Setup({});
+ CHECK(refreshed.revision > first.revision);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Install, first.revision}), InvalidIntentError);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Restore, first.revision}), InvalidIntentError);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Cancel, refreshed.revision, 1}), InvalidIntentError);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Capture, refreshed.revision}), UnavailableError);
+ const auto checking = settings.Setup({SetupAction::Check, refreshed.revision});
+ CHECK(checking.phase == SetupPhase::Checking);
+ const auto failed = completion.get_future().get();
+ CHECK(failed.phase == SetupPhase::Failed);
+ CHECK(failed.operation == checking.operation);
+ CHECK(failed.revision > checking.revision);
  CHECK_FALSE(failed.detail.empty());
- const auto reopen=settings.Setup({});
- CHECK(reopen.phase==failed.phase);
- CHECK(reopen.operation==failed.operation);
+ const auto reopen = settings.Setup({});
+ CHECK(reopen.phase == failed.phase);
+ CHECK(reopen.operation == failed.operation);
  CHECK(reopen.readers.empty());
- CHECK(settings.snapshot()==saved);
+ CHECK(settings.snapshot() == saved);
  settings.StopSetup();
  settings.JoinSetup();
- CHECK_THROWS_AS(settings.Setup({}),UnavailableError);
+ CHECK_THROWS_AS(settings.Setup({}), UnavailableError);
 }
 TEST_CASE("Explore labels and inherited loading preferences survive durable updates", "[gui][settings][explore][dma_settings]") {
  mmltk::testsupport::ScopedTempDir root{"explore-persisted-controls"};
@@ -1553,7 +1559,8 @@ TEST_CASE("Explore labels and inherited loading preferences survive durable upda
  for (const bool labels : {false, true}) {
   SettingsUpdateRequest edit;
   edit.updates = {
-   {.path = "workflows.explore.show_labels", .value = Value{labels}}, {.path = "workflows.explore.source_transfer", .value = Value{static_cast<std::int64_t>(mmltk::backend::data::SourceTransfer::GdrCopy)}},
+   {.path = "workflows.explore.show_labels", .value = Value{labels}},
+   {.path = "workflows.explore.source_transfer", .value = Value{static_cast<std::int64_t>(mmltk::backend::data::SourceTransfer::GdrCopy)}},
    {.path = "workflows.explore.numa_node", .value = Value{std::int64_t{2}}}
   };
   const auto changed = settings.Update(std::move(edit));
@@ -1581,7 +1588,7 @@ TEST_CASE("Explore missing keys retain defaults and invalid labels reject the wh
  auto state = default_gui_settings_state();
  REQUIRE(load_settings(path, state));
  CHECK(state.workflows.explore.show_labels);
- CHECK(state.workflows.explore.source_transfer==mmltk::backend::data::SourceTransfer::Auto);
+ CHECK(state.workflows.explore.source_transfer == mmltk::backend::data::SourceTransfer::Auto);
  CHECK(state.workflows.explore.numa_node == -1);
  CHECK(state.workflows.explore.grid_width == 7);
  state.workflows.explore.show_labels = false;
@@ -1626,12 +1633,12 @@ TEST_CASE("checkpoint restore preserves output policy and installs explicit inhe
    request.output_dir = "/saved/old-output";
    request.from_scratch = true;
    request.encoder_weights_path = "/removed/base.safetensors";
-   request.device_ids={0,1};
-   request.worker_devices={0,0,1,1};
-   request.batch_size=8;
-   request.workers=4;
-   request.transport=mmltk::backend::models::rfdetr::TrainingTransport::VulkanTransfer;
-   request.worker_plan={{0,4,0,1,0,0,"GPU-A","0"},{1,4,0,1,0,1,"GPU-A","1"},{2,4,1,1,1,0,"GPU-B","2"},{3,4,1,1,1,1,"GPU-B","3"}};
+   request.device_ids = {0, 1};
+   request.worker_devices = {0, 0, 1, 1};
+   request.batch_size = 8;
+   request.workers = 4;
+   request.transport = mmltk::backend::models::rfdetr::TrainingTransport::VulkanTransfer;
+   request.worker_plan = {{0, 4, 0, 1, 0, 0, "GPU-A", "0"}, {1, 4, 0, 1, 0, 1, "GPU-A", "1"}, {2, 4, 1, 1, 1, 0, "GPU-B", "2"}, {3, 4, 1, 1, 1, 1, "GPU-B", "3"}};
    settings.RestoreTrainingCheckpoint(request, "/saved/checkpoint.pt");
    const auto verify = [&](const auto& snapshot) {
     const auto& train = snapshot.settings_state.workflows.train;
@@ -1640,9 +1647,9 @@ TEST_CASE("checkpoint restore preserves output policy and installs explicit inhe
     CHECK(train.request.encoder_weights_path.empty());
     CHECK(train.request.class_layout_path.empty());
     CHECK(train.request.resume_path == "/saved/checkpoint.pt");
-    CHECK(train.request.worker_plan==request.worker_plan);
-    CHECK(train.request.worker_devices==request.worker_devices);
-    CHECK(train.request.transport==request.transport);
+    CHECK(train.request.worker_plan == request.worker_plan);
+    CHECK(train.request.worker_devices == request.worker_devices);
+    CHECK(train.request.transport == request.transport);
     CHECK(train.request.weights_path == "/saved/checkpoint.pt");
     CHECK(train.request.train_compiled_path == request.train_compiled_path);
     CHECK(train.request.val_compiled_path == request.val_compiled_path);
@@ -2202,7 +2209,7 @@ TEST_CASE("Named Live profiles restore only Live settings and reject invalid rec
  setup.source = live::LiveSource::VideoDevice;
  setup.video_device_path = "/dev/video7";
  REQUIRE(setup.capture_regions.empty());
- setup.capture_regions = {{0,-80},{-400,0},{400,0}};
+ setup.capture_regions = {{0, -80}, {-400, 0}, {400, 0}};
  setup.policy.classes = {{{7, {"scope"}}, .35F, 1, 2}};
  const live::LiveSpatialBinding binding{setup.source, {9, 3}, {640, 480}, {0, 0, 432, 432}};
  setup.policy.regions = {{{1}, live::LiveRuleKind::Allowed, true, setup.policy.classes[0].key, binding, {10, 10, 300, 300}, true}};

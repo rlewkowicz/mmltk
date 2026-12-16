@@ -37,17 +37,17 @@ namespace sys = mmltk::common::system;
 using tools::testing::require;
 void video_driver_recovery() {
  sys::CapturePlacementRequest request{};
- request.usb={5,0,1,true};
- require(sys::capture_reply_descriptors(request)==2,"Enter retains two migration descriptors",__LINE__);
- request.operation=sys::CapturePlacementOperation::Ready;
- require(sys::capture_reply_descriptors(request)==1,"kernel readiness owns one session",__LINE__);
- for (const auto role:sys::capture_writer_roles) {
-  request.role=role;
-  require(!sys::capture_reply_descriptors(request),"writers cannot receive a kernel session",__LINE__);
+ request.usb = {5, 0, 1, true};
+ require(sys::capture_reply_descriptors(request) == 2, "Enter retains two migration descriptors", __LINE__);
+ request.operation = sys::CapturePlacementOperation::Ready;
+ require(sys::capture_reply_descriptors(request) == 1, "kernel readiness owns one session", __LINE__);
+ for (const auto role : sys::capture_writer_roles) {
+  request.role = role;
+  require(!sys::capture_reply_descriptors(request), "writers cannot receive a kernel session", __LINE__);
  }
- request.role=sys::CaptureWorkerRole::Readiness;
- request.usb.kernel_session=false;
- require(!sys::capture_reply_descriptors(request),"legacy readiness receives no session",__LINE__);
+ request.role = sys::CaptureWorkerRole::Readiness;
+ request.usb.kernel_session = false;
+ require(!sys::capture_reply_descriptors(request), "legacy readiness receives no session", __LINE__);
  tools::TemporaryDirectory fixture("mmltk-video-recovery-");
  const auto usb = fixture.path() / "usb", uvc = fixture.path() / "uvcvideo", alsa = fixture.path() / "snd-usb-audio";
  const std::array interfaces{usb / "video-control", usb / "video-stream"};
@@ -139,44 +139,45 @@ void partial_and_conflict() {
  require(tools::capture_rt::CaptureRun::settle(custody_path) && sys::read_kernel_value(first) == "powersave", "competing IRQ owner refused before mutation with settled custody", __LINE__);
  {
   using tools::capture_rt::CaptureRun;
-  for (bool unstarted : {false,true}) {
-   auto original=CaptureRun::create(custody_path);
+  for (bool unstarted : {false, true}) {
+   auto original = CaptureRun::create(custody_path);
    {
     CaptureRun run(custody_path);
-    const auto code=tools::capture_rt::settle_capture_reservation(run,[&] {
+    const auto code = tools::capture_rt::settle_capture_reservation(run, [&] {
      if (unstarted) run.admission_refused();
      return sys::capture_admission_unavailable_exit;
-    },[]{});
-    require(code==sys::capture_admission_unavailable_exit,"child status preserved",__LINE__);
+    }, [] {});
+    require(code == sys::capture_admission_unavailable_exit, "child status preserved", __LINE__);
    }
    bool retry{};
-   require(CaptureRun::settle(custody_path,original,&retry) && retry==unstarted,"only a restored pre-fork refusal permits fallback",__LINE__);
+   require(CaptureRun::settle(custody_path, original, &retry) && retry == unstarted, "only a restored pre-fork refusal permits fallback", __LINE__);
   }
-  for (std::string_view fault:{"replaced","removed","cancelled","unknown","missing","restoration"}) {
-   auto original=CaptureRun::create(custody_path);
+  for (std::string_view fault : {"replaced", "removed", "cancelled", "unknown", "missing", "restoration"}) {
+   auto original = CaptureRun::create(custody_path);
    {
     CaptureRun run(custody_path);
     run.admission_refused();
-    run.complete(fault!="restoration");
+    run.complete(fault != "restoration");
    }
-   if (fault=="removed" || fault=="replaced") std::filesystem::remove(custody_path);
-   if (fault=="replaced") {
+   if (fault == "removed" || fault == "replaced") std::filesystem::remove(custody_path);
+   if (fault == "replaced") {
     CaptureRun::create(custody_path);
     CaptureRun replacement(custody_path);
     replacement.admission_refused();
     replacement.complete(true);
-   } else if (fault=="missing") {
-    require(::ftruncate(original.get(),1)==0,"remove cancellation byte",__LINE__);
-   } else if (fault=="unknown" || fault=="cancelled") {
-    require(::pwrite(original.get(),fault=="unknown"?"?":"C",1,1)==1,"set cancellation byte",__LINE__);
+   } else if (fault == "missing") {
+    require(::ftruncate(original.get(), 1) == 0, "remove cancellation byte", __LINE__);
+   } else if (fault == "unknown" || fault == "cancelled") {
+    require(::pwrite(original.get(), fault == "unknown" ? "?" : "C", 1, 1) == 1, "set cancellation byte", __LINE__);
    }
-   bool retry=true;
-   const auto settle=[&] { return CaptureRun::settle(custody_path,original,&retry); };
-   if (fault=="restoration") tools::testing::throws(settle,"without successful host restoration");
-   else static_cast<void>(settle());
-   require(!retry,"uncertain or cancelled custody cannot launch again",__LINE__);
-   if (fault=="replaced" || fault=="restoration")
-    require(std::filesystem::exists(custody_path),"replacement or failed restoration preserved",__LINE__);
+   bool retry = true;
+   const auto settle = [&] { return CaptureRun::settle(custody_path, original, &retry); };
+   if (fault == "restoration")
+    tools::testing::throws(settle, "without successful host restoration");
+   else
+    static_cast<void>(settle());
+   require(!retry, "uncertain or cancelled custody cannot launch again", __LINE__);
+   if (fault == "replaced" || fault == "restoration") require(std::filesystem::exists(custody_path), "replacement or failed restoration preserved", __LINE__);
    std::filesystem::remove(custody_path);
   }
   sys::CaptureHostSettings owned;
@@ -424,7 +425,7 @@ struct FixtureWorker {
   request.locked_bytes = sizeof(request);
   sys::CapturePacketDescriptors received;
   const auto reply = exchange({}, received);
-  require(received.count==(reply.cpu<0?0:sys::capture_reply_descriptors(request)),"exact Ready descriptor count",__LINE__);
+  require(received.count == (reply.cpu < 0 ? 0 : sys::capture_reply_descriptors(request)), "exact Ready descriptor count", __LINE__);
   if (expected_refusal.empty())
    require(reply.cpu == cpu, reply.error.data(), __LINE__);
   else
@@ -1204,35 +1205,35 @@ void comparison_evidence() {
   require(historical.size() == 5 && std::ranges::all_of(historical, [](const auto& sample) { return sample.is_null(); }), "explicit historical endpoint absence", __LINE__);
  }
  {
-  const json route={{"known",true},{"changed",false},{"pitch",1920}};
+  const json route = {{"known", true}, {"changed", false}, {"pitch", 1920}};
   json report;
-  auto& control=report["retained_reader"]={{"complete",true},{"pixel_error",""},{"stage","retained-reader"},{"capture_route",route}};
-  auto& source=control["native"]["source_to_display"]={{"overflow",false},{"stale",0},{"duplicates",0},{"invalid_clocks",0}};
-  auto& rows=source["operation_evidence"]=json::array();
-  for (const std::string name:{"direct_sample","final_output","exclusive_edit"}) {
-   const auto id=rows.size()+1;
-   auto ops=json::array();
-   for (const auto kind:{"snapshot","in_place","restore","output"}) {
-    if (name=="direct_sample" || (name=="final_output")!=(std::string_view(kind)=="output")) continue;
-    const auto begin=100+ops.size()*100;
-    ops.push_back({{"kind",kind},{"gpu_ns",10},{"wall_ns",15},{"read_bytes",21},{"write_bytes",9},{"begin_ns",begin},{"end_ns",begin+15}});
+  auto& control = report["retained_reader"] = {{"complete", true}, {"pixel_error", ""}, {"stage", "retained-reader"}, {"capture_route", route}};
+  auto& source = control["native"]["source_to_display"] = {{"overflow", false}, {"stale", 0}, {"duplicates", 0}, {"invalid_clocks", 0}};
+  auto& rows = source["operation_evidence"] = json::array();
+  for (const std::string name : {"direct_sample", "final_output", "exclusive_edit"}) {
+   const auto id = rows.size() + 1;
+   auto ops = json::array();
+   for (const auto kind : {"snapshot", "in_place", "restore", "output"}) {
+    if (name == "direct_sample" || (name == "final_output") != (std::string_view(kind) == "output")) continue;
+    const auto begin = 100 + ops.size() * 100;
+    ops.push_back({{"kind", kind}, {"gpu_ns", 10}, {"wall_ns", 15}, {"read_bytes", 21}, {"write_bytes", 9}, {"begin_ns", begin}, {"end_ns", begin + 15}});
    }
-   rows.push_back({{"complete",true},{"pixels_verified",true},{"independent",true},{"route",name},{"session",9},
-    {"ordinal",id},{"revision",id},{"publication",id},{"transfer",id},{"allocation",5},{"charged_bytes",11059200},
-    {"release_ns",250},{"operations",ops}});
+   rows.push_back(
+    {{"complete", true}, {"pixels_verified", true}, {"independent", true}, {"route", name}, {"session", 9}, {"ordinal", id}, {"revision", id}, {"publication", id}, {"transfer", id}, {"allocation", 5},
+     {"charged_bytes", 11059200}, {"release_ns", 250}, {"operations", ops}});
   }
-  const auto require_control=[&]{rt::require_retained_reader(report,route);};
+  const auto require_control = [&] { rt::require_retained_reader(report, route); };
   require_control();
-  rows[2]["operations"][2]["gpu_ns"]=nullptr;
-  rejected(2,require_control);
-  rows[2]["operations"][2]["gpu_ns"]=10;
-  rows[2]["publication"]=2;
-  rejected(2,require_control);
-  rows[2]["publication"]=3;
-  rows[2]["pixels_verified"]=false;
-  rejected(2,require_control);
-  rows.erase(rows.begin()+2);
-  rejected(2,require_control);
+  rows[2]["operations"][2]["gpu_ns"] = nullptr;
+  rejected(2, require_control);
+  rows[2]["operations"][2]["gpu_ns"] = 10;
+  rows[2]["publication"] = 2;
+  rejected(2, require_control);
+  rows[2]["publication"] = 3;
+  rows[2]["pixels_verified"] = false;
+  rejected(2, require_control);
+  rows.erase(rows.begin() + 2);
+  rejected(2, require_control);
  }
  using Stage = mmltk::acceptance::wayland::WorkloadStage;
  for (const bool dma : {false, true}) {
@@ -1265,11 +1266,13 @@ void comparison_evidence() {
   }
   const auto used = dma ? "screen_dma_d2d" : "screen_shm_h2d", other = dma ? "screen_shm_h2d" : "screen_dma_d2d";
   const json copies = {{used, {{"bytes", 5400}, {"rectangles", 3}, {"mean_active_bytes_per_copy", 1800}}}, {other, {{"bytes", 0}, {"rectangles", 0}, {"mean_active_bytes_per_copy", nullptr}}}};
-  const json layout={{"dma",dma},{"spa_video_format",8},{"modifier",mode.at("modifier")},{"planes",1},{"offsets",{0,0,0,0}},
-   {"strides",{5120,0,0,0}},{"visible",{0,0,1280,720}},{"buffer_extent",{1280,720}},{"color",{0,0,0,0}},
-   {"transform",0},{"bytes_per_pixel",4},{"bgr",true}};
-  const json window = {{"screen_source", {{"begin", mode}, {"end", mode}}}, {"native", {{"copies", copies}}},
-    {"capture_route",{{"known",true},{"changed",false},{"rate",mode.at("rate")},{"layout",layout}}}};
+  const json layout = {
+   {"dma", dma}, {"spa_video_format", 8}, {"modifier", mode.at("modifier")}, {"planes", 1}, {"offsets", {0, 0, 0, 0}}, {"strides", {5120, 0, 0, 0}}, {"visible", {0, 0, 1280, 720}},
+   {"buffer_extent", {1280, 720}}, {"color", {0, 0, 0, 0}}, {"transform", 0}, {"bytes_per_pixel", 4}, {"bgr", true}
+  };
+  const json window = {
+   {"screen_source", {{"begin", mode}, {"end", mode}}}, {"native", {{"copies", copies}}}, {"capture_route", {{"known", true}, {"changed", false}, {"rate", mode.at("rate")}, {"layout", layout}}}
+  };
   json historical = window;
   historical["native"] = nullptr;
   for (const auto stage : {Stage::Preview, Stage::Analysis, Stage::Held}) {
@@ -1277,26 +1280,26 @@ void comparison_evidence() {
    require(family && *family == used && historical.at("native").is_null(), "selected physical family and unavailable historical metrics", __LINE__);
   }
   if (dma) {
-   auto direct=window;
-   direct["capture_route"].update({{"desktop","DesktopVramDma"},{"verified",true},{"qualification_run",false}});
-   auto& operations=direct["native"]["copies"];
-   operations["desktop_conversion"]=copies.at(used);
-   operations[used]=copies.at(other);
-   const auto selected=rt::compare_screen_window(Stage::Analysis,fixture,window,direct);
-   require(selected && *selected=="desktop_conversion","direct conversion does not imply a screen copy",__LINE__);
-   direct["capture_route"]["layout"]["strides"][0]=5152;
-   rejected(3,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
-   direct["capture_route"]["layout"]["strides"][0]=0;
-   rejected(2,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
-   direct["capture_route"]["layout"]=layout;
-   operations[used]=copies.at(used);
-   rejected(3,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
-   operations[used]=copies.at(other);
-   direct["capture_route"]["changed"]=true;
-   rejected(2,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
-   direct["capture_route"]["changed"]=false;
-   direct["capture_route"]["desktop"]="PipeWire";
-   rejected(2,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
+   auto direct = window;
+   direct["capture_route"].update({{"desktop", "DesktopVramDma"}, {"verified", true}, {"qualification_run", false}});
+   auto& operations = direct["native"]["copies"];
+   operations["desktop_conversion"] = copies.at(used);
+   operations[used] = copies.at(other);
+   const auto selected = rt::compare_screen_window(Stage::Analysis, fixture, window, direct);
+   require(selected && *selected == "desktop_conversion", "direct conversion does not imply a screen copy", __LINE__);
+   direct["capture_route"]["layout"]["strides"][0] = 5152;
+   rejected(3, [&] { rt::compare_screen_window(Stage::Analysis, fixture, window, direct); });
+   direct["capture_route"]["layout"]["strides"][0] = 0;
+   rejected(2, [&] { rt::compare_screen_window(Stage::Analysis, fixture, window, direct); });
+   direct["capture_route"]["layout"] = layout;
+   operations[used] = copies.at(used);
+   rejected(3, [&] { rt::compare_screen_window(Stage::Analysis, fixture, window, direct); });
+   operations[used] = copies.at(other);
+   direct["capture_route"]["changed"] = true;
+   rejected(2, [&] { rt::compare_screen_window(Stage::Analysis, fixture, window, direct); });
+   direct["capture_route"]["changed"] = false;
+   direct["capture_route"]["desktop"] = "PipeWire";
+   rejected(2, [&] { rt::compare_screen_window(Stage::Analysis, fixture, window, direct); });
   }
   rejected(1, [&] { rt::compare_screen_window(Stage::Analysis, fixture, historical, historical); });
   rejected(2, [&] { rt::compare_screen_window(Stage::Preview, fixture, historical, historical); });
@@ -1445,22 +1448,22 @@ void comparison_evidence() {
  json packages;
  require(!rt::compare_usb_treatment(runs(1), usb_route, different, validations, packages) && !rt::compare_usb_treatment(runs(2), usb_route, different, validations, packages),
   "stable distinct packages retain comparison evidence separately from route qualification", __LINE__);
- json population{{"unique_sources",3U},{"unique_origin_stamps",0U},{"overflow",false}};
- json completed{{"frames",3U},{"request_timing_complete",true},{"drops",0U},{"corrupt",0U},{"overflow",false},
-  {"matched_sources",3U},{"arrival_sources",3U},{"invalid_request_boundaries",0U},{"duplicate_requests",0U},{"foreign_requests",0U},
-  {"writer_bytes",18662400U},{"negotiated_frame_bytes",6220800U},
-  {"first_wire_byte_ns",nullptr},{"wire_to_first_request_completion_ns",nullptr},{"card_buffering_ns",nullptr},
-  {"missing_request_boundaries",0U},{"uvc_device_clock",{{"overflow",false}}},{"frame_payload_bytes",6220800U},
-  {"throughput_reference_ns",5529600U},{"first_participating_request_to_gpu_visible",{{"count",3U},{"p50_ns",5U},{"p95_ns",7U},{"p99_ns",7U},{"maximum_observed_ns",8U}}}};
- require(rt::complete_usb_transfer(completed,population),"complete USB request and GPU visibility clocks",__LINE__);
- for (auto key:{"duplicate_requests","foreign_requests","invalid_request_boundaries","missing_request_boundaries",
-                "arrival_sources","matched_sources","writer_bytes","negotiated_frame_bytes"}) {
-  auto changed=completed;
-  changed[key]=1U;
-  require(!rt::complete_usb_transfer(changed,population),"unmatched request evidence cannot prove transfer",__LINE__);
+ json population{{"unique_sources", 3U}, {"unique_origin_stamps", 0U}, {"overflow", false}};
+ json completed{
+  {"frames", 3U}, {"request_timing_complete", true}, {"drops", 0U}, {"corrupt", 0U}, {"overflow", false}, {"matched_sources", 3U}, {"arrival_sources", 3U}, {"invalid_request_boundaries", 0U},
+  {"duplicate_requests", 0U}, {"foreign_requests", 0U}, {"writer_bytes", 18662400U}, {"negotiated_frame_bytes", 6220800U}, {"first_wire_byte_ns", nullptr},
+  {"wire_to_first_request_completion_ns", nullptr}, {"card_buffering_ns", nullptr}, {"missing_request_boundaries", 0U}, {"uvc_device_clock", {{"overflow", false}}}, {"frame_payload_bytes", 6220800U},
+  {"throughput_reference_ns", 5529600U}, {"first_participating_request_to_gpu_visible", {{"count", 3U}, {"p50_ns", 5U}, {"p95_ns", 7U}, {"p99_ns", 7U}, {"maximum_observed_ns", 8U}}}
+ };
+ require(rt::complete_usb_transfer(completed, population), "complete USB request and GPU visibility clocks", __LINE__);
+ for (auto key :
+  {"duplicate_requests", "foreign_requests", "invalid_request_boundaries", "missing_request_boundaries", "arrival_sources", "matched_sources", "writer_bytes", "negotiated_frame_bytes"}) {
+  auto changed = completed;
+  changed[key] = 1U;
+  require(!rt::complete_usb_transfer(changed, population), "unmatched request evidence cannot prove transfer", __LINE__);
  }
- population["unique_sources"]=4U;
- require(!rt::complete_usb_transfer(completed,population),"independent source population is authoritative",__LINE__);
+ population["unique_sources"] = 4U;
+ require(!rt::complete_usb_transfer(completed, population), "independent source population is authoritative", __LINE__);
  json overlap;
  require(rt::usb_overlap(overlap).is_null(), "absent USB timing is unavailable", __LINE__);
  for (const auto metric : {"write_before_final_request", "physical_completion_before_final_request"}) overlap[metric] = {{"count", 5u}, {"positive", 0u}, {"overflow", false}};

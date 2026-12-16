@@ -28,22 +28,24 @@ inline detail::TrainingContinuationValues continuation_values(const TrainRequest
 }
 // Keep the complete event, parameter and tensor inventory. Only the
 // numeric tolerance differs between exact restoration and repartition.
-inline void compare_checkpoint_archive(torch::serialize::InputArchive& left,torch::serialize::InputArchive& right,
- std::function_ref<void(const std::string&,const torch::Tensor&,const torch::Tensor&)> compare,const std::string& path={}) {
- if (left.keys()!=right.keys()) throw std::runtime_error("archive inventory differs at "+path);
- for (const auto& key:left.keys()) {
-  const auto name=path+"/"+key;
-  torch::serialize::InputArchive a,b;
-  if (left.try_read(key,a)) {
-   if (!right.try_read(key,b)) throw std::runtime_error("missing nested archive at "+name);
-   compare_checkpoint_archive(a,b,compare,name);
+inline void compare_checkpoint_archive(torch::serialize::InputArchive& left, torch::serialize::InputArchive& right,
+ std::function_ref<void(const std::string&, const torch::Tensor&, const torch::Tensor&)> compare, const std::string& path = {}) {
+ if (left.keys() != right.keys()) throw std::runtime_error("archive inventory differs at " + path);
+ for (const auto& key : left.keys()) {
+  const auto name = path + "/" + key;
+  torch::serialize::InputArchive a, b;
+  if (left.try_read(key, a)) {
+   if (!right.try_read(key, b)) throw std::runtime_error("missing nested archive at " + name);
+   compare_checkpoint_archive(a, b, compare, name);
    continue;
   }
-  c10::IValue first,second;
-  left.read(key,first);
-  right.read(key,second);
-  if (first.isTensor() && second.isTensor()) compare(name,first.toTensor(),second.toTensor());
-  else if (first.isTensor() || second.isTensor() || !(first==second)) throw std::runtime_error("archive scalar differs at "+name);
+  c10::IValue first, second;
+  left.read(key, first);
+  right.read(key, second);
+  if (first.isTensor() && second.isTensor())
+   compare(name, first.toTensor(), second.toTensor());
+  else if (first.isTensor() || second.isTensor() || !(first == second))
+   throw std::runtime_error("archive scalar differs at " + name);
  }
 }
 // Preserve nested optimizer/state archives while changing one top-level fact.

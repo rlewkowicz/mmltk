@@ -75,7 +75,7 @@ public:
        cv2(layer_norm ? register_module("cv2", ConvX((2 + num_blocks) * c_, c2, 1, 1, 1, true)) : ConvX(nullptr)),
        m(register_module("m", torch::nn::ModuleList())) {
   // A BN-bearing stage registers children in forward order for neutral ranks.
-  if (!layer_norm) cv2=register_module("cv2",ConvX((2+num_blocks)*c_,c2,1,1,1,false));
+  if (!layer_norm) cv2 = register_module("cv2", ConvX((2 + num_blocks) * c_, c2, 1, 1, 1, false));
   for (int64_t index = 0; index < num_blocks; ++index) { m->push_back(Bottleneck(c_, c_, false, 1, layer_norm)); }
  }
  torch::Tensor forward(const torch::Tensor& x) {
