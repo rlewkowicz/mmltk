@@ -33,6 +33,8 @@ mutation remains with the owner.
 | Foreground source routing, workspace admission, and graphics connection lifetime | Presentation system |
 | Navigation, drafts, modal visibility, scroll, selection, and typed event reduction | Rust presentation model and the component owning each UI fact |
 | Widgets, view transforms, styling, image metadata interpretation, and retained redraw images | Owning Rust/Iced components |
+| DMA setup progress and read-only system facts | Native settings system |
+| Host authorization, package and boot integrity, and confirmed producer evidence | Scoped host helper |
 | Firefox process lifetime and Linux process registrations | Firefox process owner |
 | Persistent source storage per physical GPU, disjoint grants, clean cache and physical retirement across local workers | Native application or standalone CLI parent |
 | Final Vulkan display images, independent backing allocations, views, external timelines, browser sample storage, graphics queues, swapchain, compositor cadence, and Wayland presentation | Firefox graphics integration |
@@ -129,6 +131,12 @@ the last GPU read and returns it through the original stream. Same-device
 conversion writes the required destination once. Cross-device direct capture
 requires verified write-only publication and return.
 
+Ordinary selection prefers a verified route and preserves explicit comparison
+choices. Fallback is decided before admission. The producer owns evidence of
+the actual transfer and physical completion through the last consumer.
+Status inspection observes existing ownership. A changed session, package,
+device or mode requires matching current proof.
+
 Screen and camera use the full admitted source until the user configures
 crops. Explicit regions fit the source and receiver and have disjoint interiors.
 Editing previews the full source and pauses inference. Invalid saved layouts
@@ -137,7 +145,8 @@ restores full-source processing. Applying or cancelling a valid edit resumes
 processing on the same session and retains compatible engines.
 
 Live analyzes one complete source generation at a time and replaces waiting
-input with the newest ready generation. Every region uses the same configuration
+input with the newest ready generation. Source order and elapsed freshness
+are independent of display cadence. Every region uses the same configuration
 and source. Persistent execution prepares each final model input directly and
 joins results in source coordinates with duplicate suppression. GPU-triggered
 detection requires verified source visibility, complete inference and

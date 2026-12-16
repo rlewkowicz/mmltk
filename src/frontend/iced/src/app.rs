@@ -175,6 +175,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::FileDialog(message) => task = app.on_file_dialog(message),
         Message::Settings(message) => task = app.on_settings(message),
+        Message::SystemInfo(message) => task = app.on_system_info(message),
         Message::Status(message) => task = app.on_status(message),
         Message::Diagnostics(message) => app.diagnostics.update(message),
         Message::Integration(message) => {

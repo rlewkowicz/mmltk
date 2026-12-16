@@ -1,4 +1,7 @@
 #include "src/controller/services/tests/support/settings_test_fixture.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/common/io/file_digest.h"
+#include <stop_token>
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
@@ -1330,6 +1333,9 @@ void test_startup_transport_override_is_session_local_in_both_directions() {
   CHECK(persisted_state.workflows.train.request.deployment == build);
   mmltk::controller::SettingsSystem overridden;
   REQUIRE(overridden.Load(location, mmltk::backend::data::legacy_transfer(h2d)).applied());
+  const auto inspected=overridden.Setup({});
+  CHECK(inspected.source_override==mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(inspected.saved_explore.source_transfer==persisted_state.workflows.explore.source_transfer);
   const auto selected = overridden.snapshot().settings_state;
   build.calibration->source_transfer = mmltk::backend::data::legacy_transfer(h2d);
   CHECK(selected.workflows.train.request.deployment == build);
@@ -1478,7 +1484,94 @@ TEST_CASE("Historical loader choices migrate once without overriding current sou
   CHECK_THROWS(apply_gui_settings(saved,state));
  }
 }
-TEST_CASE("Explore labels and inherited loading preferences survive durable updates", "[gui][settings][explore]") {
+TEST_CASE("Capture confirmation rejects lost or replaced receipts and withdrawn presentation","[gui][settings][dma_settings]") {
+ using namespace mmltk::frameworks::gpu;
+ mmltk::testsupport::ScopedTempDir root{"capture-receipt"};
+ std::stop_source display;
+ CaptureReceipt proof;
+ proof.evidence.identity.route=DmaRoute::Desktop;
+ proof.evidence.identity.graphics_session="original";
+ const auto path=root.path()/"receipt";
+ std::ofstream(path)<<"proof";
+ proof.publication=mmltk::common::io::FileSnapshot::Read(path);
+ CHECK_FALSE(proof.current({"changed",display.get_token()}));
+ std::filesystem::remove(path);
+ CHECK_THROWS(proof.publication.RequireUnchanged(path));
+ CHECK_FALSE(proof.current({"original",display.get_token()}));
+ std::ofstream(path)<<"replacement";
+ CHECK_THROWS(proof.publication.RequireUnchanged(path));
+ CHECK_FALSE(proof.current({"original",display.get_token()}));
+ display.request_stop();
+ CHECK_FALSE(proof.current({"original",display.get_token()}));
+}
+TEST_CASE("Setup cancellation or a stop without an analyzed read cannot publish capture proof","[gui][settings][dma_settings]") {
+ using namespace mmltk::frameworks::gpu;
+ mmltk::testsupport::ScopedTempDir root{"capture-settlement"};
+ std::stop_source presentation;
+ std::promise<SystemInfo> completion;
+ const auto& memory=DeviceDmaSession::Application();
+ mmltk::controller::SettingsSystem settings{[&](mmltk::controller::SettingsSystem::event_type event) {
+  if (auto* setup=std::get_if<mmltk::controller::SetupChanged>(&event)) completion.set_value(std::move(setup->info));
+ },{},&memory,[&] { return CaptureGraphics{"current",presentation.get_token()}; }};
+ REQUIRE(settings.Load(mmltk::controller::test_support::install_settings(root.path())).applied());
+ const auto saved=settings.snapshot();
+ const auto armed=settings.Setup({SetupAction::Capture,settings.Setup({}).revision});
+ REQUIRE(armed.phase==SetupPhase::WaitingForCapture);
+ auto run=settings.BeginCapture();
+ REQUIRE(run);
+ CHECK_THROWS(settings.BeginCapture());
+ auto expected=SetupPhase::Cancelled;
+ SECTION("Explicit verification cancellation") {
+  static_cast<void>(settings.Setup({SetupAction::Cancel,armed.revision,armed.operation}));
+ }
+ SECTION("Presentation withdrawal") { presentation.request_stop(); }
+ SECTION("No eligible read") { expected=SetupPhase::Failed; run->retire(1,true); run->finish(true); }
+ const auto settled=completion.get_future().get();
+ CHECK(settled.phase==expected);
+ CHECK(settled.operation==armed.operation);
+ CHECK(settings.Setup({}).phase==expected);
+ CHECK_FALSE(settings.BeginCapture());
+ CHECK(settings.snapshot()==saved);
+}
+TEST_CASE("System Info never materializes a source or replays setup from a stale view","[gui][settings][dma_settings]") {
+ using namespace mmltk::frameworks::gpu;
+ mmltk::testsupport::ScopedTempDir root{"system-info"};
+ std::promise<SystemInfo> completion;
+ mmltk::controller::SettingsSystem settings{[&](mmltk::controller::SettingsSystem::event_type event) {
+  if (auto* setup=std::get_if<mmltk::controller::SetupChanged>(&event)) completion.set_value(std::move(setup->info));
+ }};
+ REQUIRE(settings.Load(mmltk::controller::test_support::install_settings(root.path())).applied());
+ const auto saved=settings.snapshot();
+ const auto first=settings.Setup({});
+ CHECK(first.phase==SetupPhase::Idle);
+ CHECK(first.operation==0);
+ CHECK(first.devices.empty());
+ CHECK(first.readers.empty());
+ CHECK(first.slot_count==kDmaSlots);
+ CHECK(first.slot_bytes==kDmaSlotBytes);
+ const auto refreshed=settings.Setup({});
+ CHECK(refreshed.revision>first.revision);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Install,first.revision}), InvalidIntentError);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Restore,first.revision}), InvalidIntentError);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Cancel,refreshed.revision,1}), InvalidIntentError);
+ CHECK_THROWS_AS(settings.Setup({SetupAction::Capture,refreshed.revision}), UnavailableError);
+ const auto checking=settings.Setup({SetupAction::Check,refreshed.revision});
+ CHECK(checking.phase==SetupPhase::Checking);
+ const auto failed=completion.get_future().get();
+ CHECK(failed.phase==SetupPhase::Failed);
+ CHECK(failed.operation==checking.operation);
+ CHECK(failed.revision>checking.revision);
+ CHECK_FALSE(failed.detail.empty());
+ const auto reopen=settings.Setup({});
+ CHECK(reopen.phase==failed.phase);
+ CHECK(reopen.operation==failed.operation);
+ CHECK(reopen.readers.empty());
+ CHECK(settings.snapshot()==saved);
+ settings.StopSetup();
+ settings.JoinSetup();
+ CHECK_THROWS_AS(settings.Setup({}),UnavailableError);
+}
+TEST_CASE("Explore labels and inherited loading preferences survive durable updates", "[gui][settings][explore][dma_settings]") {
  mmltk::testsupport::ScopedTempDir root{"explore-persisted-controls"};
  const auto path = root.path() / "gui.json";
  const SettingsLocation location{path.string()};

@@ -289,6 +289,21 @@ native terminal settles it: Completed/Cancelled show supplied detail/path;
 failure/refusal posts Status and collapses terminal body. Reservation releases
 through the shared transition. Late progress cannot revive work or undo cancellation.
 
+## System Info
+
+Open **System Info** beside **Settings** to inspect GPU UUIDs, kernel,
+driver, package, fixed source capacity, active transfers and Live facts.
+**Check** refreshes host and storage facts. A saved comparison preference,
+a launch override and the current reader route can differ. Starting batch
+distribution and admitted training placement are shown separately.
+
+Choose a workflow's loading route or Live camera, desktop and channel order
+while that workflow is editable. Setup progress has its own operation
+identity. Closing and reopening the panel or reconnecting refreshes
+status. Only an explicit action requests installation, verification or
+restoration. For requirements, cancellation and recovery, see
+[DMA setup](gpu-dma.md#install-and-use).
+
 ## Live capture and analysis
 
 Live defaults to **Screen**, **Source** frame rate and **Enable model**
@@ -317,17 +332,17 @@ prompt. The preview shows the whole monitor with its cursor hidden.
 Both sources open the same crop editor. The crop strip sits directly below the
 full-source preview and scrolls horizontally when its controls exceed the width.
 
-1. Capture starts with the saved layout, initially three 432 × 432 regions.
-   The center sits 50 px above the source center. The left and right crops each
-   overlap it by 32 px horizontally. Bounds clamp to the source and capture capacity.
+1. An empty saved layout uses the full source. Explicit rectangles keep
+   their order and signed offsets. Each must fit the source and receiver
+   with no overlapping interiors. A refusal preserves the draft for repair.
 2. Choose a numbered crop in the dropdown. Drag its interior, edge or corner,
    or enter whole pixels in **W**, **H**, **X** and **Y**. X and Y are offsets
    from the source center. **Center selected crop** preserves its size.
    **Reset to saved layout** restores the layout admitted for this session.
 3. Use **Add crop** or **Remove selected crop** to change the number of regions.
-   Removing the last one leaves an empty local draft. Its geometry fields,
-   handles and Apply action disappear. Add a crop to continue, or choose
-   **Discard draft** in the dropdown to resume the committed layout.
+   Removing the last one selects full source. Geometry fields and handles
+   disappear. Apply that choice when it fits, add a crop or choose
+   **Discard draft** to resume the committed layout.
 4. **Apply and save** commits the complete valid layout and resumes processing.
    **Edit crops** pauses analysis and shows the full source again.
    **Undo previous crop layout** restores the last changed layout once. A source

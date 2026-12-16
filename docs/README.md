@@ -32,7 +32,7 @@
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
 | [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |
 | [GPU execution](gpu-execution.md) | Devices, evaluation readback, [camera transports](gpu-execution.md#live-camera-input), screen ingress, [Live timing](gpu-execution.md#live-timing), and [graphics handoffs](gpu-execution.md#shared-workspace-interoperability) |
-| [Disk and capture DMA](gpu-dma.md) | Platform probes, current transport choices, planned application integration, storage requirements, and recovery gotchas |
+| [Disk and capture DMA](gpu-dma.md) | System Info, enrollment, recovery, route qualification, tensor storage, throughput targets and training quality |
 
 ## Validation and operations
 

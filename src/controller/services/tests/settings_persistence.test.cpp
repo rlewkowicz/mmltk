@@ -45,6 +45,38 @@ void queue_failed_dark_mode_update(SettingsSystem& settings, const std::filesyst
  CHECK_THROWS_AS(settings.Update(std::move(request)), contracts::FailedError);
  CHECK_FALSE(settings.snapshot().settings_state.ui.dark_mode);
 }
+TEST_CASE("System Info selections persist independently of setup progress and reject unsupported clean channel order","[controller][settings][dma_settings]") {
+ using Value=frameworks::serialization::wire::FlatValue;
+ using namespace backend::media::capture;
+ using frameworks::gpu::SourceChannels;
+ using backend::data::SourceTransfer;
+ const mmltk::testsupport::ScopedTempDir root("dma-settings");
+ const auto location=install_settings(root.path());
+ SettingsSystem settings;
+ REQUIRE(settings.Load(location).applied());
+ const auto value=[](auto choice){return Value{static_cast<std::uint64_t>(choice)};};
+ contracts::SettingsUpdateRequest edit;
+ edit.updates={
+  {"workflows.explore.source_transfer",value(SourceTransfer::DmaRequired)},
+  {"workflows.live.capture_transport.camera",value(CaptureTransport::UsbVramDma)},
+  {"workflows.live.capture_transport.desktop",value(DesktopTransport::PipeWire)},
+  {"workflows.live.capture_transport.clean_order",value(SourceChannels::Rgb)}
+ };
+ const auto saved=settings.Update(edit);
+ CHECK(saved.settings_state.workflows.live.capture_transport==CaptureSelection{CaptureTransport::UsbVramDma,DesktopTransport::PipeWire,SourceChannels::Rgb});
+ for (const auto order:{SourceChannels::Yuv,SourceChannels::Scalar}) {
+  edit.updates.back().value=value(order);
+  CHECK_THROWS_AS(settings.Update(edit),contracts::InvalidIntentError);
+ }
+ SettingsSystem reopened;
+ REQUIRE(reopened.Load(location).applied());
+ CHECK(reopened.snapshot().settings_state==saved.settings_state);
+ const auto status=reopened.Setup({});
+ CHECK(status.saved_explore.source_transfer==SourceTransfer::DmaRequired);
+ CHECK_FALSE(status.source_override);
+ CHECK(status.operation==0);
+ CHECK(status.phase==contracts::SetupPhase::Idle);
+}
 TEST_CASE("Unequal worker placement and normalization persist as one validated training edit", "[controller][settings][training]") {
  using Value=mmltk::frameworks::serialization::wire::FlatValue;
  namespace r=mmltk::backend::models::rfdetr;

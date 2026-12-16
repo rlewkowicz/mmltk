@@ -160,6 +160,16 @@ modules/entrypoints. Isolated libraries do not enter the driver. Use [public
 commands](commands.md#native-tool-entrypoints) for container admission, mounts,
 process ownership, and diagnostics.
 
+## DMA package
+
+The [source locks](../platform/gpu-dma/sources.lock.json) and
+[NVIDIA payload](../docker/nvidia-payload.json) select the kernel,
+exporter, communication sources and container dependencies.
+`./mmltk --gpu-dma build` prepares a private package under
+`build/gpu-dma`. Review the selected manifest and the staged application
+separately. [Host enrollment and trial recovery](gpu-dma.md#install-and-use)
+require explicit authority. A successful build grants no runtime admission.
+
 ## Release builds
 
 ```bash

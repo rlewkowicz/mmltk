@@ -5,10 +5,15 @@ export module mmltk.tools.diagnose_gpu_dma;
 import std;
 import mmltk.tools.cpp_support;
 import mmltk.tools.gpu_dma_package;
+import mmltk.tools.capture_host_policy;
 
 export int mmltk_tool_diagnose_gpu_dma(int argc, char** argv) {
  using namespace mmltk::tools;
  try {
+  if (argc==2 && std::string_view(argv[1])=="capture-prerequisite") {
+   std::cout<<capture_rt::capture_prerequisite().dump()<<'\n';
+   return 0;
+  }
   if (argc==4 && std::string_view(argv[1])=="peer-path") {
    const auto path=mmltk::common::system::negotiated_pcie_path(argv[2],argv[3]);
    json hops=json::array();

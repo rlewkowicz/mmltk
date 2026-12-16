@@ -105,6 +105,8 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         logging/log_query_internal.cpp
         tests/test_log_query.cpp)
     target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/dma_setup.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/dma_setup.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/pcie_path.h"
         "${MMLTK_TOOLS_REPOSITORY}/platform/gpu-dma/usb/usb_vram_uapi.h"
         "${MMLTK_TOOLS_REPOSITORY}/src/backend/media/capture/capture_transport.h"

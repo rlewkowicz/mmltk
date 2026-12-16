@@ -252,10 +252,17 @@ and restored on exit. [NUMA topology](../src/common/system/numa_topology.cpp) ·
 
 [Supervision](commands.md#supervised-camera-capture) reserves four physical
 cores. Only the readiness worker enters the isolated partition for V4L2.
-Direct USB also activates three writer threads, each pinned to a separate
+The host USB comparisons also activate three writer threads, each pinned to a separate
 reserved core. The supervisor verifies the actual workers, affinity,
 `SCHED_RR` priority 10, locked working storage and controller IRQ placement.
 Ingress and inference remain outside that partition.
+
+The [direct VRAM session](../src/backend/media/capture/usb_vram_session.cpp)
+uses a device request ring and GPU frame assembly. It validates negotiated
+mode and source order and keeps physical custody through final release.
+Auto can decline before admission. A strict or active failure surfaces
+directly. [Session qualification](gpu-dma.md#camera-and-desktop-admission)
+requires a real model result and physical consumption.
 
 The [usbfs owner](../src/backend/media/capture/usb_capture.c) admits the
 Elgato 4K X (`0fd9:009b`) with matching bulk UVC descriptors, format, frame
@@ -327,7 +334,8 @@ interval when the missing observations overlap it. A good receipt can restore
 current display proof immediately. The affected screen averages stay
 unavailable while native capture and detector measurements continue.
 
-The detailed capture measurements take their source timestamp from the V4L2 monotonic timestamp
+The direct USB measurement starts at observed participating request
+completion. Other capture measurements use the V4L2 monotonic timestamp
 or PipeWire producer PTS. V4L2 **Source → host** ends immediately after
 successful dequeue. Raw UVC device timestamps lack a verified translation to
 this clock. USB measurements use matched request, writer and readiness

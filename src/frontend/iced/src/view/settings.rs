@@ -30,6 +30,7 @@ pub(crate) fn installed_settings_model() -> SettingsModel {
 
 pub struct Component {
     state: SettingsModel,
+    info_open: bool,
     applied_scale: f32,
     ui_scale_drag_active: bool,
 }
@@ -38,6 +39,7 @@ impl Default for Component {
     fn default() -> Self {
         Self {
             state: SettingsModel::default(),
+            info_open: false,
             applied_scale: 1.0,
             ui_scale_drag_active: false,
         }
@@ -122,12 +124,21 @@ impl Component {
         self.state.has_local_edits()
     }
 
+    pub fn open_info(&mut self, open: bool) {
+        self.info_open = open;
+    }
+
+    pub fn info_open(&self) -> bool {
+        self.info_open
+    }
+
     pub fn open(&mut self) {
+        self.info_open = false;
         self.state.open = true;
     }
 
     pub fn is_open(&self) -> bool {
-        self.state.open
+        self.info_open || self.state.open
     }
 
     pub fn reset_confirmation(&self) -> bool {

@@ -103,6 +103,7 @@ target_link_libraries(mmltk_controller_contracts
         mmltk::backend::models::catalog
         mmltk::backend::models::rfdetr::contract
         mmltk::common::types
+        mmltk::common::system
         mmltk::frameworks::reflection
     PRIVATE
         mmltk::common::io

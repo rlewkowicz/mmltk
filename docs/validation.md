@@ -880,7 +880,7 @@ standalone evidence-audit cases also live in this executable.
 | `workspace_wayland_probe_recovery` | Four H2D: startup-latched allocation/reset/begin/end probe failures, exact-content recovery, final pixels/semantics |
 | `workspace_wayland_quiet` | Three H2D: blocked reads, completed gesture, and an injected Firefox SIGSEGV followed by rendered interaction in its replacement; diagnostics/reporting/probes inactive |
 | `workspace_wayland_gdr` | One optional GDR lifetime; absent hardware explicitly skips |
-| `workspace_wayland_performance` | Short [packaged workload windows](#packaged-performance-comparisons) for shared memory and two DMA-BUF rates by default. Explicit comparisons use longer paired windows. |
+| `workspace_wayland_performance` | [Packaged workload windows](#packaged-performance-comparisons) for shared memory, three DMA-BUF rates, matched dispatch and available camera hardware. |
 | `workspace_wayland_screen_portal` | Hidden interactive case for a [visible desktop and real monitor consent](headless-wayland.md#live-monitor-consent) |
 
 Compatible scenarios reuse browsers. Startup-latched settings and destructive
@@ -1054,11 +1054,31 @@ owns delivery/artifact families. Query one captured lifetime at a time.
 
 ### Packaged performance comparisons
 
-The [packaged case](../src/acceptance/tests/wayland/scenarios.cpp) runs
-1.1-second windows by default. Select it with
+The [packaged case](../src/acceptance/tests/wayland/scenarios.cpp) covers
+shared memory and private DMA-BUF at `60000/1001` and `120/1`. The default
+suite also exercises `240/1` when supported. Only a lower granted rate with
+otherwise matching DMA-BUF mode before preview admission can mark that
+optional comparison unavailable. Explicit requests and failures after
+admission remain required checks. Camera USB windows join request completion
+or userspace reap and assembly to independent source arrivals and GPU-ready
+samples. Uncorrelated UVC producer time stays unknown. V4L2 and PipeWire
+still require source timestamps.
+Analysis uses twenty completed warmup operations and three 60-second
+windows. Other short interaction windows default to 1.1 seconds. For a
+focused retry use
 `./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_performance`.
-It exercises the private monitor with shared memory and DMA-BUF at
-`60000/1001` and `120/1`. A physical camera requires explicit selection.
+See [throughput and timing](gpu-dma.md#throughput-targets) for independent
+transfer, analysis and display populations and matched dispatch at both
+resolutions.
+
+The ordinary suites check the supported camera inventory. Only positively
+identified physical absence or an authoritative missing HDMI signal can
+use the alternative of passing NVMe and production capture-path GPU
+assembly, bounds, lifecycle and failure checks. Retain the exact evidence
+and leave physical USB timing unmeasured and camera admission unqualified.
+Permission, missing observation, unsupported mode or capacity, active
+failure and failed restoration remain failures. Continue the independent
+desktop, control and functional cases.
 
 For five paired runs with five-second windows, set `BASELINE` to the full
 local runtime image ID (`sha256:` and 64 hexadecimal digits). The candidate
@@ -1075,7 +1095,7 @@ MMLTK_IMAGE="$BASELINE" ./mmltk --test workspace-wayland --headless-compositor \
 | Selection | Baseline and candidate |
 | --- | --- |
 | No additional option | Private shared-memory screen on the two packages |
-| `--env MMLTK_WAYLAND_SCREEN_DMA_RATE=60000/1001` or `120/1` | One private DMA-BUF monitor rate. Verify the negotiated geometry, rate, SPA format, planes, modifier and actual copy route. |
+| `--env MMLTK_WAYLAND_SCREEN_DMA_RATE=60000/1001`, `120/1` or `240/1` | One private DMA-BUF monitor rate. Verify the negotiated geometry, rate, SPA format, planes, modifier and actual copy route. |
 | `--compare-rfdetr-selection=1` or `=3` | StableSort and Bounded on the same ordered crops. The wrapper owns the method, crop count and result path. Check `executed_selection` and `selection_reference` for actual operation, provider, artifact, precision, score shape, heads and capacity. |
 | `--env MMLTK_LIVE_CAMERA_PATH=/dev/video0 --capture-rt` | Ordinary V4L2 baseline and isolated V4L2 candidate. Compare dequeue-to-ingress acquisition counts, tails, maximum and delivery-period misses. |
 | `--env MMLTK_LIVE_CAMERA_PATH=/dev/video0 --capture-usb=ROUTE` | Isolated V4L2 and the selected supervised USB route. Both require the same physical device, workload, reservation, effective IRQ routing and policy, with route-specific workers and storage. |

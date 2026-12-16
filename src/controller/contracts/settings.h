@@ -1,8 +1,12 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include "src/frameworks/gpu/cuda/device_inventory.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include "src/common/system/dma_setup.h"
 #include <string>
 #include <type_traits>
 #include "mmltk/frameworks/reflection/materializer.h"
@@ -14,6 +18,35 @@
 #include "src/controller/contracts/workflows.h"
 namespace mmltk::controller::contracts {
 inline constexpr std::size_t kSettingsUiStateByteBudget = 64U * 1024U;
+enum class SetupPhase : std::uint8_t { Idle, Checking, WaitingForCapture, Authorizing, Running, Complete, Denied, Cancelled, Failed, Uncertain };
+struct SystemInfo final {
+ std::uint64_t revision{}, operation{};
+ SetupAction action{};
+ SetupPhase phase{};
+ MMLTK_MAX_BYTES(512U) std::string detail;
+ MMLTK_MAX_BYTES(128U) std::string kernel;
+ MMLTK_MAX_BYTES(128U) std::string driver;
+ MMLTK_MAX_BYTES(64U) std::string package;
+ MMLTK_MAX_BYTES(64U) std::string boot;
+ MMLTK_MAX_BYTES(64U) std::string nonce;
+ MMLTK_MAX_BYTES(128U) std::string graphics_session;
+ bool installed{}, live_verified{}, reboot_required{}, restart_required{};
+ bool application_enrolled{},running_trial{},armed_trial{},restored{};
+ frameworks::gpu::DmaState usb_proof{},desktop_proof{};
+ std::uint32_t slot_count=frameworks::gpu::kDmaSlots, slot_bytes=frameworks::gpu::kDmaSlotBytes;
+ MMLTK_MAX_ITEMS(frameworks::gpu::kCudaDeviceCapacity) std::vector<frameworks::gpu::DmaCapability> devices;
+ MMLTK_MAX_ITEMS(16U) std::vector<backend::data::CompiledRoute> readers;
+ bool readers_truncated{};
+ std::optional<backend::data::SourceTransfer> source_override;
+ backend::data::DataLoadingOptions saved_explore;
+ MMLTK_MAX_ITEMS(16U) std::vector<common::system::DmaVolume> volumes;
+ MMLTK_MAX_BYTES(512U) std::string storage_refusal;
+ MMLTK_MAX_BYTES(512U) std::string recovery_refusal;
+ std::uint32_t pending{},published{},previous{},damaged{};
+ bool operator==(const SystemInfo&) const = default;
+};
+MMLTK_REFLECT_ENUM(SetupPhase)
+MMLTK_REFLECT_FIELDS(SystemInfo)
 struct LiveSaveSelection final {
  backend::media::live::LiveSaveFormat format{};
  ExploreSourceFact source{};

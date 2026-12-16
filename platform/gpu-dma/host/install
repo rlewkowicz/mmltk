@@ -13,7 +13,9 @@ import tempfile
 
 
 def enroll():
-    _, _, expected = sys.argv
+    _, _, expected, *capture = sys.argv
+    if len(capture) not in (0, 2):
+        raise RuntimeError("supply the reviewed application digest and staged browser host together")
     if os.geteuid() or not re.fullmatch("[a-f0-9]{64}", expected):
         raise RuntimeError("enrollment requires root and the reviewed manifest SHA-256")
     os.umask(0o022)
@@ -46,7 +48,16 @@ def enroll():
         (stage / "manifest.json").write_bytes(raw)
 
     with exclusive():
-        record = transaction("enrolling", [PREFIX, *units, marker])
+        binding = {}
+        if capture:
+            application, staged = capture
+            binary = Path(staged)
+            require(re.fullmatch("[a-f0-9]{64}", application) and binary.name == "mmltk-browser-host" and
+                    binary.resolve() == binary and binary.is_file() and os.access(binary, os.X_OK) and
+                    digest(binary) == application, "staged application differs from reviewed digest")
+            binding["application"] = application
+        record = transaction("enrolling", [PREFIX, *units, marker], **binding)
+        require(record.get("application") == binding.get("application"), "capture enrollment changed while resuming")
         place(record, PREFIX, prepare)
         for target, relative in units.items():
             place(record, target, lambda stage: shutil.copyfile(PREFIX / relative, stage))
@@ -55,7 +66,7 @@ def enroll():
         run("systemctl", "enable", "--now", "mmltk-dma-helper.socket", "mmltk-dma-recovery.timer")
         operative(active=True)
         place(record, marker, lambda stage: stage.write_text(expected + "\n"))
-        print(json.dumps({"enrolled": expected, "reboot": False}))
+        print(json.dumps({"enrolled": expected, "reboot": False, **binding}))
 
 
 def install():

@@ -10,6 +10,7 @@
 #endif
 namespace mmltk::frameworks::gpu {
 struct DmaImageRead;
+class CaptureRead;
 struct ImagePreimage;
 class DeviceDmaPool;
 struct ImageReadReceipt final {
@@ -51,6 +52,7 @@ struct ImageSourceBinding final {
  void (*compose)(ImagePlaneView,ImagePlaneView,ImagePlaneView,std::uintptr_t){};
  bool transparent{};
  ImageReadObserver release_observer;
+ std::shared_ptr<CaptureRead> qualification;
  std::shared_ptr<const ImagePreimage> preimage;
  SourceChannels requested_order=SourceChannels::Rgb;
  ImageTransferProbe probe{};

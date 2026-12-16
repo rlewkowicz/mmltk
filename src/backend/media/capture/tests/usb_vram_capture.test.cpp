@@ -3,6 +3,7 @@
 #include "src/backend/media/capture/capture_session.h"
 #include <cstdint>
 #include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/media/capture/source_rate.h"
 #include "src/common/system/capture_worker_placement.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
@@ -33,7 +34,7 @@ namespace gpu=mmltk::frameworks::gpu;
 namespace support=mmltk::testsupport;
 using namespace camera::capture_internal;
 TEST_CASE("UVC complete frames compact ascending device ranges and preserve both guards","[dma_capture][usb][cuda]") {
- if (!support::checked_cuda_device_count()) SKIP("CUDA assembly unavailable");
+ REQUIRE(support::checked_cuda_device_count());
  support::ScopedTestStream stream(0);
  auto device=support::allocate_cuda_test_object<UsbFrameLedger>();
  auto slots=support::allocate_cuda_test_object<std::array<std::uint8_t,USB_VRAM_SLOT_BYTES+2>>();
@@ -79,7 +80,7 @@ TEST_CASE("UVC complete frames compact ascending device ranges and preserve both
  CHECK(std::equal(pixels.begin(),pixels.end(),wire.begin()+1));
 }
 TEST_CASE("UVC late corruption never satisfies the completed-frame contract","[dma_capture][dma_fault][usb]") {
- if (!support::checked_cuda_device_count()) SKIP("CUDA assembly unavailable");
+ REQUIRE(support::checked_cuda_device_count());
  enum class Damage { Header, Error, Fid, TooLong, EarlyEof, MissingEof, Clock, Extra, Overflow };
  const auto damage=GENERATE(Damage::Header,Damage::Error,Damage::Fid,Damage::TooLong,Damage::EarlyEof,
     Damage::MissingEof,Damage::Clock,Damage::Extra,Damage::Overflow);
@@ -129,7 +130,7 @@ TEST_CASE("USB original completion binds the exact grant independently of option
  CHECK_FALSE(matching_usb_completion(batch,result));
 }
 TEST_CASE("UVC damaged predecessors preserve the next complete FID and its exact bytes","[dma_capture][usb][cuda]") {
- if (!support::checked_cuda_device_count()) SKIP("CUDA assembly unavailable");
+ REQUIRE(support::checked_cuda_device_count());
  support::ScopedTestStream stream(0);
  auto device=support::allocate_cuda_test_object<UsbFrameLedger>();
  using Input=std::array<std::uint8_t,USB_VRAM_CHUNK*3+2>;
@@ -171,6 +172,9 @@ TEST_CASE("USB DMA requires a verified selection and physical camera custody","[
  camera::CaptureConfig config;
  // Hold the original wire image across restarts alongside an installed
  // result, an active inference source and a later witness publication.
+ config.width=1920;
+ config.height=1080;
+ config.rate_cap={120,1};
  config.capture_windows=gpu::kDmaSlots-1;
  config.independent_windows=4;
  config.usb_observing=[]() noexcept {return true;};
@@ -180,7 +184,8 @@ TEST_CASE("USB DMA requires a verified selection and physical camera custody","[
  config.observe_usb=[&](const camera::UsbFrameObservation& frame) {
   if (!frame.arrival.ordinal) return;
   if (!frame.batches || !frame.rounds || !frame.peak_queued || frame.peak_queued>USB_VRAM_DEPTH ||
-      !frame.dispatched_bytes || frame.ready_ns<frame.last_request_ns) ++observed.invalid;
+      !frame.dispatched_bytes || !frame.first_chunk_ns || frame.arrival.ingress_ns!=frame.first_chunk_ns ||
+      frame.first_chunk_ns>frame.last_request_ns || frame.ready_ns<frame.last_request_ns) ++observed.invalid;
   observed.rounds+=frame.rounds;
   ++observed.frames;
  };
@@ -239,7 +244,8 @@ TEST_CASE("USB DMA requires a verified selection and physical camera custody","[
   CHECK(format.usb_request_depth==USB_VRAM_DEPTH);
   CHECK(format.width==config.width);
   CHECK(format.height==config.height);
-  CHECK(format.cadence.negotiated.numerator!=0);
+  // The nearest whole UVC interval for 120/1 fps is 83,333 ticks of 100 ns.
+  CHECK(format.cadence.negotiated==camera::SourceRate::from(10'000'000,83'333));
   const auto receive=[&]{REQUIRE(ready.try_acquire_for(std::chrono::seconds(5)));};
   std::uint64_t prior{};
   for (unsigned i=0;i<16;) {

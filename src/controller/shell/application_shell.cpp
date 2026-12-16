@@ -172,6 +172,7 @@ bool ApplicationShell::shutdown() noexcept {
 }
 void ApplicationShell::request_system_stops() noexcept {
  emit_shutdown_event("shutdown.system_stops.started");
+ systems_->application_systems().settings->StopSetup();
  systems_->presentation().CloseAdmission();
  static_cast<void>(systems_->live().Stop());
  systems_->upscale().Stop();
@@ -188,6 +189,7 @@ void ApplicationShell::request_system_stops() noexcept {
 }
 bool ApplicationShell::join_systems() noexcept {
  if (systems_stopped_) return true;
+ systems_->application_systems().settings->JoinSetup();
  if (systems_->presentation().Shutdown() != PresentationShutdownResult::Stopped) return false;
  emit_shutdown_event("shutdown.live_join.started");
  systems_->live().Shutdown();

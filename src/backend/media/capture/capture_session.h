@@ -19,6 +19,8 @@ struct CaptureConfig final : LiveVideoSourceOptions {
  CaptureDeviceApi device_api{};
  std::function<frameworks::gpu::CaptureGraphics()> graphics_session;
  bool qualification_requested{};
+ std::shared_ptr<frameworks::gpu::CaptureQualification> qualification;
+ std::string transport_refusal;
  bool automatic_camera{};
  std::uint32_t capture_windows=4, independent_windows=1;
  [[nodiscard]] std::string usb_mode(const CaptureFormatInfo&,std::uint32_t interval) const;

@@ -18,6 +18,8 @@
 #endif
 #include <array>
 #include <chrono>
+#include <cerrno>
+#include <set>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -428,11 +430,62 @@ TEST_CASE("A removed member wins over simultaneous stop during physical drainage
  REQUIRE(reader.capability().state==gpu::DmaState::Revoked);
  REQUIRE_THROWS(reader.probe(std::array{TensorDraw{0}}));
 }
+TEST_CASE("A partial or interrupted submission retains the exact sparse target prefix","[dma_file]") {
+ using Observation=DiskTransferObservation;
+ using Edge=Observation::Edge;
+ const std::uint64_t targets=0b10110;
+ auto pending=targets;
+ std::array<Edge,5> edges{};
+ unsigned observations{};
+ const auto record=[&](unsigned index,Edge edge) noexcept {
+  if (index<edges.size()) edges[index]=edge;
+  ++observations;
+ };
+ Observation::attempt(pending,1,record);
+ CHECK(pending==0b10100);
+ CHECK(observations==3);
+ CHECK(edges[1]==Edge::Submitted);
+ CHECK(edges[2]==Edge::Partial);
+ CHECK(edges[4]==Edge::Partial);
+ Observation::attempt(pending,-EINTR,record);
+ CHECK(pending==0b10100);
+ CHECK(edges[1]==Edge::Submitted);
+ CHECK(edges[2]==Edge::Retry);
+ CHECK(edges[4]==Edge::Retry);
+ SECTION("remainder accepted") {
+  Observation::attempt(pending,2,record);
+  CHECK(pending==0);
+  CHECK(edges[2]==Edge::Submitted);
+  CHECK(edges[4]==Edge::Submitted);
+  Observation::incomplete(0b10000,pending,record);
+  CHECK(edges[4]==Edge::Unresolved);
+  CHECK(edges[2]==Edge::Submitted);
+ }
+ SECTION("remaining enter failed without a CQE") {
+  Observation::attempt(pending,GENERATE(0,-EIO),record);
+  CHECK(edges[2]==Edge::SubmissionFailed);
+  CHECK(edges[4]==Edge::SubmissionFailed);
+  Observation::incomplete(targets,pending,record);
+  CHECK(edges[1]==Edge::Unresolved);
+  CHECK(edges[2]==Edge::Unsubmitted);
+  CHECK(edges[4]==Edge::Unsubmitted);
+ }
+ CHECK(edges[0]==Edge::Queued);
+ CHECK(edges[3]==Edge::Queued);
+}
 TEST_CASE("Original and cancellation completions retire independently before a new read","[dma_file]") {
  PhysicalDataset fixture;
  const auto object=fixture.publish(0,1);
  auto& pool=fixture.pool(0);
- struct StopRequest { std::stop_source stop; unsigned issued{},originals{},cancellations{}; bool enabled=true; } request;
+ using Observation=DiskTransferObservation;
+ using Edge=Observation::Edge;
+ struct StopRequest {
+  std::stop_source stop;
+  unsigned issued{},originals{},cancellations{};
+  bool enabled=true;
+  std::array<Observation::Stamp,1024> stamps{};
+  unsigned count{};
+ } request;
  DiskQueue options{.depth=32,.chunk=65536};
  options.observation={&request,[](void* context,DiskTransferObservation::Phase phase,unsigned originals,unsigned cancellations) noexcept {
   auto& request=*static_cast<StopRequest*>(context);
@@ -445,12 +498,60 @@ TEST_CASE("Original and cancellation completions retire independently before a n
    request.cancellations+=cancellations;
   }
  }};
+ options.observation.timing=[](void* context,Observation::Stamp stamp) noexcept {
+  auto& request=*static_cast<StopRequest*>(context);
+  if (!request.enabled) return;
+  const auto index=request.count++;
+  if (index<request.stamps.size()) request.stamps[index]=stamp;
+ };
  FileDmaReader reader(object,pool,"physical-cancellation",options);
  const std::array draws{TensorDraw{5},TensorDraw{1},TensorDraw{2}};
  REQUIRE_THROWS(reader.probe(draws,request.stop.get_token()));
  REQUIRE(request.issued>0);
  REQUIRE(request.originals==request.issued);
  REQUIRE(request.cancellations==request.issued);
+ REQUIRE(request.count<=request.stamps.size());
+ std::map<std::uint64_t,Observation::Stamp> submissions;
+ std::set<std::uint64_t> completions;
+ std::map<std::pair<unsigned,unsigned>,Observation::Stamp> ranges;
+ for (const auto& stamp:std::span(request.stamps).first(request.count)) {
+  CAPTURE(stamp.draw,stamp.offset,stamp.bytes,stamp.user_data,stamp.result,stamp.cancellation);
+  const auto key=std::pair{stamp.draw,stamp.offset};
+  if (stamp.edge==Edge::Queued) {
+   REQUIRE(ranges.emplace(key,stamp).second);
+   continue;
+  }
+  REQUIRE(ranges.contains(key));
+  const auto& range=ranges.at(key);
+  CHECK(stamp.bytes==range.bytes);
+  CHECK(stamp.shard==range.shard);
+  CHECK(stamp.file_offset==range.file_offset);
+  CHECK(stamp.at>=range.at);
+  if (stamp.edge==Edge::Retry || stamp.edge==Edge::Partial) continue;
+  REQUIRE(stamp.user_data>0);
+  if (stamp.edge==Edge::Submitted) {
+   REQUIRE(stamp.result>0);
+   REQUIRE(submissions.emplace(stamp.user_data,stamp).second);
+   continue;
+  }
+  REQUIRE(submissions.contains(stamp.user_data));
+  const auto& actual=submissions.at(stamp.user_data);
+  REQUIRE(completions.insert(stamp.user_data).second);
+  CHECK(stamp.cancellation==actual.cancellation);
+  CHECK(stamp.draw==actual.draw);
+  CHECK(stamp.offset==actual.offset);
+  CHECK(stamp.at>=actual.at);
+  if (stamp.cancellation) {
+   CHECK(stamp.edge==Edge::Cancelled);
+   CHECK((stamp.result==0 || stamp.result==-ENOENT || stamp.result==-EALREADY));
+  } else {
+   CHECK(stamp.edge==Edge::Original);
+   CHECK((stamp.result==static_cast<int>(stamp.bytes) || stamp.result==-ECANCELED));
+  }
+ }
+ CHECK(ranges.size()==request.issued);
+ CHECK(submissions.size()==request.issued+request.cancellations);
+ CHECK(completions.size()==submissions.size());
  request.enabled=false;
  REQUIRE(reader.probe(draws).draws==draws.size());
 }
@@ -873,54 +974,299 @@ void compare_consumers(bool raw) {
 TEST_CASE("Exact file draws share persistent ranges through matched FP32 normalization","[dma_file][compiled_consumers][dma_consumers]") { compare_consumers(false); }
 TEST_CASE("Enrolled raw draws share persistent ranges through matched FP32 normalization","[dma_raw][compiled_consumers][dma_consumers]") { compare_consumers(true); }
 #endif
-struct Window {
- std::uint64_t cpu{},controller_cpu{},peak_bytes{},depth{},waits{},verified{},launches{},registrations{},allocations{},status_bytes{};
- std::uint64_t bytes{},padded{},operations{},samples{};
- std::array<std::uint64_t,6> intervals{};
- std::vector<std::uint64_t> latency;
- double rate() const { return static_cast<double>(bytes)/60; }
- Json statistics() {
-  std::ranges::sort(latency);
-  if (latency.empty()) throw std::runtime_error("unmet storage interval: no verified GPU completions");
-  const auto percentile=[&](unsigned p){return latency[(latency.size()-1)*p/100];};
-  return {{"useful",bytes},{"padded",padded},{"operations",operations},{"images",samples},{"verified_per_10s",intervals},{"bytes_per_second",rate()},
-    {"warm_file_registrations",registrations},{"warm_status_allocations",allocations},{"status_bytes",status_bytes},{"thread_cpu_ns",cpu},{"controller_worker_cpu_ns",controller_cpu},{"issuer_and_controller_cpu_ns",cpu+controller_cpu},{"cpu_cores",(cpu+controller_cpu)/60e9},{"Gb_per_second",rate()*8e-9},{"GB_per_second",rate()*1e-9},
-    {"peak_submitted_bytes",peak_bytes},{"peak_submitted_requests",depth},{"capacity_waits",waits},{"gpu_verified",verified},
-    {"gpu_launches",launches},{"p50_us",percentile(50)},{"p95_us",percentile(95)},{"p99_us",percentile(99)},{"max_us",latency.back()}};
+constexpr std::uint64_t baseline=1'125'000'000, stretch=1'750'000'000;
+struct DiskTimeline {
+ using Edge=DiskTransferObservation::Edge;
+ using Time=Clock::time_point;
+ struct Chunk {
+  Time queued{},submitted{},completed{};
+  unsigned size{},shard{};
+  std::uint64_t file_offset{},user_data{};
+ };
+ struct Request {
+  static constexpr auto max_chunks=(gpu::kDmaSlotBytes+65535)/65536;
+  std::array<Chunk,max_chunks> chunks{};
+  unsigned count{},queued{},submitted{},completed{},retries{},partial{};
+  Time visible{},verified{},published{};
+  std::uint64_t sha{};
+ };
+ std::array<Request,detail::IntegrityWave::capacity> jobs{};
+ unsigned chunk{};
+ bool active{},overflow{},invalid{};
+ static void observe(void* context,DiskTransferObservation::Stamp stamp) noexcept {
+  auto& self=*static_cast<DiskTimeline*>(context);
+  if (!self.active) return;
+  if (stamp.draw>=self.jobs.size()) { self.overflow=true; return; }
+  auto& job=self.jobs[stamp.draw];
+  const auto index=stamp.offset/self.chunk;
+  if (index>=job.chunks.size()) { self.overflow=true; return; }
+  auto& part=job.chunks[index];
+  const auto record=[&](Time& at) {
+   if (at!=Time{}) self.invalid=true;
+   at=stamp.at;
+  };
+  if (stamp.cancellation || stamp.offset%self.chunk || (stamp.edge!=Edge::Queued && stamp.bytes &&
+      (stamp.bytes!=part.size || stamp.shard!=part.shard || stamp.file_offset!=part.file_offset))) self.invalid=true;
+  switch (stamp.edge) {
+   case Edge::Queued:
+    if (index!=job.count++) self.invalid=true;
+    part.size=stamp.bytes;
+    part.shard=stamp.shard;
+    part.file_offset=stamp.file_offset;
+    record(part.queued);
+    job.queued+=stamp.bytes;
+    break;
+   case Edge::Submitted:
+    if (!part.size || !stamp.user_data || stamp.result<=0) self.invalid=true;
+    part.user_data=stamp.user_data;
+    record(part.submitted);
+    ++job.submitted;
+    break;
+   case Edge::Original:
+    if (stamp.result!=static_cast<int>(part.size) || !part.user_data || stamp.user_data!=part.user_data) self.invalid=true;
+    record(part.completed);
+    ++job.completed;
+    break;
+   case Edge::Retry: ++job.retries; break;
+   case Edge::Partial: ++job.partial; break;
+   case Edge::SubmissionFailed:
+   case Edge::Unresolved:
+   case Edge::Unsubmitted:
+   case Edge::Unmatched:
+   case Edge::Cancelled: self.invalid=true; break;
+   case Edge::Visible: record(job.visible); break;
+   case Edge::Verified: record(job.verified); job.sha=stamp.sha_gpu_ns; break;
+   case Edge::Published: record(job.published); break;
+  }
  }
 };
+struct Window {
+ std::uint64_t cpu{},controller_cpu{},peak_bytes{},depth{},waits{},verified{},launches{},registrations{},allocations{},status_bytes{};
+ std::uint64_t bytes{},padded{},operations{},samples{},queue{},retries{},partial{},verification{},publication{},sha{},exceeded{},overflow{},capacity_ns{};
+ std::array<std::uint64_t,6> intervals{};
+ struct Distribution {
+  std::vector<std::uint64_t> ns;
+  explicit Distribution(unsigned capacity) { ns.reserve(capacity); }
+  void append(std::uint64_t elapsed,std::uint64_t& excess) {
+   if (ns.size()==ns.capacity()) ++excess;
+   else ns.push_back(elapsed);
+  }
+  Json report() {
+   std::ranges::sort(ns);
+   if (ns.empty()) throw std::runtime_error("unmet storage interval: no verified GPU completions");
+   const auto us=[&](unsigned p){return ns[(ns.size()-1)*p/100]/1e3;};
+   return {{"samples",ns.size()},{"p50_us",us(50)},{"p95_us",us(95)},{"p99_us",us(99)},{"max_us",us(100)}};
+  }
+ };
+ // Sized before the synchronized start, including the smallest chunk at over
+ // 7 GB/s per controller. Incomplete observations cannot qualify a window.
+ Distribution latency{262144},chunks{8388608};
+ double rate() const { return static_cast<double>(bytes)/60; }
+ void include(DiskTimeline::Request& job,Clock::time_point start,std::uint64_t useful,std::uint64_t physical) {
+  if (!job.count || job.queued!=physical || job.count!=job.completed || job.submitted!=job.completed ||
+      job.visible>job.verified || job.verified>job.published || job.chunks[0].submitted<start)
+   throw std::runtime_error("incomplete physical DMA request observation");
+  const bool inside=job.published<start+60s;
+  for (unsigned i=0;i<job.count;++i) {
+   auto& part=job.chunks[i];
+   if (part.queued==DiskTimeline::Time{} || part.submitted<part.queued || part.completed<part.submitted || job.visible<part.completed)
+    throw std::runtime_error("inconsistent physical DMA chunk observation");
+   if (inside) {
+    chunks.append(std::chrono::duration_cast<std::chrono::nanoseconds>(part.completed-part.submitted).count(),overflow);
+    queue+=std::chrono::duration_cast<std::chrono::nanoseconds>(part.submitted-part.queued).count();
+   }
+  }
+  if (inside) {
+   const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(job.visible-job.chunks[0].submitted).count();
+   latency.append(elapsed,overflow);
+   exceeded+=static_cast<std::uint64_t>(elapsed)>useful*1'000'000'000ULL/baseline;
+   intervals[(job.published-start)/10s]+=useful;
+   verification+=std::chrono::duration_cast<std::chrono::nanoseconds>(job.verified-job.visible).count();
+   publication+=std::chrono::duration_cast<std::chrono::nanoseconds>(job.published-job.verified).count();
+   sha+=job.sha;
+   retries+=job.retries;
+   partial+=job.partial;
+   bytes+=useful;
+   padded+=physical;
+   operations+=job.count;
+   ++samples;
+  }
+  job={};
+ }
+ Json statistics() {
+  return {{"useful",bytes},{"padded",padded},{"padding",padded-bytes},{"operations",operations},{"images",samples},{"verified_per_10s",intervals},{"bytes_per_second",rate()},
+    {"warm_file_registrations",registrations},{"warm_status_allocations",allocations},{"status_bytes",status_bytes},{"thread_cpu_ns",cpu},{"controller_worker_cpu_ns",controller_cpu},{"issuer_and_controller_cpu_ns",cpu+controller_cpu},{"cpu_cores",(cpu+controller_cpu)/60e9},{"Gb_per_second",rate()*8e-9},{"GB_per_second",rate()*1e-9},
+    {"peak_submitted_bytes",peak_bytes},{"peak_submitted_requests",depth},{"capacity_waits",waits},{"gpu_verified",verified},{"gpu_launches",launches},
+    {"sha256_gpu_ns",sha},{"source_capacity_ns",capacity_ns},{"chunk_queue_ns_sum",queue},{"visible_to_verified_ns_sum",verification},{"verified_to_publication_ns_sum",publication},
+    {"controller_dispatch_ns",dispatch},{"interrupted_submissions",retries},{"partial_submission_deferrals",partial},{"observation_overflow",overflow},{"target_exceedances",exceeded},
+    {"submission_to_visible",latency.report()},{"chunk_submission_to_cqe",chunks.report()},{"baseline",baseline},{"stretch",stretch},{"stretch_fraction",rate()/stretch}};
+ }
+ std::uint64_t dispatch{};
+};
+TEST_CASE("Only complete, unique disk requests account useful bytes at publication","[dma_file]") {
+ using Edge=DiskTransferObservation::Edge;
+ auto observation=std::make_unique<DiskTimeline>();
+ observation->chunk=65536;
+ observation->active=true;
+ const auto start=Clock::now();
+ const auto emit=[&](Edge edge,unsigned offset,int result=0,std::uint64_t id=1) {
+  DiskTimeline::observe(observation.get(),{.edge=edge,.at=start+1ms,.offset=offset,.bytes=65536,
+      .result=result,.shard=1,.file_offset=4096+offset,.user_data=id});
+ };
+ emit(Edge::Queued,0);
+ emit(Edge::Queued,65536);
+ emit(Edge::Submitted,0,1);
+ emit(Edge::Partial,65536,1,2);
+ emit(Edge::Retry,65536,-EINTR,2);
+ emit(Edge::Submitted,65536,1,2);
+ emit(Edge::Original,65536,65536,2);
+ auto& job=observation->jobs.front();
+ CHECK_FALSE(observation->invalid);
+ CHECK(job.completed==1);
+ CHECK(job.retries==1);
+ CHECK(job.partial==1);
+ SECTION("duplicate CQE") {
+  emit(Edge::Original,65536,65536,2);
+  CHECK(observation->invalid);
+ }
+ SECTION("foreign CQE") {
+  emit(Edge::Original,0,65536,2);
+  CHECK(observation->invalid);
+ }
+ SECTION("failed CQE") {
+  emit(Edge::Original,0,-EIO);
+  CHECK(observation->invalid);
+ }
+ SECTION("unmatched CQE") {
+  emit(Edge::Unmatched,0,-ECANCELED,137);
+  CHECK(observation->invalid);
+ }
+ SECTION("bounded instrumentation") {
+  emit(Edge::Original,DiskTimeline::Request::max_chunks*65536,65536);
+  CHECK(observation->overflow);
+ }
+ SECTION("unresolved submission is not a CQE") {
+  emit(Edge::Unresolved,0);
+  CHECK(observation->invalid);
+  CHECK(job.completed==1);
+ }
+ SECTION("missing and complete accounting") {
+  Window measured;
+  CHECK_THROWS(measured.include(job,start,120000,131072));
+  CHECK(measured.bytes==0);
+  emit(Edge::Original,0,65536);
+  CHECK_THROWS(measured.include(job,start,120000,131072));
+  DiskTimeline::observe(observation.get(),{.edge=Edge::Visible,.at=start+2ms});
+  DiskTimeline::observe(observation.get(),{.edge=Edge::Verified,.at=start+3ms,.sha_gpu_ns=700});
+  DiskTimeline::observe(observation.get(),{.edge=Edge::Published,.at=start+4ms});
+  REQUIRE_FALSE(observation->invalid);
+  measured.include(job,start,120000,131072);
+  CHECK_THROWS(measured.include(job,start,120000,131072));
+  CHECK(measured.operations==2);
+  CHECK(measured.samples==1);
+  CHECK(measured.bytes==120000);
+  CHECK(measured.padded==131072);
+  CHECK(measured.sha==700);
+ }
+}
 struct Measurement {
  gpu::DeviceDmaPool* source{};
+ std::unique_ptr<DiskTimeline> timeline=std::make_unique<DiskTimeline>();
  std::unique_ptr<FileDmaReader> reader;
  Json identity;
  fs::path controller;
  std::vector<TensorDraw> schedule;
- explicit Measurement(PhysicalDataset& fixture,unsigned drive) {
+ std::array<TensorFragment,detail::IntegrityWave::capacity> fragments{};
+ std::uint64_t useful{},physical{};
+ unsigned depth{},chunk{};
+ TensorRead prefix(FileDmaReader& candidate,std::span<const TensorDraw> draws,Window* window=nullptr) {
+  for (;;) {
+   const auto observed=source->progress();
+   auto report=candidate.read(draws,fragments);
+   if (report.draws) {
+    if (report.verified!=report.draws || report.draws!=report.fragments || report.cache_hits || report.repeats ||
+        !report.physical || report.cancellations || report.useful!=useful*report.draws || report.padded!=physical*report.draws)
+     throw std::runtime_error("reused, unverified or incomplete physical DMA payload");
+    for (unsigned i=0;i<report.fragments;++i) {
+     auto& fragment=fragments[i];
+     if (!fragment.lease || fragment.relative || fragment.draw!=i || fragment.payload!=tensor::Payload::Image ||
+         fragment.lease.grant().request.key.useful_bytes!=useful)
+      throw std::runtime_error("disk image grant does not match scheduled request");
+     fragment={};
+    }
+    return report;
+   }
+   const auto waiting=Clock::now();
+   if (!source->WaitProgress(observed)) throw std::runtime_error("DMA capacity lost");
+   if (window) {
+    ++window->waits;
+    window->capacity_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-waiting).count();
+   }
+  }
+ }
+ TensorRead pass(FileDmaReader& candidate) {
+  TensorRead total{};
+  for (unsigned batch=0;batch<schedule.size();batch+=32) {
+   auto remaining=std::span(schedule).subspan(batch,32);
+   while (!remaining.empty()) {
+    const auto report=prefix(candidate,remaining);
+    total.useful+=report.useful;
+    total.physical+=report.physical;
+    remaining=remaining.subspan(report.draws);
+   }
+  }
+  return total;
+ }
+ explicit Measurement(PhysicalDataset& fixture,unsigned drive,std::uint64_t expected) : useful(expected) {
   const auto object=fixture.publish(drive,1);
   auto& pool=fixture.pool(drive/2);
+  pool.context().Bind();
   source=&pool;
-  for (std::uint32_t i=0;i<object->membership().slots;++i) schedule.push_back({i});
+  const auto side=static_cast<unsigned>(fixture.spec.width);
+  REQUIRE(object->manifest().control.version==13);
+  REQUIRE(object->membership().slots==128);
+  REQUIRE(useful==3ULL*side*side*sizeof(float));
+  for (std::uint32_t i=0;i<object->membership().slots;++i) {
+   const auto selected=object->select(i);
+   const auto& sample=selected.sample;
+   REQUIRE(sample.width==side);
+   REQUIRE(sample.height==side);
+   REQUIRE(sample.channels==3);
+   REQUIRE(sample.dtype==static_cast<unsigned>(tensor::Type::Float32));
+   REQUIRE(sample.layout==1);
+   REQUIRE(sample.row_stride==side*sizeof(float));
+   REQUIRE(sample.plane_stride==side*sample.row_stride);
+   REQUIRE(selected.image.useful==useful);
+   REQUIRE(selected.image.padded<=gpu::kDmaSlotBytes);
+   REQUIRE(selected.image.digest!=tensor::Digest{});
+   if (!i) physical=selected.image.padded;
+   REQUIRE(selected.image.padded==physical);
+   schedule.push_back({i,tensor::Payload::Image});
+  }
+  auto held=hold_guard(pool);
   double best=0;
-  for (const auto chunk:{65536U,262144U,1048576U,4194304U}) for (const auto depth:{1U,4U,8U,16U,32U}) {
-   auto candidate=std::make_unique<FileDmaReader>(object,pool,"storage-bandwidth",DiskQueue{depth,chunk,false,{.cpu_clock=thread_cpu_ns}});
+  for (const auto block:{65536U,262144U,1048576U,4194304U}) for (const auto requests:{1U,4U,8U,16U,32U}) {
+   auto candidate=std::make_unique<FileDmaReader>(object,pool,FileDmaReader::application_consumer,
+    DiskQueue{requests,block,false,{.context=timeline.get(),.cpu_clock=thread_cpu_ns,.timing=DiskTimeline::observe}});
+   candidate->qualify();
    const auto begin=Clock::now();
-   std::uint64_t bytes=0,operations=0;
-   for (unsigned batch=0;batch<4;++batch) {
-    const auto result=candidate->probe(std::span(schedule).subspan(batch*32,32));
-    REQUIRE(result.draws==32);
-    bytes+=result.useful;
-    operations+=result.physical;
-   }
+   const auto sweep=pass(*candidate);
    const auto elapsed=std::chrono::duration<double>(Clock::now()-begin).count();
-   const auto speed=bytes/elapsed;
-   std::cout<<Json{{"sweep",drive},{"depth",depth},{"chunk",chunk},{"seconds",elapsed},{"useful",bytes},{"operations",operations}}.dump()<<'\n';
+   const auto speed=sweep.useful/elapsed;
+   std::cout<<Json{{"sweep",drive},{"depth",requests},{"chunk",block},{"seconds",elapsed},{"useful",sweep.useful},{"operations",sweep.physical}}.dump()<<'\n';
    if (speed>best) {
     best=speed;
+    depth=requests;
+    chunk=block;
     reader=std::move(candidate);
    }
   }
+  check_guard(std::move(held));
   REQUIRE(reader);
+  timeline->chunk=chunk;
   identity=receipt(*reader,*object,pool);
+  identity.update({{"stored_layout","v13 planar RGB float32"},{"width",side},{"height",side},{"useful_per_image",useful},{"padded_per_image",physical},
+   {"goal_ms",useful*1000.0/baseline},{"queue_depth",depth},{"chunk",chunk},{"cache",false}});
   controller=fs::path(identity.at("targets").at(0).at("topology").get<std::string>()).parent_path().parent_path();
  }
  Json telemetry() const {
@@ -941,44 +1287,36 @@ struct Measurement {
   auto draws=schedule;
   if (shuffle) std::shuffle(draws.begin(),draws.end(),rng);
   Window result;
-  result.latency.reserve(32768);
+  timeline->active=true;
   std::size_t position=0;
   std::this_thread::sleep_until(start);
   const auto resources=reader->resources();
   const auto cpu_start=thread_cpu_ns();
   if (!cpu_start) throw std::runtime_error("missing disk worker CPU clock");
   while (Clock::now()<start+60s) {
-   const auto issued=Clock::now();
-   TensorRead report;
-   do {
-    const auto observed=source->progress();
-    report=reader->probe(std::span(draws).subspan(position));
-    if (!report.draws) {
-     ++result.waits;
-     if (!source->WaitProgress(observed)) throw std::runtime_error("DMA capacity lost");
-    }
-   } while (!report.draws);
-   const auto completed=Clock::now();
+   const auto remaining=32-(position%32);
+   const auto report=prefix(*reader,std::span(draws).subspan(position,remaining),&result);
+   if (timeline->overflow || timeline->invalid) throw std::runtime_error("disk timing overflow or duplicate/malformed completion");
    if (!report.controller_cpu_ns) throw std::runtime_error("missing controller CPU clock");
    result.controller_cpu+=report.controller_cpu_ns;
-   if (report.verified!=report.draws || report.cache_hits || !report.physical || report.cancellations) throw std::runtime_error("unmet storage interval: grant pressure, reuse or unverified transfer");
+   result.dispatch+=report.controller_wait.count();
+   const auto operations=result.operations;
+   const auto prior=result.samples;
+   for (unsigned i=0;i<report.draws;++i) result.include(timeline->jobs[i],start,useful,physical);
    position+=report.draws;
    if (position==draws.size()) {
     position=0;
     if (shuffle) std::shuffle(draws.begin(),draws.end(),rng);
    }
-   if (completed>=start+60s) break;
-   result.latency.push_back(std::chrono::duration_cast<std::chrono::microseconds>(completed-issued).count());
-   result.intervals[(completed-start)/10s]+=report.useful;
-   result.bytes+=report.useful;
-   result.padded+=report.padded;
-   result.samples+=report.draws;
-   result.operations+=report.physical;
+   if (result.samples==prior) break;
+   if (result.samples-prior!=report.draws || result.operations-operations!=report.physical)
+    throw std::runtime_error("inconsistent disk completions");
    result.peak_bytes=std::max(result.peak_bytes,report.peak_bytes);
    result.depth=std::max<std::uint64_t>(result.depth,report.peak_depth);
    result.verified+=report.verified;
    result.launches+=report.verification_batches;
   }
+  timeline->active=false;
   result.cpu=thread_cpu_ns()-cpu_start;
   const auto after=reader->resources();
   if (after!=resources) throw std::runtime_error("warm disk DMA resources changed");
@@ -989,17 +1327,19 @@ struct Measurement {
  }
 };
 TEST_CASE("Completed GPU tensor bandwidth over matched sequential and shuffled windows","[dma_throughput]") {
- PhysicalDataset fixture;
+ const auto side=GENERATE(432,480,720,960);
+ const std::uint64_t expected=side==480?2'764'800:side==720?6'220'800:side==960?11'059'200:2'239'488;
+ PhysicalDataset fixture(false,side);
  std::vector<Measurement> drives;
  drives.reserve(4);
- for (unsigned drive=0;drive<4;++drive) drives.emplace_back(fixture,drive);
+ for (unsigned drive=0;drive<4;++drive) drives.emplace_back(fixture,drive,expected);
  for (bool shuffle:{false,true}) for (unsigned cohort=0;cohort<=4;++cohort) {
   const unsigned first=cohort==4?0:cohort;
   const unsigned count=cohort==4?4:1;
   std::array<std::array<double,3>,5> rates{};
   for (unsigned i=first;i<first+count;++i) {
    auto& target=drives[i];
-   for (unsigned warm=0;warm<20;++warm) REQUIRE(target.reader->probe(target.schedule).draws>0);
+   for (unsigned warm=0;warm<20;++warm) REQUIRE(target.pass(*target.reader).useful==expected*target.schedule.size());
    std::cout<<target.identity.dump()<<'\n';
   }
   for (unsigned window=0;window<3;++window) {
@@ -1015,12 +1355,14 @@ TEST_CASE("Completed GPU tensor bandwidth over matched sequential and shuffled w
     rates[i][window]=sample.rate();
     rates[4][window]+=sample.rate();
     gpu_rates[i/2]+=sample.rate();
-    std::cout<<Json{{"drive",i},{"window",window},{"concurrency",count},{"shuffle",shuffle},{"seconds",60},{"before",before.at(i-first)},
+    std::cout<<Json{{"drive",i},{"stored_side",side},{"useful_per_image",expected},{"goal_ms",expected*1000.0/baseline},{"window",window},{"concurrency",count},{"shuffle",shuffle},{"seconds",60},{"before",before.at(i-first)},
       {"after",drives[i].telemetry()},{"completions",sample.statistics()}}.dump()<<'\n';
-    CHECK(sample.rate()>=1500000000.0);
+    CHECK(sample.overflow==0);
+    CHECK(sample.sha>0);
+    CHECK(sample.rate()>=baseline);
    }
-   std::cout<<Json{{"window",window},{"concurrency",count},{"shuffle",shuffle},{"gpu_bytes_per_second",gpu_rates},{"aggregate",rates[4][window]}}.dump()<<std::endl;
-   CHECK(rates[4][window]>=count*1500000000.0);
+   std::cout<<Json{{"window",window},{"useful_per_image",expected},{"concurrency",count},{"shuffle",shuffle},{"gpu_bytes_per_second",gpu_rates},{"aggregate",rates[4][window]}}.dump()<<std::endl;
+   CHECK(rates[4][window]>=count*baseline);
   }
   for (unsigned i=0;i<rates.size();++i) {
    if (i<4 && (i<first || i>=first+count)) continue;

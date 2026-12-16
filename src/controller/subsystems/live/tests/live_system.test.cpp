@@ -164,6 +164,38 @@ TEST_CASE("Live profiles preserve the capture routes and complete missing channe
  CHECK_THROWS(settings.LiveProfile(load));
  CHECK(settings.snapshot() == restored);
 }
+TEST_CASE("Desktop qualification only becomes verified on the first bound non-neutral run and can be withdrawn","[live][dma_capture][dma_settings]") {
+ media::LiveCaptureFacts facts{};
+ facts.source_extent={1920,1080};
+ facts.identity={2,1};
+ const auto geometry=facts.identity;
+ facts.desktop_route(true,false,false,{});
+ CHECK_FALSE(facts.route_verified);
+ facts.desktop_route(true,false,true,{});
+ CHECK(facts.route_verified);
+ CHECK(facts.identity==geometry);
+ CHECK_FALSE(facts.qualification_run);
+ facts.desktop_route(true,true,true,{});
+ CHECK_FALSE(facts.route_verified);
+ CHECK(facts.qualification_run);
+ facts.desktop_route(false,false,false,"presentation changed");
+ CHECK_FALSE(facts.route_verified);
+ CHECK_FALSE(facts.qualification_run);
+ CHECK(facts.transport_refusal=="presentation changed");
+}
+TEST_CASE("A stopped Live verification requires a physically settled selection","[live][dma_capture]") {
+ using namespace frameworks::gpu;
+ std::stop_source graphics,cancel;
+ auto run=std::make_shared<CaptureQualification>(CaptureGraphics{"display",graphics.get_token()});
+ SECTION("Missing eligible output") { run->retire(1,true); run->finish(true); }
+ SECTION("Withdrawal") { graphics.request_stop(); }
+ SECTION("Cancellation") { cancel.request_stop(); }
+ SECTION("Failed capture") { run->retire(1,false); run->finish(true); }
+ SECTION("Failed Live") { run->retire(1,true); run->finish(false); }
+ SECTION("Deadline") {}
+ CHECK_THROWS(run->await_stop(cancel.get_token(),std::chrono::milliseconds(0)));
+ CHECK_THROWS(run->result("display"));
+}
 TEST_CASE("Live DMA requires exact current evidence through physical retirement","[live][dma_capture]") {
  using namespace frameworks::gpu;
  DmaCapability live{};
@@ -176,6 +208,20 @@ TEST_CASE("Live DMA requires exact current evidence through physical retirement"
  CHECK(evaluate_dma(live,{},false,false).legacy_permitted);
  CHECK_FALSE(evaluate_dma(live,{},true,false).legacy_permitted);
  CHECK(evaluate_dma(live,evidence,false,false).admitted);
+ for (auto flag:{&DmaEvidence::physical_transfer,&DmaEvidence::visible,&DmaEvidence::final_release,&DmaEvidence::exact_result,&DmaEvidence::all_consumers}) {
+  auto incomplete=evidence;
+  incomplete.*flag=false;
+  CHECK_FALSE(evaluate_dma(live,incomplete,true,false).admitted);
+  CHECK_FALSE(evaluate_dma(live,incomplete,false,true).legacy_permitted);
+ }
+ for (auto field:{&DmaIdentity::application,&DmaIdentity::runtime,&DmaIdentity::package,&DmaIdentity::boot,&DmaIdentity::producer,
+                &DmaIdentity::gpu_uuid,&DmaIdentity::topology,&DmaIdentity::negotiated_format,&DmaIdentity::consumers,&DmaIdentity::graphics_session}) {
+  auto stale=evidence;
+  (stale.identity.*field)+="-changed";
+  CHECK(evaluate_dma(live,stale,false,false).legacy_permitted);
+  CHECK_FALSE(evaluate_dma(live,stale,true,false).admitted);
+  CHECK_FALSE(evaluate_dma(live,stale,false,true).legacy_permitted);
+ }
  evidence.fixture_only=true;
  CHECK_FALSE(evaluate_dma(live,evidence,false,false).admitted);
  evidence.fixture_only=false;

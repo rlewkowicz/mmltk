@@ -169,6 +169,7 @@ impl From<ApplicationError> for UiError {
 pub struct ApplicationModel {
     pub connection: ConnectionState,
     pub settings_snapshot: Option<SettingsUiState>,
+    pub system_info: Option<crate::generated::SystemInfo>,
     pub file_dialog: Option<FileDialogSnapshot>,
     pub presentation: Option<PresentationState>,
     pub model_snapshot: Option<ModelUiState>,
@@ -204,6 +205,7 @@ impl Default for ApplicationModel {
         Self {
             connection: ConnectionState::Connecting,
             settings_snapshot: None,
+            system_info: None,
             file_dialog: None,
             presentation: None,
             model_snapshot: None,

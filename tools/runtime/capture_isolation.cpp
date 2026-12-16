@@ -250,6 +250,7 @@ public:
   try {
    policy_.apply(!directory_.empty());
   } catch (const sys::CaptureRestorationError&) { throw; } catch (const std::exception& error) {
+   if (std::getenv("MMLTK_CAPTURE_ORDINARY")) custody.admission_refused();
    throw ToolError(std::string("capture host policy unavailable: ") + error.what(), sys::capture_admission_unavailable_exit);
   }
   if (custody.cancelled()) return 143;
@@ -670,7 +671,7 @@ export int mmltk_tool_capture_isolation(int argc, char** argv) {
    checked(::flock(lock.get(), LOCK_EX | LOCK_NB), "acquire exclusive host capture policy lease");
    // The container PID namespace hides the host's competing IRQ owner.
    // Refuse it before creating the partition or changing host controls.
-   CaptureHostPolicy::check_irq_manager("/host/proc");
+   if (!std::getenv("MMLTK_CAPTURE_ORDINARY")) CaptureHostPolicy::check_irq_manager("/host/proc");
    const auto topology = sys::NumaTopology::Capture();
    const auto placement = sys::resolve_placement(topology, -1, node);
    const auto cores = sys::select_capture_cores(topology, placement);
@@ -680,6 +681,7 @@ export int mmltk_tool_capture_isolation(int argc, char** argv) {
    supervisor = std::make_unique<Supervisor<sys::CpuPartition, CaptureHostPolicy>>(cores, uid, gid, groups, *partition, *policy);
    sys::verify_online_capture_siblings(cores);
   } catch (const sys::CaptureRestorationError&) { throw; } catch (const std::exception& error) {
+   if (std::getenv("MMLTK_CAPTURE_ORDINARY")) custody.admission_refused();
    throw ToolError(std::string("capture RT unavailable: ") + error.what(), sys::capture_admission_unavailable_exit);
   }
   return supervisor->run(argv + 6, signals, original, custody);

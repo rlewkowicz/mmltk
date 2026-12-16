@@ -49,11 +49,10 @@ packages the CLI, browser host, Firefox runtime, and Iced WebAssembly interface.
 See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
-Direct disk-to-GPU `.bin` loading and capture-card-to-GPU DMA are planned.
-Small platform probes passed. The application still uses its existing loaders
-and defaults to V4L2 for cameras. See [DMA status, installation requirements,
-and gotchas](docs/gpu-dma.md) for the proposed format, shared GPU storage,
-and multi-GPU training work.
+Open **System Info** beside **Settings** to check the GPU, storage and
+capture routes. See [DMA setup, requirements and recovery](docs/gpu-dma.md)
+before trying strict reads or verifying a capture session. Small platform
+probes passed. Application qualification and sustained rates are still open.
 
 ## Live capture
 
@@ -110,7 +109,8 @@ See the [workflow guide](docs/rfdetr-workflows.md),
 [merging and Resume reference](docs/model-merging.md) for controls, recipes,
 class/joint meaning, artifact admission, and continuation.
 
-Compiled datasets use format 12. Recompile older splits from their sources. Native checkpoints
+The loader reads format 12 and [Tensor13](docs/datasets.md#compiled-binary-format).
+Keep the originals when migrating a dataset. Native checkpoints
 use format 5 and retain supported format-4 reading. Dataset compilation defaults
 to Stretch; Letterbox and explicit
 [RGB resampling methods](docs/datasets.md#rgb-resampling-methods) are available.

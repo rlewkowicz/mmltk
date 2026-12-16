@@ -351,7 +351,8 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
    .model_generation = slot.input().generation(),
    .display = slot.input().display,
    .analysis = slot.metadata.capture.preview ? nullptr : &slot.analysis,
-   .binding=std::move(binding)},
+   .binding=std::move(binding),
+   .physical_capture=slot.metadata.physical_capture && !slot.metadata.capture.preview},
   revision);
  if (clean.valid()) slot.transparent_extent={};
  return true;

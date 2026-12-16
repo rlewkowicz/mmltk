@@ -258,14 +258,13 @@ batch arithmetic. More lanes consume memory without guaranteeing throughput.
 per-worker streams, model state, augmentation, matcher and target scratch.
 One worker uses the working model; parallel workers copy changed parameters to
 versioned replicas before forward. Active backbones/projectors/decoders use
-LayerNorm, including spatial LayerNorm. There is no SyncBatchNorm collective;
-parallel lanes reject mutable running-statistic buffers.
-
-The queued [DMA and heterogeneous-training plan](gpu-dma.md#planned-heterogeneous-training)
-adds weighted unequal rank batches and qualified P2P reduction, with global
-SyncBatchNorm for applicable trainable BatchNorm layers. These are pending
-changes; current LayerNorm models retain their normalization and weights.
-That work requires single-device loss/optimizer parity and measured quality equivalence.
+LayerNorm, including spatial LayerNorm. Preserve the existing normalization
+and pretrained weights. Parallel lanes guard mutable running statistics.
+The [heterogeneous training profile](gpu-dma.md#heterogeneous-training)
+uses global statistics for active trainable BatchNorm and a global gradient
+SUM with logical microbatch denominators. Check admitted per-card and
+per-rank counts in **System Info**. Numerical, quality and sustained speed
+results remain pending.
 
 [TargetScratch](../src/backend/models/rfdetr/training/target_builder.cpp) retains
 pinned metadata/packed-mask staging and device destinations. Nonempty lanes have

@@ -8,6 +8,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <vector>
 #include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/compiled_transfer.h"
 #include "src/backend/data/loading/data_loading_options.h"
@@ -36,6 +37,7 @@ public:
  void observe_host_ingress(std::size_t bytes) const noexcept;
  void require_available() const;
  [[nodiscard]] SourceTransfer actual() const noexcept;
+ [[nodiscard]] static std::vector<CompiledRoute> active_routes(std::size_t limit,bool& truncated);
  [[nodiscard]] const std::string& reason() const noexcept;
  [[nodiscard]] const CompiledDataset& source() const noexcept;
  [[nodiscard]] DiskResources resources() const noexcept;

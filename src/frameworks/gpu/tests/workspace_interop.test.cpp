@@ -5,6 +5,7 @@
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/tests/vulkan_workspace_fixture.h"
@@ -1568,6 +1569,36 @@ TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edit
   REQUIRE(source.valid());
   CHECK_FALSE(source.sampleable());
  }
+ std::stop_source display;
+ auto verification=std::make_shared<CaptureQualification>(CaptureGraphics{"display",display.get_token()});
+ const CaptureProduct product_identity{1,3,7,2,99};
+ SECTION("Unmatched or lost physical reads cannot confirm a run") {
+  auto selected=verification->select(pool,product_identity);
+  REQUIRE(selected);
+  CHECK_FALSE(verification->select(pool,product_identity));
+  SECTION("Failed commit") { selected->committed({1,3,8,2,99}); selected->released(99,true); }
+  SECTION("Missing commit") { selected->released(99,true); }
+  SECTION("Wrong revision") { selected->committed(product_identity); selected->released(98,true); }
+  SECTION("Revoked") { selected->committed(product_identity); selected->released(99,false); }
+  SECTION("Abandoned") { selected->committed(product_identity); selected.reset(); }
+  SECTION("Physical release pending at deadline") { selected->committed(product_identity); }
+  SECTION("Replaced candidate") {
+   selected.reset();
+   selected=verification->select(pool,{1,3,9,2,100});
+   REQUIRE(selected);
+   selected->committed({1,3,9,2,100});
+   selected->released(100,true);
+   verification->retire(2,true);
+   verification->finish(true);
+   CHECK_THROWS(verification->await_stop({},std::chrono::milliseconds(0)));
+   return;
+  }
+  verification->retire(1,true);
+  verification->finish(true);
+  CHECK_THROWS(verification->await_stop({},std::chrono::milliseconds(0)));
+  if (selected) selected->released(99,true);
+  CHECK_THROWS(verification->result("display"));
+ }
  SECTION("Initialized source preserves each display and release treatment") {
   enum class Draw { Clean, Exclusive, Shared, Recovered, Refused };
   const auto draw=GENERATE(Draw::Clean,Draw::Exclusive,Draw::Shared,Draw::Recovered,Draw::Refused);
@@ -1611,6 +1642,8 @@ TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edit
   }
   auto candidate=products.Acquire();
   CHECK_THROWS_AS(candidate.BindSource({.read=reader,.view=*crop}), std::invalid_argument);
+  auto selected=verification->select(pool,product_identity);
+  REQUIRE(selected);
   candidate.BindSource({.read=reader,.view=*crop,
    .convert=unexpected_conversion,
    .compose=[](ImagePlaneView clean,ImagePlaneView,ImagePlaneView target,std::uintptr_t handle) {
@@ -1619,7 +1652,7 @@ TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edit
     if (cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,83U,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))!=CUDA_SUCCESS)
      throw std::runtime_error("failed to submit workspace paint");
     if (clean.data==target.data && reject_in_place.exchange(false)) throw std::length_error("reject submitted edit after paint");
-   }});
+   },.qualification=selected});
   std::uint64_t released{};
   candidate.ObserveRelease(std::make_shared<ImageReadObserver::element_type>([&](ImageReadReceipt receipt){released=receipt.revision;}));
   ImagePlaneView semantic;
@@ -1645,6 +1678,7 @@ TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edit
    return;
   }
   auto product=products.Commit(std::move(candidate));
+  selected->committed(product_identity);
   const auto legacy=[](auto,auto,auto,auto,auto){FAIL("unexpected legacy finalization");};
   if (!products.PrepareDisplay(stream,product.revision(),workspace,legacy)) {
    const auto settled=products.SettleWorkspaces();
@@ -1704,7 +1738,14 @@ TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edit
    CHECK(replacement.revision()==100);
    CHECK(first(access.address+crop->offset)==83);
   }
-  peer.Release();
+  const bool stop_first=draw==Draw::Clean || draw==Draw::Shared;
+  auto settle=[&] { verification->retire(1,true); verification->finish(true); };
+  if (stop_first) settle();
+  auto waiting=std::async(std::launch::async,[&] { verification->await_stop({},std::chrono::seconds(5)); });
+  workspace->CompleteRead(product.revision(),1,1);
+  if (!stop_first) settle();
+  REQUIRE_NOTHROW(waiting.get());
+  CHECK_THROWS(verification->result("display"));
   CHECK(released==product.revision());
   if (draw==Draw::Exclusive) {
    CHECK(first(access.address+crop->offset)==83);

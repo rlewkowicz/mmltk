@@ -1,4 +1,5 @@
 #include "src/backend/media/live/live_sample_collector.h"
+#include <cstdlib>
 #include "src/backend/media/live/live_display_timing.h"
 #include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/media/live/live_performance_window.h"
@@ -542,12 +543,18 @@ public:
   if (!admitted_revision) throw contracts::FailedError("Live observation revision exhausted");
   std::stop_source next_stop;
   if (!worker_.SubmitDiscrete(
-       [this, request = std::move(capture), stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) -> detail::VisualRuntimeOwner::Notification {
+       [this, request = std::move(capture), stop = next_stop.get_token()](mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token) mutable -> detail::VisualRuntimeOwner::Notification {
    auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
    if (algorithm == nullptr) throw std::runtime_error("Live capture data plane is unavailable");
    algorithm->SetOutputAvailableSink([this] { static_cast<void>(worker_.NotifyContinuation()); });
-   if (stop.stop_requested()) return [this] { Settle(); };
    try {
+    qualification_=application_settings_?application_settings_->BeginCapture():nullptr;
+    if (stop.stop_requested()) return [this] { Settle(); };
+    if (qualification_ && (configuration_.retained_reader_document || !configuration_.screen_bus_address.empty() ||
+        configuration_.capture_api.ioctl || configuration_.capture_api.context || configuration_.capture_api.host_storage_released ||
+        std::getenv("MMLTK_QUALIFY_CAPTURE") || std::getenv("MMLTK_LIVE_MEASUREMENT")))
+     throw std::runtime_error("Fixture capture cannot verify an application route");
+    request.qualification=qualification_;
     algorithm->Start(request, {}, stop);
    } catch (...) {
     const auto failure = std::current_exception();
@@ -746,7 +753,7 @@ public:
    events_(std::move(event));
   } catch (...) { visual_events_failed_.store(true, std::memory_order_relaxed); }
  }
- void Settle(std::exception_ptr failure = {}, bool retired = false) noexcept {
+ void Settle(std::exception_ptr failure = {}, bool retired = false, bool clean_stop = false) noexcept {
   if (retired) {
    {
     std::lock_guard lock(mutex_);
@@ -756,19 +763,25 @@ public:
    }
    failure = frameworks::gpu::combine_image_failures(failure, worker_.FinishDeferredRetirement());
   }
+  std::shared_ptr<frameworks::gpu::CaptureQualification> verification;
   LiveSnapshot settled;
   int device;
   {
    std::scoped_lock lock(mutex_);
    if (!state_.running && !(retired && state_.frame.valid())) return;
    device = admitted_device_;
+   verification=std::move(qualification_);
    ReleaseHold();
    start_collection_ = false;
    configuration_.samples->Stop();
    state_.collection = configuration_.samples->state();
    state_.running = false;
    capture_started_ = false;
-   if (failure) state_.capture.mode = LiveCaptureMode::Failed;
+   state_.capture.route_verified=false;
+   if (failure) {
+    state_.capture.mode = LiveCaptureMode::Failed;
+    state_.capture.transport_refusal=visual_failure_detail(failure,"Live transport failed").substr(0,512);
+   }
    if (retired) {
     state_.frame = {};
     state_.document = {};
@@ -781,6 +794,7 @@ public:
    if (const auto next = contracts::next_compute_generation(state_.revision)) state_.lifecycle_revision = state_.revision = *next;
    settled = state_;
   }
+  if (verification) verification->finish(clean_stop && !failure);
   settled_.notify_all();
   if (failure) {
    auto detail = visual_failure_detail(failure, "Live operation failed");
@@ -1090,7 +1104,7 @@ private:
    failure = std::make_exception_ptr(std::runtime_error(detail));
   else if (reason == FinishReason::MetadataRefusal)
    failure = std::make_exception_ptr(contracts::InvalidIntentError("Live image metadata exceeds the aggregate publication capacity"));
-  return [this, failure] { Settle(failure); };
+  return [this, failure, reason] { Settle(failure,false,reason==FinishReason::Stop); };
  }
  detail::VisualRuntimeOwner::Notification Capture(mmltk::frameworks::gpu::SystemImageRuntime& runtime, const std::stop_token worker_stop) {
   auto* const algorithm = dynamic_cast<LiveAlgorithm*>(runtime.model());
@@ -1311,6 +1325,13 @@ private:
    (*available)->idle.store(false, std::memory_order_relaxed);
    std::shared_ptr<live::LiveAnalysisProduct> analysis{std::move(frame_read), &(*available)->product};
    bool captured = false;
+   std::shared_ptr<frameworks::gpu::CaptureRead> checkout;
+   if (qualification_ && facts.qualification_run && !selected && output->physical_capture && !output->capture.preview &&
+       output->capture.identity==facts.identity && output->binding.read && output->binding.valid() && output->arrival.session==facts.identity.session) {
+    checkout=qualification_->select(output->binding.pool(),{output->arrival.session,facts.identity.generation,
+      output->arrival.ordinal,output->model_generation,candidate.revision()});
+    output->binding.qualification=checkout;
+   }
    std::exception_ptr render_refusal;
    if (selected) {
     try {
@@ -1393,7 +1414,7 @@ private:
    output->binding={};
    runtime.FinalizeWorkspace(candidate, {});
    auto install=[this,&runtime,algorithm,selection_epoch,run_stop,frame,observed_screen_frame,refuse_capacity,capacity_failure,
-     identity=facts.identity,selected=std::move(selected),analysis=std::move(analysis),request=std::move(request),
+     checkout=std::move(checkout),identity=facts.identity,selected=std::move(selected),analysis=std::move(analysis),request=std::move(request),
      metadata=std::move(metadata),document=std::move(document),output=std::move(output),rendered_policy=std::move(rendered_policy)]
      (frameworks::gpu::SystemImageRuntime::OutputCandidate& candidate) mutable -> detail::VisualRuntimeOwner::Notification {
    if (run_stop.stop_requested() || candidate.revision()!=frame.revision) return {};
@@ -1517,6 +1538,8 @@ private:
           !latest_model.progress->admits(output->arrival, output->model_generation)) return;
      }
      auto pixels = runtime.CommitFinalizedOutput(std::move(candidate));
+     if (completion && checkout) checkout->committed({completion->capture_frame().session,completion->capture().identity.generation,
+      completion->arrival().ordinal,completion->generation(),frame.revision});
      const auto product_ns = common::system::steady_clock_now_ns();
      frame_change_=std::move(change);
      frame_output_=std::move(delivered);
@@ -1707,6 +1730,7 @@ private:
  std::vector<std::shared_ptr<AnalysisSlot>> analysis_slots_;
  VisualDeviceSettings settings_;
  SettingsSystem* application_settings_ = nullptr;
+ std::shared_ptr<frameworks::gpu::CaptureQualification> qualification_;
  ModelSystem* model_ = nullptr;
  DatasetSystem* dataset_ = nullptr;
  std::mutex policy_edits_;

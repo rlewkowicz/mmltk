@@ -131,6 +131,8 @@ struct LiveCaptureFacts final {
  std::optional<capture::CaptureTransport> transport{};
  std::optional<capture::DesktopTransport> desktop_transport{};
  bool qualification_run{}, route_verified{}, active_hdmi{};
+ MMLTK_MAX_BYTES(512U) std::string transport_refusal;
+ void desktop_route(bool direct,bool qualifying,bool bound,std::string refusal);
  MMLTK_MAX_NAME_BYTES std::string pixel_format{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};
@@ -153,6 +155,7 @@ struct LiveOutputGeometry final {
  mmltk::backend::media::capture::SourceArrival arrival{};
  std::uint64_t produced_ns{};
  frameworks::gpu::ImageSourceBinding binding{};
+ bool physical_capture{};
 };
 MMLTK_REFLECT_ENUM(LiveModelPhase)
 MMLTK_REFLECT_ENUM(LivePresentationStatus)

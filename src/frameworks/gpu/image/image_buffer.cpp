@@ -1292,6 +1292,7 @@ std::array<ImageCopyPath, 2U> ImageProductBuffer::CopyFromAs(ImageStream& stream
      throw std::runtime_error("typed clean input cannot access the selected context");
     auto retained=*binding;
     retained.release_observer.reset();
+    retained.qualification.reset();
     retained.probe={};
     receiver.Bind(source_plane,std::move(retained));
     paths[index]=ImageCopyPath::Retained;

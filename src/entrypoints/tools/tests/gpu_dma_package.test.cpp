@@ -210,6 +210,7 @@ with tempfile.TemporaryDirectory() as tmp:
     refuses(lambda: transaction("install-started", [TRIAL_ENTRY], stock=state))
     TRIAL_ENTRY.unlink()
     record = transaction("install-started", [TRIAL_ENTRY], stock=state)
+    refuses(lambda: inspection(True), "partial installation")
     place(record, TRIAL_ENTRY, lambda path: path.write_text("trial"))
     retry = transaction("install-started", [TRIAL_ENTRY], stock=state)
     place(retry, TRIAL_ENTRY, lambda _: sys.exit(1))
@@ -220,6 +221,13 @@ with tempfile.TemporaryDirectory() as tmp:
         receipt("trial-pending",nonce=nonce,entry=owned,stock=state)
         receipt("arming",nonce=nonce)
         fields["next_entry"] = TRIAL
+    receipt("enrolling")
+    check_files, real_preflight = verify_files, preflight
+    preflight = lambda armed: state
+    verify_files = lambda: None
+    checked = inspection(True)
+    assert checked["installed"] and checked["reboot_required"] and not checked["trial"] and not checked["armed"]
+    verify_files, preflight = check_files, real_preflight
     pending("failed-arm")
     original_entry = BASE / "owned"
     TRIAL_ENTRY.rename(original_entry)
@@ -234,6 +242,16 @@ with tempfile.TemporaryDirectory() as tmp:
     refuses(lambda: running_stock(state,"other",args))
     running_stock(state,release,args)
     a,b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    command_owner = run
+    def denied(*command, seconds):
+        assert command == ("pkcheck", "--action-id", "org.mmltk.dma.modify", "--process",
+                           "12,345,6789", "--allow-user-interaction") and seconds == 90
+        raise RuntimeError("host authorization denied")
+    run = denied
+    for operation in ("install", "restore", "capture"):
+        assert not authorize(b, {"action":operation}, 12, 6789, 345)
+        assert json.loads(a.recv(1024)) == dict(action=operation, ok=False, denied=True, error="host authorization denied")
+    run = command_owner
     a.send(b'{}')
     refuses(lambda: acknowledge(b,{},lambda: False))
     a.send(b'{}')
@@ -269,12 +287,21 @@ with tempfile.TemporaryDirectory() as tmp:
     pending("trial")
     receipt("trial",nonce="trial",stock=state,reboot_required=True)
     ARMING.unlink()
+    preflight = lambda armed: state
+    verify_files = lambda: None
+    checked = inspection(True)
+    assert checked["armed"] and checked["reboot_required"] and not checked["verified"]
+    verify_files, preflight = check_files, real_preflight
     fields.pop("next_entry")
     BOOT = "booted-trial"
     trial_boot = lambda: True
     receipt("active",nonce="trial")
     assert current_trial()["nonce"] == "trial"
-    request = dict(action="verify",nonce="request",boot=BOOT,package=IDENTITY,v=1)
+    verify_files = lambda: None
+    checked = inspection(True)
+    assert checked["trial"] and not checked["reboot_required"] and not checked["verified"]
+    verify_files = check_files
+    request = dict(action="verify",nonce="request",boot=BOOT,package=IDENTITY,v=2,session="",selection="")
     receipt("checking",operation="verify",nonce="request",trial="trial")
     staged = prepare_receipt("verify",trial="trial",desktop=True)
     live = LIVE/"verified.json"
@@ -292,7 +319,93 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(live.read_text()) == read_receipt("verify") == staged
     CHECKING.unlink()
     assert verified_trial() == "trial"
+    check_files = verify_files
+    verify_files = lambda: None
+    receipt("enrolling")
+    checked = inspection(True)
+    assert checked["verified"] and checked["installed"] and not checked["qualified"]
+    assert not checked["application_enrolled"]
+    receipt("active", nonce="different")
+    refuses(lambda: inspection(True), "stale live verification")
+    receipt("active", nonce="trial")
+    verify_files = check_files
+    # The setup protocol cannot publish a capture route from boot verification.
+    refuses(lambda: application_identity(os.getpid(), staged), "reviewed native browser host")
+    assert not (LIVE/"desktop.json").exists() and not (LIVE/"usb.json").exists()
+    receipt("enrolling", application="1"*64)
+    refuses(lambda: application_identity(os.getpid(), staged))
+    # Exercise the actual receipt, confirmation and recovery functions in
+    # temporary custody. Only the physical host inventory is substituted.
+    verify_boot, identify = verify, application_identity
+    verify = lambda prior: prior
+    application_identity = lambda pid, current: ("1"*64, "2"*64)
+    staged.update(selection="selected",driver="driver",devices={"pci":dict(uuid="gpu",bar_start=1,bar_bytes=2,domain="none")},
+                  producers={"usb_vram":dict(note="usb",uapi="abi")})
+    commit_receipt(staged)
+    publish(live,json.dumps(staged))
+    def capture_request(route):
+        return dict(action="capture",nonce=str(uuid.uuid4()),boot=BOOT,package=IDENTITY,
+                    v=2,session="session",selection="selected",route=route)
+    def physical(route):
+        identity = dict(package=IDENTITY,boot=BOOT,trial="trial",route=route,application="1"*64,runtime="2"*64,
+                        gpu_uuid="gpu",pci="pci",producer="usb/abi" if route=="Usb" else "driver",topology="pci:1:2:none",
+                        consumers="native",negotiated_format="1080p120",graphics_session="session",unlock=False)
+        return dict(identity=identity,installed=True,physical_transfer=True,visible=True,final_release=True,exact_result=True,
+                    all_consumers=True,fixture_only=False,explicit_raw_authority=False,unlock_boot_verified=False)
+    def start_capture(route):
+        record = capture_request(route)
+        claim_request(record,12,1000,456)
+        refuses(lambda: claim_request(record,12,1000,456),"replayed")
+        return record,begin_capture(record,12,1000,456)
+    for route in ("Desktop","Usb"):
+        record,intent = start_capture(route)
+        proof,marker = capture_paths(route)
+        assert marker.exists() and not proof.exists()
+        data = physical(route)
+        assert check_capture(record,data,12)==proof
+        a,b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        a.send(json.dumps(record).encode())
+        confirm_result(b,record,lambda: True,dict(evidence=data))
+        a.send(json.dumps(record).encode())
+        complete_capture(b,record,lambda: True,intent,data,12)
+        assert json.loads(a.recv(1024))["complete"] and not marker.exists()
+        assert json.loads(proof.read_text())==dict(nonce=record["nonce"],evidence=data)
+        a.close()
+        b.close()
+    independent = (LIVE/"desktop.json").read_bytes()
+    record,intent = start_capture("Usb")
+    proof,marker = capture_paths("Usb")
+    assert not proof.exists() and marker.exists()
+    data = physical("Usb")
+    for field in ("application","runtime","boot","graphics_session","producer","gpu_uuid","topology"):
+        changed = dict(data,identity=dict(data["identity"], **{field:"changed"}))
+        refuses(lambda: check_capture(record,changed,12))
+    refuses(lambda: check_capture(record,dict(data,fixture_only=True),12))
+    recover_capture()
+    assert not marker.exists() and not proof.exists()
+    for fault in ("before-write","after-write","lost-completion","changed-peer"):
+        record,intent = start_capture("Usb")
+        if fault=="after-write":
+            publish(proof,json.dumps(dict(nonce=record["nonce"],evidence=data)))
+        if fault in ("lost-completion","changed-peer"):
+            a,b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            if fault=="lost-completion":
+                a.shutdown(socket.SHUT_WR)
+                refuses(lambda: complete_capture(b,record,lambda: True,intent,data,12),"lost authorized peer")
+                assert json.loads(a.recv(1024))["complete"] and proof.exists()
+            else:
+                refuses(lambda: complete_capture(b,record,lambda: False,intent,data,12),"capture request changed")
+            a.close()
+            b.close()
+        assert marker.exists()
+        recover_capture()
+        assert not marker.exists() and not proof.exists() and (LIVE/"desktop.json").read_bytes()==independent
+        assert verified_trial()=="trial"
+    verify,application_identity = verify_boot,identify
+    for route in ("desktop", "usb"):
+        publish(LIVE/(route+".json"), "{}")
     revoke()
+    assert not (LIVE/"desktop.json").exists() and not (LIVE/"usb.json").exists()
     BOOT = "returned"
     refuses(current_trial,"stale trial")
     trial_boot = lambda: False
@@ -304,6 +417,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert returned["direct_root_pid"] == 42 and returned["stock"] == state
     assert read_receipt("closed")["nonce"] == "trial" and not live.exists()
     assert list((BASE/"receipts"/BOOT).glob("*-kernel--1.txt"))
+    preflight = lambda armed: state
+    verify_files = lambda: None
+    checked = inspection(True)
+    assert checked["restored"] and not checked["reboot_required"]
+    trial_boot = lambda: True
+    assert restore()["reboot_required"] and inspection(True)["reboot_required"]
 )", (checkout() / "platform/gpu-dma/host").string()});
  INFO(result.output_text);
  REQUIRE(result.exit_code == 0);

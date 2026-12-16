@@ -347,6 +347,7 @@ struct PointerRegion {
     rearmed: bool,
     pending_open: bool,
     trigger: Rectangle,
+    info: Rectangle,
     settings: Rectangle,
     surface: Surface,
     fallback: Option<&'static str>,
@@ -469,6 +470,7 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
         #[derive(Default)]
         struct Anchors {
             trigger: Option<Rectangle>,
+            info: Option<Rectangle>,
             settings: Option<Rectangle>,
         }
         impl widget::Operation for Anchors {
@@ -480,6 +482,8 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
                 if id == Some(&widget::Id::new(TRIGGER_ID)) {
                     self.trigger = Some(bounds);
+                } else if id == Some(&widget::Id::new(INFO_ID)) {
+                    self.info = Some(bounds);
                 } else if id == Some(&widget::Id::new(SETTINGS_ID)) {
                     self.settings = Some(bounds);
                 }
@@ -492,6 +496,7 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             .operate(&mut tree.children[0], layout, renderer, &mut anchors);
         let state = tree.state.downcast_mut::<PointerRegion>();
         state.trigger = anchors.trigger.unwrap_or_default();
+        state.info = anchors.info.unwrap_or_default();
         state.settings = anchors.settings.unwrap_or_default();
         if (state.surface, state.fallback) != (self.surface, self.fallback) {
             let leaving_status = state.surface == Surface::Status;
@@ -608,6 +613,8 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             let offset = layout.position() - Point::ORIGIN;
             let target = if (state.trigger + offset).contains(point) {
                 Some(TRIGGER_ID)
+            } else if self.surface == Surface::Page && (state.info + offset).contains(point) {
+                Some(INFO_ID)
             } else if self.surface == Surface::Page && (state.settings + offset).contains(point) {
                 Some(SETTINGS_ID)
             } else {

@@ -50,6 +50,7 @@ public:
   config.capture.device_path = request.video_device_path;
   config.capture.selection=request.selection;
   config.capture.graphics_session=configuration_.graphics_session;
+  config.capture.qualification=request.qualification;
   config.capture.device_api = configuration_.capture_api;
   config.capture.cuda_device_index = settings_.device;
   config.capture.execution = execution_;
@@ -173,7 +174,7 @@ public:
   }
   const auto& output = lease_.view();
   if (observed_screen_frame && output.capture.source == LiveSource::Screen) *observed_screen_frame = lease_.frame_revision().frame;
-  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display, output.arrival, output.produced_ns,output.binding};
+  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display, output.arrival, output.produced_ns,output.binding,output.physical_capture};
  }
  void DiscardOutput() noexcept override {
   if (configuration_.retained_reader_document) {

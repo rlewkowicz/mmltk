@@ -160,8 +160,19 @@ processes sixteen pixels per SIMD step without changing normalization/support.
 
 ## Compiled binary format
 
-Directory and benchmark compilers write **format 12**. Readers require that
-version. Recompile older splits from their sources. The native little-endian
+**Tensor13** uses one published object manifest and independently addressed
+shards. Its [binary records](../src/backend/data/compiled/compiled_tensor_format.h)
+start with a 256-byte `MMLTK013` header. Eight 80-byte directory entries
+describe catalog, sources, samples, target index, integrity, images, targets
+and semantics. A 128-byte sample record retains split, stable identity,
+source, geometry, planar float32 strides and useful and padded image bytes.
+Object-relative offsets work for files and separately admitted dedicated
+regions. Numeric targets have their own checked extents. Qualified reads
+verify whole payloads on the GPU. See [storage and migration](gpu-dma.md#storage-and-tensor-layout)
+for destination selection, publication and recovery.
+
+**Format 12** remains readable and can be migrated. Recompile older
+splits from their sources. The native little-endian
 Linux format stores absolute pixel and annotation offsets in a flat tail index.
 [Packed records](../src/backend/data/compiled/compiled_format.h) ·
 [Layout](../src/backend/data/compiled/compiled_file_layout.cpp) ·
@@ -511,7 +522,9 @@ compiler-published sample facts for Explore, Train, Predict, Validate and diagno
 2. Copy the bounded physical index and count eligible entries, instances and runs.
 3. Look up pixels and annotations by their recorded offsets as callers request them.
 
-There is one opening route, no full-payload verification option or pixel hash.
+This format-12 opening path has no pixel hash. For Tensor13, the compiled
+source reader selects Auto, required DMA, H2D or GDRCopy. Its actual
+selection and reason are visible in System Info while the reader is active.
 Unsupported/truncated layouts fail. On-demand annotation views check requested
 payload/joint extents and schema. Explicit mask availability reads flags,
 including present-empty; Train requests no unused summary. Explore reads needed

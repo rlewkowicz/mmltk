@@ -1,5 +1,22 @@
 #!/usr/bin/python3 -I
+def recover_capture():
+    # The owner holds the setup lock. A marker always makes just that
+    # route inadmissible, including when cleanup itself is interrupted.
+    for route in ("Usb", "Desktop"):
+        destination, marker = capture_paths(route)
+        if not marker.exists():
+            continue
+        intent = read_receipt(marker.stem)
+        require(intent["route"] == route, "misdirected capture recovery")
+        destination.unlink(missing_ok=True)
+        receipt("failed-" + route.lower(), nonce=intent["nonce"], trial=intent["trial"],
+                interrupted_boot=intent["boot"], session=intent["session"])
+        marker.unlink()
+        sync_parent(marker)
+
+
 def restore():
+    recover_capture()
     # Recovery remains usable even when the candidate manifest or modules are corrupt.
     revoke()
     state = restore_selection()
@@ -76,6 +93,7 @@ def fixture_complete(trial):
 
 
 def recover():
+    recover_capture()
     if ARMING.exists() or CHECKING.exists():
         failed("interrupted trial request")
         return

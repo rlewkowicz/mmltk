@@ -85,11 +85,23 @@ struct FirstCause {
   }
  }
 };
+using Edge = DiskTransferObservation::Edge;
+using Clock = std::chrono::steady_clock;
 struct Operation final {
  unsigned shard{};
  std::uint64_t offset{};
- std::uint32_t destination{}, size{}, registration{};
+ std::uint32_t destination{}, size{}, registration{}, draw{}, relative{};
+ void stamp(const DiskTransferObservation& observer, Edge edge, Clock::time_point at,int result=0,bool cancel=false,
+            std::uint64_t user_data=0) const noexcept {
+  observer.timing(observer.context,{.edge=edge,.at=at,.draw=draw,.offset=relative,.bytes=size,.result=result,
+   .shard=shard,.file_offset=offset,.user_data=user_data,.cancellation=cancel});
+ }
 };
+void unsubmitted(std::span<const Operation> operations,const DiskTransferObservation& observer) noexcept {
+ if (!observer.timing || operations.empty()) return;
+ const auto at=Clock::now();
+ for (const auto& op:operations) op.stamp(observer,Edge::Unsubmitted,at);
+}
 struct Mapping final {
  void* address = MAP_FAILED;
  std::size_t size{};
@@ -139,7 +151,10 @@ public:
   std::stop_callback interrupt(stop,[this]() noexcept {
    while (::eventfd_write(wake_.get(),1) < 0 && errno == EINTR) {}
   });
-  if (stop.stop_requested()) throw ReadCancelled();
+  if (stop.stop_requested()) {
+   unsubmitted(ops,observation);
+   throw ReadCancelled();
+  }
   const auto count=static_cast<unsigned>(ops.size());
   std::uint64_t originals=(1ULL << count)-1, cancellations=0;
   for (unsigned i=0;i<count;++i) {
@@ -154,9 +169,8 @@ public:
    entry.user_data=i+1;
   }
   settled_=false;
-  flush(count);
+  std::uint64_t pending_reads=0,pending_cancels=0;
   const auto prior=result.cancellations;
-  if (observation.report) observation.report(observation.context,DiskTransferObservation::Phase::Submitted,count,0);
   bool cancelled=false;
   int failure=0;
   const auto failed=[&](int error) {
@@ -165,6 +179,8 @@ public:
   };
   auto* cqes=control_.at<io_uring_cqe>(p_.cq_off.cqes);
   try {
+  flush(originals,pending_reads,false,ops,observation);
+  if (observation.report) observation.report(observation.context,DiskTransferObservation::Phase::Submitted,count,0);
   while (originals || cancellations) {
    if (!cancelled && (failure || stop.stop_requested())) {
     cancelled=true;
@@ -177,8 +193,8 @@ public:
      entry.user_data=i+1+maximum_depth;
     }
     const auto submitted=static_cast<unsigned>(std::popcount(cancellations));
+    flush(cancellations,pending_cancels,true,ops,observation);
     result.cancellations+=submitted;
-    flush(submitted);
    }
    auto head=load(p_.cq_off.head);
    const auto tail=load(p_.cq_off.tail);
@@ -197,13 +213,28 @@ public:
     const bool abort=cqe.user_data>maximum_depth;
     const auto id=cqe.user_data-1-(abort ? maximum_depth : 0);
     auto& mask=abort?cancellations:originals;
-    if (id>=count || !(mask & (1ULL<<id)) || cqe.flags & IORING_CQE_F_MORE) throw std::runtime_error("unrecognized tensor completion");
+    if (id>=count || !(mask & (1ULL<<id)) || cqe.flags & IORING_CQE_F_MORE) {
+     if (observation.timing) observation.timing(observation.context,{.edge=Edge::Unmatched,.at=Clock::now(),
+       .result=cqe.res,.user_data=cqe.user_data,.cancellation=abort});
+     throw std::runtime_error("unrecognized tensor completion");
+    }
     mask &= ~(1ULL<<id);
+    if (observation.timing) ops[id].stamp(observation,abort?Edge::Cancelled:Edge::Original,Clock::now(),cqe.res,abort,cqe.user_data);
     if (!failure && !abort && !(cancelled && cqe.res==-ECANCELED) && cqe.res!=static_cast<int>(ops[id].size)) failed(cqe.res<0?-cqe.res:EIO);
    }
    store(p_.cq_off.head,head);
   }
   } catch (...) {
+   if (observation.timing) {
+    const auto at=Clock::now();
+    const auto unfinished=[&](std::uint64_t outstanding,std::uint64_t pending,bool cancel) {
+     DiskTransferObservation::incomplete(outstanding,pending,[&](unsigned id,Edge edge) {
+      ops[id].stamp(observation,edge,at,0,cancel,id+1+(cancel?maximum_depth:0));
+     });
+    };
+    unfinished(originals,pending_reads,false);
+    unfinished(cancellations,pending_cancels,true);
+   }
    if (failure) throw std::system_error(failure,std::generic_category(),"tensor DMA failed before drainage");
    throw;
   }
@@ -222,13 +253,23 @@ private:
   entry={};
   return entry;
  }
- void flush(unsigned count) {
+ void flush(std::uint64_t targets,std::uint64_t& pending,bool cancel,std::span<const Operation> ops,const DiskTransferObservation& observer) {
+  auto count=static_cast<unsigned>(std::popcount(targets));
+  if (observer.timing) pending=targets;
   store(p_.sq_off.tail,tail_);
   while (count) {
+   const auto start=observer.timing?Clock::now():Clock::time_point{};
    const auto n=::syscall(SYS_io_uring_enter,fd_.get(),count,0,0,nullptr,0);
-   if (n<0 && errno==EINTR) continue;
-   if (n<0) throw errno_error("submit tensor DMA requests");
-   if (!n || static_cast<unsigned>(n)>count) throw std::runtime_error("lost tensor DMA submissions");
+   const auto error=n<0?errno:0;
+   if (observer.timing) {
+    const auto result=error?-error:static_cast<int>(n);
+    DiskTransferObservation::attempt(pending,result,[&](unsigned id,Edge edge) {
+     ops[id].stamp(observer,edge,start,result,cancel,id+1+(cancel?maximum_depth:0));
+    });
+   }
+   if (error==EINTR) continue;
+   if (error) throw std::system_error(error,std::generic_category(),"submit tensor DMA requests");
+   if (!n || static_cast<unsigned long>(n)>count) throw std::runtime_error("lost tensor DMA submissions");
    count-=static_cast<unsigned>(n);
   }
  }
@@ -264,7 +305,15 @@ struct Verification final {
  std::unique_ptr<gpu::ImageStream> stream;
  std::optional<gpu::DeviceContext> context;
  std::uintptr_t event{};
- ~Verification() { if (event) context->DestroyEvent(event); }
+ struct Timing { CUevent begin{},end{}; };
+ std::unique_ptr<std::array<Timing,Wave::capacity/Wave::batch>> timing;
+ ~Verification() {
+  if (timing) for (auto& pair:*timing) {
+   if (pair.begin) context->DestroyEvent(reinterpret_cast<std::uintptr_t>(pair.begin));
+   if (pair.end) context->DestroyEvent(reinterpret_cast<std::uintptr_t>(pair.end));
+  }
+  if (event) context->DestroyEvent(event);
+ }
 };
 struct Route final {
  std::shared_ptr<Route> quarantine;
@@ -371,6 +420,14 @@ struct FileDmaReader::State final {
    verification->context.emplace(pool.context());
    verification->event=verification->context->CreateEvent();
    ++resources.events;
+   if (options.observation.timing) {
+    verification->timing=std::make_unique<std::array<Verification::Timing,Wave::capacity/Wave::batch>>();
+    for (auto& pair:*verification->timing) {
+     ensure_cuda_driver_ok(cuEventCreate(&pair.begin,CU_EVENT_DEFAULT),"allocate SHA start");
+     ensure_cuda_driver_ok(cuEventCreate(&pair.end,CU_EVENT_DEFAULT),"allocate SHA completion");
+     resources.events+=2;
+    }
+   }
    verification->stream=std::make_unique<gpu::ImageStream>(pool.context());
    ++resources.streams;
    verification->status=gpu::PinnedHostBuffer::ForCurrentDevice(false,{}, {},+[](void* address,std::size_t bytes,unsigned flags){
@@ -445,6 +502,10 @@ struct FileDmaReader::State final {
     else pool.ReturnCharge(charges);
    }
   } ticket{pool.disk_owner(),ring};
+  if (options.observation.timing) {
+   const auto queued=Clock::now();
+   for (const auto& op:ops) op.stamp(options.observation,Edge::Queued,queued);
+  }
   for (const auto& op:ops) {
    auto& load=ticket.charges.at(controllers.at(op.shard));
    ++load.depth;
@@ -454,24 +515,34 @@ struct FileDmaReader::State final {
    const auto observed=ticket.pool.progress();
    if (ticket.pool.TryCharge(ticket.charges)) { ticket.acquired=true; break; }
    if (!ticket.pool.WaitProgress(observed,stop)) {
+    unsubmitted(ops,options.observation);
     if (stop.stop_requested()) throw ReadCancelled();
     throw std::runtime_error("disk DMA controller budget unavailable");
    }
   }
   try {
   if (ring) ring->run(route->files,ops,stats,stop,options.observation,pool.revocation_fd(),cause);
-  else for (const auto& op:ops) {
-   if (stop.stop_requested()) throw ReadCancelled();
+  else for (std::size_t index=0;index<ops.size();++index) {
+   const auto& op=ops[index];
+   if (stop.stop_requested()) {
+    unsubmitted(ops.subspan(index),options.observation);
+    throw ReadCancelled();
+   }
    nvme_vram_read request{op.offset,op.destination,op.size,0};
    // The dedicated driver returns only after the controller retires its
    // command. Cancellation prevents subsequent submissions.
    const auto& observer=options.observation;
    if (observer.report) observer.report(observer.context,DiskTransferObservation::Phase::Submitted,1,0);
+   if (observer.timing) op.stamp(observer,Edge::Submitted,Clock::now());
    const auto result=::ioctl(route->files[op.shard].get(),NVME_VRAM_READ,&request);
    const auto error=errno;
+   if (observer.timing) op.stamp(observer,Edge::Original,Clock::now(),result?-error:static_cast<int>(op.size));
    if (result) cause.record(std::make_exception_ptr(std::system_error(error,std::generic_category(),"dedicated NVMe tensor DMA")));
    if (observer.report) observer.report(observer.context,DiskTransferObservation::Phase::Settled,1,0);
-   if (result) throw std::system_error(error,std::generic_category(),"dedicated NVMe tensor DMA");
+   if (result) {
+    unsubmitted(ops.subspan(index+1),observer);
+    throw std::system_error(error,std::generic_category(),"dedicated NVMe tensor DMA");
+   }
   }
   } catch (...) { cause.record(); throw; }
   stats.physical+=static_cast<unsigned>(ops.size());
@@ -618,6 +689,18 @@ struct FileDmaReader::State final {
     if (!std::all_of(verified,verified+launched,[](auto value) { return value==1; }))
      throw std::runtime_error("tensor payload SHA-256 differs");
     local.verified=launched;
+    if (verification->timing) {
+     const auto checked=Clock::now();
+     for (unsigned j=0;j<launched;++j) {
+      float ms{};
+      if (j%Wave::batch==0) {
+       auto& pair=verification->timing->at(j/Wave::batch);
+       ensure_cuda_driver_ok(cuEventElapsedTime(&ms,pair.begin,pair.end),"measure GPU SHA verification");
+      }
+      options.observation.timing(options.observation.context,{.edge=Edge::Verified,.at=checked,
+       .draw=staging[work.jobs[j].first].draw,.sha_gpu_ns=static_cast<std::uint64_t>(ms*1e6)});
+     }
+    }
    },drive,&cause);
   };
   try {
@@ -643,7 +726,7 @@ struct FileDmaReader::State final {
     for (unsigned offset=0;offset<spec.padded_bytes;) {
      const auto bytes=std::min(options.chunk,spec.padded_bytes-offset);
      if (!grant.contains(offset,bytes) || bytes % member.alignment) throw std::runtime_error("DMA request exceeds tensor grant");
-     ops[queued++]={shards[i],spec.key.extent+offset,base+offset,bytes,registration[shards[i]]};
+     ops[queued++]={shards[i],spec.key.extent+offset,base+offset,bytes,registration[shards[i]],staging[i].draw,staging[i].relative+offset};
      offset+=bytes;
      if (queued==options.depth) { transfer({ops.data(),queued},local,stop,cause); queued=0; }
     }
@@ -656,13 +739,22 @@ struct FileDmaReader::State final {
     if (queued) { transfer({ops.data(),queued},local,stop,cause); queued=0; }
     bound([&] {
      visibility->AfterCompletion();
+     Verification::Timing* timing{};
+     if (verification->timing) {
+      const auto visible=Clock::now();
+      for (unsigned j=launched;j<ready;++j)
+       options.observation.timing(options.observation.context,{Edge::Visible,visible,staging[work.jobs[j].first].draw});
+      timing=&verification->timing->at(launched/Wave::batch);
+     }
      Wave batch=work;
      batch.count=ready-launched;
      std::copy_n(work.jobs+launched,batch.count,batch.jobs);
      recorded=false;
      integrity_pending=true;
+     if (timing) verification->stream->Record(reinterpret_cast<std::uintptr_t>(timing->begin));
      gpu::ensure_cuda_ok(detail::verify_integrity(batch,reinterpret_cast<std::uint32_t*>(verification->mapped_results)+launched,
        reinterpret_cast<cudaStream_t>(verification->stream->native_handle())),"verify GPU tensor SHA-256");
+     if (timing) verification->stream->Record(reinterpret_cast<std::uintptr_t>(timing->end));
      verification->stream->Record(verification->event);
      recorded=true;
      launched=ready;
@@ -719,7 +811,7 @@ struct FileDmaReader::State final {
    for (unsigned drive=0;drive<drive_count;++drive) {
     if (active[drive]) {
      try {
-      if (options.observation.issued) dispatch.queued[drive]=std::chrono::steady_clock::now();
+      if (options.observation.issued || options.observation.timing) dispatch.queued[drive]=std::chrono::steady_clock::now();
       workers[drive]->enqueue_borrowed(tasks[drive].emplace(&dispatch,drive,Dispatch::run));
       continue;
      } catch (...) { cause.record(); }
@@ -756,6 +848,11 @@ struct FileDmaReader::State final {
     if (writers[i] && options.observation.verified)
      options.observation.verified(options.observation.context,staging[i].lease.grant());
     output[i]=std::move(staging[i]);
+   }
+   if (options.observation.timing) {
+    const auto published=Clock::now();
+    for (unsigned i=0;i<wave.count;++i)
+     options.observation.timing(options.observation.context,{Edge::Published,published,output[wave.jobs[i].first].draw});
    }
    return stats;
   } catch (...) {

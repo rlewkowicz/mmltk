@@ -58,6 +58,13 @@ typename M::Window* extension_window(const LiveMeasurement::Window* window) noex
 }  // namespace
 const std::size_t GpuMeasurement::source_metadata_bytes = sizeof(detail::DeviceFrameGeneration);
 const std::size_t GpuMeasurement::ingress_metadata_bytes = sizeof(detail::DeviceFrameAdmission);
+SourceMeasurement* SourceMeasurement::configured() noexcept { return extension_mapping<SourceMeasurement>(".source"); }
+void SourceMeasurement::record(capture::SourceArrival arrival,SourceDisposition disposition) noexcept {
+ auto* probe=LiveMeasurement::configured();
+ if (!probe) return;
+ if (auto* rows=extension_window<SourceMeasurement>(probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns)))
+  rows->add({arrival,disposition});
+}
 GpuMeasurement* GpuMeasurement::configured() noexcept { return extension_mapping<GpuMeasurement>(".gpu"); }
 GpuMeasurement::Window* GpuMeasurement::at(const LiveMeasurement::Window* window) noexcept {
  return extension_window<GpuMeasurement>(window);
@@ -236,8 +243,7 @@ void UsbCaptureMeasurement::admit(const capture::CaptureFormatInfo& f) noexcept 
 }
 void UsbCaptureMeasurement::failed(const capture::Status& status, bool admitted, bool restored) noexcept {
  if (status.ok() || failure.load(std::memory_order_acquire) != Failure::None) return;
- const bool unavailable = status.code == capture::StatusCode::kUnsupported || status.code == capture::StatusCode::kPermissionDenied || status.code == capture::StatusCode::kCapacityRefused ||
-                          status.code == capture::StatusCode::kNoDevice;
+ const bool unavailable = status.code==capture::StatusCode::kNoDevice && status.absence!=capture::PhysicalAbsence::Unknown;
  status.message.copy(failure_reason.data(), failure_reason.size() - 1);
  failure.store(!restored ? Failure::Restoration : !admitted && unavailable ? Failure::Unavailable : Failure::Capture, std::memory_order_release);
 }
@@ -264,7 +270,7 @@ void UsbCaptureMeasurement::observe(const capture::UsbFrameObservation& observat
 void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o, std::uint64_t window_begin) noexcept {
  const auto index=clock_count.fetch_add(1,std::memory_order_relaxed);
  if (index<clocks.size()) clocks[index]={o.arrival,o.ready_ns,o.last_request_ns,o.device_pts.value_or(0),o.device_scr.value_or(0),o.discarded,
-   o.device_sof,o.device_pts.has_value(),o.device_scr.has_value(),o.corrupt,o.dropped,o.batches,o.rounds,o.peak_queued};
+   o.device_sof,o.device_pts.has_value(),o.device_scr.has_value(),o.corrupt,o.dropped,o.batches,o.rounds,o.peak_queued,o.first_chunk_ns,o.dispatched_bytes};
  if (o.batches) {
   timing[UsbDuration::queue_empty_after_reap].add(o.queue_gap_ns);
   timing[UsbDuration::reap].add(o.reap_ns);

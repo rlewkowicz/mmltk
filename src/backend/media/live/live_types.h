@@ -47,6 +47,7 @@ struct LiveOutputFrame final {
  // Borrowed until the output lease completes; its frame equals the lease revision.
  const LiveAnalysisProduct* analysis = nullptr;
  frameworks::gpu::ImageSourceBinding binding{};
+ bool physical_capture{};
  [[nodiscard]] bool matches_analysis(LiveFrameId) const noexcept;
  [[nodiscard]] bool valid() const noexcept {
   if (!clean || !semantic || clean==semantic || !width || !height || !ready_event || semantic_pitch_bytes<std::size_t{width}*4U) return false;

@@ -9,6 +9,7 @@
 #include <format>
 #include "src/test_support/image_test_utils.hpp"
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/media/live/detail/live_device_types.h"
 #include "src/backend/media/live/live_sample_collector.h"
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/media/live/live_training_sample.h"
@@ -403,6 +404,31 @@ extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes
 namespace mmltk::backend::media::live {
 namespace {
 using test_support::LiveAnalysisFixture;
+TEST_CASE("Desktop DMA eligibility follows the actual transferred source through replacement","[live][dma_capture]") {
+ DeviceFrameMetadata selected{};
+ selected.capture.identity={2,1};
+ selected.arrival={2,1};
+ selected.desktop_transfer(true,true);
+ CHECK_FALSE(selected.physical_capture);
+ selected.arrival.ordinal=2;
+ selected.desktop_transfer(true,false);
+ REQUIRE(selected.physical_capture);
+ selected.arrival.ordinal=3;
+ selected.desktop_transfer(true,true);
+ CHECK_FALSE(selected.physical_capture);
+ selected.arrival.ordinal=4;
+ selected.desktop_transfer(true,false);
+ DeviceFrameView view{};
+ static_cast<DeviceFrameMetadata&>(view)=selected;
+ CHECK(DeviceFrameMetadata::From(view).physical_capture);
+ selected.capture.preview=true;
+ selected.desktop_transfer(true,false);
+ CHECK_FALSE(selected.physical_capture);
+ selected={};
+ CHECK_FALSE(selected.physical_capture);
+ selected.desktop_transfer(false,false);
+ CHECK_FALSE(selected.physical_capture);
+}
 LiveAssistLayer additive_color_layer(LiveAssistLayer layer) {
  layer.mask_operation = imaging::AssistMaskOperation::Add;
  auto& color = layer.recipe.color;
@@ -2806,8 +2832,8 @@ void check_capture_worker_admission(int fd, const gpu::DeviceExecution& executio
 }
 TEST_CASE("Live hardware camera delivers 1080p120 BGR through restart", "[.hardware][live][cuda][camera]") {
  const auto* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
- if (!path || !*path) SKIP("Set MMLTK_LIVE_CAMERA_PATH to an idle BGR 1080p120 capture device");
- if (::access(path, R_OK | W_OK) < 0) SKIP("Physical camera unavailable: " << std::strerror(errno));
+ REQUIRE((path && *path));
+ REQUIRE(::access(path, R_OK | W_OK) == 0);
  REQUIRE(testsupport::checked_cuda_device_count());
  StartupOwner owner;
  auto config = owner.Configuration();
@@ -8574,10 +8600,18 @@ TEST_CASE("USB evidence distinguishes measured overlap, no matched frame and phy
  using enum perf::UsbCaptureMeasurement::Failure;
  SECTION("permission refusal before admission") {
   usb->failed({camera::StatusCode::kPermissionDenied, "denied"}, false, true);
-  CHECK(usb->failure.load() == Unavailable);
+  CHECK(usb->failure.load() == Capture);
  }
  SECTION("unsupported mapped route") {
   usb->failed({camera::StatusCode::kUnsupported, "mapping unavailable"}, false, true);
+  CHECK(usb->failure.load() == Capture);
+ }
+ SECTION("unknown device failure and unavailable capacity remain failures") {
+  usb->failed({GENERATE(camera::StatusCode::kNoDevice,camera::StatusCode::kCapacityRefused), "unsatisfied prerequisite"}, false, true);
+  CHECK(usb->failure.load() == Capture);
+ }
+ SECTION("positive pre-admission camera or signal absence") {
+  usb->failed({camera::StatusCode::kNoDevice,"absent",GENERATE(camera::PhysicalAbsence::Camera,camera::PhysicalAbsence::HdmiSignal)},false,true);
   CHECK(usb->failure.load() == Unavailable);
  }
  SECTION("unplug on an admitted stream") {

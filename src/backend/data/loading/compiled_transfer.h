@@ -1,5 +1,9 @@
 #pragma once
+#include "src/backend/data/loading/data_loading_options.h"
 #include <atomic>
+#include <bit>
+#include <cerrno>
+#include <string>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -13,6 +17,16 @@ namespace mmltk::backend::data {
 namespace tensor {
 enum class Payload : std::uint8_t { Image, Numeric, Semantics };
 }
+// Copied at admission and retired with the issuing reader.
+struct CompiledRoute final {
+ int device{};
+ std::uint32_t rank{};
+ SourceTransfer selected{},actual{};
+ bool raw{};
+ MMLTK_MAX_BYTES(512U) std::string reason;
+ bool operator==(const CompiledRoute&) const = default;
+};
+MMLTK_REFLECT_FIELDS(CompiledRoute)
 struct ReadCancelled final : std::runtime_error {
  ReadCancelled():std::runtime_error("tensor read cancelled") {}
 };
@@ -54,6 +68,44 @@ struct DiskTransferObservation final {
  void (*assignment)(void*,unsigned controller,unsigned preferred_device,unsigned rank,unsigned shard,int device,std::uint64_t sample,std::uint32_t issued) noexcept = nullptr;
  void (*issued)(void*,const TensorRead&,std::chrono::nanoseconds) noexcept = nullptr;
  std::uint64_t (*cpu_clock)() noexcept=nullptr;
+ // The read owns the draw indices until its joined workers return. A chunk is
+ // identified by that draw and its offset in the whole padded extent.
+ enum class Edge : std::uint8_t {
+  Queued, Submitted, Partial, Retry, SubmissionFailed, Unsubmitted, Unresolved, Unmatched,
+  Original, Cancelled, Visible, Verified, Published
+ };
+ struct Stamp {
+  Edge edge{};
+  std::chrono::steady_clock::time_point at{};
+  unsigned draw{}, offset{}, bytes{};
+  int result{};
+  std::uint64_t sha_gpu_ns{}; // charged once to the first draw of a shared batch
+  unsigned shard{};
+  std::uint64_t file_offset{},user_data{};
+  bool cancellation{};
+ };
+ void (*timing)(void*,Stamp) noexcept=nullptr;
+
+ // Observational only. A short enter accepts the prefix in SQE order,
+ // including when the cancellation targets are a sparse original mask.
+ static void attempt(std::uint64_t& pending,int result,auto emit) noexcept {
+  const bool progress=result>0 && result<=std::popcount(pending);
+  int accepted=progress?result:0;
+  for (auto bits=pending;bits;bits&=bits-1) {
+   const auto id=static_cast<unsigned>(std::countr_zero(bits));
+   if (accepted) {
+    --accepted;
+    pending&=pending-1;
+    emit(id,Edge::Submitted);
+   } else emit(id,progress?Edge::Partial:result==-EINTR?Edge::Retry:Edge::SubmissionFailed);
+  }
+ }
+ static void incomplete(std::uint64_t outstanding,std::uint64_t pending,auto emit) noexcept {
+  for (auto bits=outstanding;bits;bits&=bits-1) {
+   const auto id=static_cast<unsigned>(std::countr_zero(bits));
+   emit(id,pending&(1ULL<<id)?Edge::Unsubmitted:Edge::Unresolved);
+  }
+ }
 };
 struct DiskResources final {
  std::uint32_t registrations{}, status_allocations{}, streams{}, events{};

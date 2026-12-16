@@ -167,6 +167,10 @@ struct DeviceFrameMetadata {
  std::uint64_t produced_ns = 0U;
  capture::SourceArrival arrival{};
  bool short_frame = false;
+ bool physical_capture{};
+ void desktop_transfer(bool direct, bool neutral) noexcept {
+  physical_capture=direct && !neutral && !capture.preview;
+ }
  [[nodiscard]] static DeviceFrameMetadata Captured(const capture::FilledCaptureSlotLease& lease) noexcept;
  [[nodiscard]] static DeviceFrameMetadata From(const DeviceFrameView& view) noexcept;
  [[nodiscard]] DeviceFrameView View(std::uint32_t slot, CUdeviceptr pixels, std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes, cudaEvent_t ready, cudaStream_t stream) const noexcept;
@@ -254,7 +258,8 @@ inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCa
   .captured_ns = lease.capture_ns(),
   .produced_ns = lease.produced_ns(),
   .arrival = lease.arrival(),
-  .short_frame = lease.short_frame()
+  .short_frame = lease.short_frame(),
+  .physical_capture = lease.transport()==capture::CaptureTransport::UsbVramDma && !lease.short_frame()
  };
 }
 inline DeviceFrameMetadata DeviceFrameMetadata::From(const DeviceFrameView& view) noexcept { return static_cast<const DeviceFrameMetadata&>(view); }

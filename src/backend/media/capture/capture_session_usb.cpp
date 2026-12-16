@@ -330,19 +330,25 @@ struct CaptureSession::Impl::Usb final {
  UsbCaptureFrames<Usb> pipeline{*this, session.slots_, session.filled_mutex_, session.shutdown_, session.rate_limit_, session.config.arrival};
  std::atomic<bool> enabled{}, stopping{};
  bool notify{};
- void verify_mode(std::uint32_t interval,bool active) {
+ void verify_mode(std::uint32_t interval,bool active,bool committed=false) {
   auto& config=session.config;
-  if (config.qualification_requested) return;
-  const auto& decision=config.camera.decision;
-  if (!config.camera.proof || !config.camera.proof->current() ||
-      config.usb_mode(session.snapshot_format(),interval)!=decision.capability.identity.negotiated_format)
-   throw std::system_error(ENOTSUP,std::generic_category(),"camera DMA mode or proof changed");
+  if (config.qualification_requested && !config.qualification) return;
+  if (!config.camera.proof || !config.camera.proof->current())
+   throw std::system_error(ENOTSUP,std::generic_category(),"camera DMA proof changed");
+  auto actual=config.usb_mode(session.snapshot_format(),interval);
+  if (config.qualification) {
+   if (!config.active_hdmi) throw std::runtime_error("camera qualification requires active HDMI");
+   // Only the post-start check sees the final hardware commitment.
+   if (committed) config.qualification->bind(std::move(actual));
+  } else if (actual!=config.camera.decision.capability.identity.negotiated_format)
+   throw std::system_error(ENOTSUP,std::generic_category(),"camera DMA mode changed");
   if (!active) config.camera.proof->Observe([owner=&session,identity=session.active_identity()] {
    owner->RetainFirstFailure(identity,capture_internal::MakeStatus(StatusCode::kUnsupported,"camera DMA admission withdrawn"));
    static_cast<void>(owner->request_stop(identity));
   });
  }
  std::uint64_t reaped_ns{};
+ bool sampling_frame{};
  explicit Usb(Impl& owner, const gpu::DeviceExecution& device) : session(owner), execution(device) {}
  usb_file opened() const { return {file.get(), session.config.device_api.context, session.config.device_api.ioctl}; }
  bool observing() const { return session.config.observe_usb && session.config.observe_usb_work && session.config.usb_observing && session.config.usb_observing(); }
@@ -423,7 +429,7 @@ struct CaptureSession::Impl::Usb final {
   for (unsigned i = 0; i < lanes; ++i) workers[i].init(*this, i);
  }
  std::uint64_t reaped(std::size_t bytes, unsigned outstanding, bool successful, bool copied) {
-  if (!observing()) return 0;
+  if (!sampling_frame && !observing()) return 0;
   const auto stamp = capture_internal::NowNs();
   if (successful) session.config.observe_usb_work(UsbWork::Reaped, stamp, bytes, outstanding);
   if (copied) session.config.observe_usb_work(UsbWork::KernelReapCopy, stamp, bytes, outstanding);
@@ -437,6 +443,7 @@ struct CaptureSession::Impl::Usb final {
    if (!storage->frames[i].mapped->try_writers(bands, storage->frames[i].writers)) return false;
   }
   frame.sample = observing();
+  sampling_frame=frame.sample;
   if (frame.sample) {
    frame.first_chunk = frame.last_request = frame.dispatched = 0;
    frame.first_write.fill(0);
@@ -455,6 +462,7 @@ struct CaptureSession::Impl::Usb final {
   }
  }
  void frame_ended(std::optional<unsigned> slot, bool eligible, bool valid, bool admit, const usb_frame_clock& clock) {
+  sampling_frame=false;
   if (!valid)
    ++session.usb_corrupt_frames_;
   else
@@ -517,7 +525,7 @@ struct CaptureSession::Impl::Usb final {
   if (vram) {
    verify_mode(mode.interval,true);
    vram->start(std::move(session.producer_session_),mode);
-   verify_mode(mode.interval,true);
+   verify_mode(mode.interval,true,true);
    set_actual_rate();
    session.streaming_.store(true,std::memory_order_release);
    return;
@@ -547,7 +555,7 @@ struct CaptureSession::Impl::Usb final {
   if (vram) {
    const auto interval=usb_video_interval(&mode,target.numerator,target.denominator);
    if (interval!=mode.interval) {
-    verify_mode(interval,true);
+    verify_mode(interval,true,true);
     mode.interval=interval;
     vram->change_rate(mode);
    }

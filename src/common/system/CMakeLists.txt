@@ -7,6 +7,7 @@ mmltk_configure_component(mmltk_common_system PUBLIC_DECLARATIONS)
 mmltk_register_public_headers(mmltk_common_system
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
+        dma_setup.h
         cpu_affinity.h
         capture_worker_role.h
         capture_worker_placement.h
@@ -21,6 +22,7 @@ mmltk_register_public_headers(mmltk_common_system
 )
 mmltk_register_ordinary_sources(
     mmltk_common_system
+    dma_setup.cpp
     cpu_affinity.cpp
     cpu_partition.cpp
     capture_placement_protocol.cpp
@@ -38,6 +40,7 @@ target_link_libraries(mmltk_common_system
         mmltk::frameworks::reflection
         Threads::Threads
         numa
+        nlohmann_json
 )
 
 mmltk_register_header_isolation(mmltk_common_system)

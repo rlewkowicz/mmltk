@@ -729,6 +729,18 @@ are separately owned evidence. [Select the scenario archive](#select-captures-an
 after rotation. Enabled acceptance requires complete physical/rendered chains;
 missing-record exceptions or generic query hypotheses cannot prove handoffs.
 
+## Live measurement records
+
+Enabled capture measurement keeps version 6 analysis, version 2 GPU
+companion, version 1 source dispositions and version 6 USB mappings
+separate. Match exact source, provider and physical settlement identities.
+Keep projected or unknown timing quality visible. Overflow and missing
+records preclude a complete timing result. The first participating USB
+timestamp measures request completion, leaving any earlier arrival
+unmeasured. [Timing references](gpu-dma.md#throughput-targets) distinguish
+visibility, analysis and confirmed presentation. These optional records
+have no admission or retirement authority.
+
 ## Capture supervisor custody
 
 [Supervised camera runs](commands.md#supervised-camera-capture) publish
@@ -736,7 +748,10 @@ missing-record exceptions or generic query hypotheses cannot prove handoffs.
 launch. The wrapper records that identity with the owner registration and
 container label. [The supervisor](../tools/runtime/capture_run.cpp) holds
 the file lock through cleanup. Byte zero is `A` while active, `R` after
-successful restoration or `F` after failed restoration. The wrapper writes
+successful restoration or `F` after failed restoration. In ordinary mode
+`N` identifies a restored pre-fork refusal with no workload child.
+Only locked settlement without cancellation can permit fallback.
+The wrapper writes
 `C` at byte one to request cancellation and waits for the lock. A selected
 UVC recovery record can follow at offset two.
 

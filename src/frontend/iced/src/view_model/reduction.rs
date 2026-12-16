@@ -26,6 +26,7 @@ impl ApplicationModel {
 
     pub fn clear_peer_state(&mut self) {
         self.pending.clear();
+        self.system_info = None;
         // Replies from the departed peer are retired with their correlations.
         // A cancelled preparation cannot wait for one to arrive after reconnect.
         self.workflow.pending_start = None;

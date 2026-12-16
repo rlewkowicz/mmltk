@@ -13,6 +13,7 @@
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/data/compiler/dataset_compile_progress.h"
 #include <nlohmann/json.hpp>
+#include <linux/videodev2.h>
 #include <catch2/generators/catch_generators.hpp>
 #include <stb_image_write.h>
 #include <filesystem>
@@ -447,6 +448,22 @@ TEST_CASE("Physical evidence pairs preview and analyzed revisions with independe
   const auto drained=PerformanceAudit::report_source_frames(*measurement, *interval, nullptr);
   CHECK(drained.at("frames").front().at("newer_at_analysis_display")==2);
   CHECK(drained.at("newer_unknown")==0);
+  auto outcomes=std::make_unique<perf::SourceMeasurement::Window>();
+  const backend::media::capture::SourceArrival next_frame{7,2,200,175};
+  measurement->arrivals.add(next_frame);
+  measurement->ready.add({next_frame,170,210});
+  measurement->trailing.count=0;
+  measurement->trailing.add({7,3,1300,1290});
+  const auto joined=[&]{return PerformanceAudit::report_source_frames(*measurement,*interval,nullptr,outcomes.get());};
+  CHECK(joined().at("coverage_complete")==false);
+  outcomes->add({next_frame,perf::SourceDisposition::CancelledRetry});
+  CHECK(joined().at("coverage_complete")==false);
+  outcomes->add({next_frame,perf::SourceDisposition::PendingReplaced});
+  CHECK(joined().at("coverage_complete")==true);
+  CHECK(joined().at("superseded")==1);
+  CHECK(joined().at("newer_unknown")==0);
+  outcomes->entries[1].disposition=perf::SourceDisposition::ResultPressure;
+  CHECK(joined().at("coverage_complete")==false);
  } else CHECK(result.at("budget_pass")==false);
 }
 TEST_CASE("Live benchmark joins each provider and partitions every dispatch observation","[workspace][audit][performance]") {
@@ -622,22 +639,138 @@ TEST_CASE("Controlled products join exact operation windows and late physical re
  if (fault=="none") CHECK(report.at("operation_evidence").back().at("operations").back().at("end_ns")==1230);
  if (fault=="other publication") CHECK(report.at("unpaired_confirmations")>0);
 }
+TEST_CASE("An armed USBFS observation follows ingress through the final reap after disarm","[workspace][audit][performance]") {
+ namespace perf=backend::media::live::performance;
+ auto mapping=std::make_unique<perf::LiveMeasurement>();
+ auto& window=mapping->windows.front();
+ window.begin_ns=100;
+ window.end_ns=200;
+ window.instrumented=true;
+ window.observe_route({.width=4,.height=2,.pixel_format=V4L2_PIX_FMT_BGR24,.pitch=12,
+  .numerator=120,.denominator=1,.camera=backend::media::capture::CaptureTransport::UsbDmaRows});
+ mapping->published=1;
+ CHECK_FALSE(mapping->selected_window());
+ mapping->selected=1;
+ REQUIRE(mapping->selected_window()==&window);
+ CHECK_FALSE(mapping->at(90));
+ CHECK(mapping->at(110)==&window);
+ // A source validated inside but reaped before the window belongs to
+ // the earlier population. A sampled request may drain after disarm.
+ auto requests=std::make_unique<perf::UsbCaptureMeasurement::Window>();
+ auto analysis=std::make_unique<perf::AnalysisMeasurement::Window>();
+ backend::media::capture::UsbFrameObservation frame{.first_chunk_ns=180,.first_write_ns=190,.last_request_ns=215,
+  .ready_ns=225,.dispatched_bytes=24,.first_settled_ns=195,.arrival={42,3,220,180}};
+ REQUIRE(mapping->at(frame.arrival.ingress_ns)==&window);
+ mapping->selected=0;
+ CHECK_FALSE(mapping->selected_window());
+ CHECK_FALSE(mapping->at(frame.last_request_ns));
+ REQUIRE(mapping->at(frame.arrival.ingress_ns)==&window);
+ requests->record(frame,window.begin_ns);
+ analysis->arrivals.add(frame.arrival);
+ analysis->ready.add({frame.arrival,0,230});
+ const auto result=PerformanceAudit::report_usb(*requests,*analysis,window);
+ CHECK(result.at("drain_tails")==1);
+ CHECK(result.at("request_timing_complete")==true);
+ CHECK(result.at("last_participating_request_to_assembly").at("maximum_observed_ns")==10);
+}
+TEST_CASE("Direct USB windows use the actual request clock and an independent exact source population","[workspace][audit][performance]") {
+ namespace perf=backend::media::live::performance;
+ using Window=perf::AnalysisMeasurement::Window;
+ using backend::media::capture::CaptureTransport;
+ const auto transport=GENERATE(CaptureTransport::UsbVramDma,CaptureTransport::UsbDmaRows,CaptureTransport::UsbDmaChannels,CaptureTransport::UsbGdrRows);
+ const bool vram=transport==CaptureTransport::UsbVramDma;
+ auto window=std::make_unique<perf::LiveMeasurement::Window>();
+ window->begin_ns=50;
+ window->end_ns=1000;
+ window->observe_route({.width=1920,.height=1080,.pixel_format=V4L2_PIX_FMT_BGR24,.pitch=5764,.numerator=120,.denominator=1,.camera=transport});
+ auto analysis=std::make_unique<Window>();
+ auto usb=std::make_unique<perf::UsbCaptureMeasurement::Window>();
+ const backend::media::capture::SourceArrival arrival{7,1,100,90};
+ analysis->arrivals.add(arrival);
+ analysis->ready.add({arrival,0,108});
+ analysis->settled.add({{arrival,3,111},115});
+ analysis->physical.add({arrival,120,42,111,135,73,false,3,7,1,51});
+ Window::Release read{.arrival=arrival,.revision=42,.settled=140,.allocation=14,.model=3,.composition=125,.device=2,.transfer=7,.publication=51};
+ analysis->releases.add(read);
+ read.settled=129;
+ analysis->submissions.add(read);
+ const auto recording=backend::media::capture::UsbFrameObservation{.first_chunk_ns=90,.first_write_ns=95,.last_request_ns=97,
+  .ready_ns=vram?100U:103U,.dispatched_bytes=5764U*1080,.first_settled_ns=99,.arrival=arrival,.batches=vram?1U:0U,.rounds=vram?1U:0U};
+ usb->record(recording,window->begin_ns);
+ const auto requests=[&] { return PerformanceAudit::report_usb(*usb,*analysis,*window); };
+ const auto joined=[&] {
+  const auto evidence=requests();
+  return PerformanceAudit::report_source_frames(*analysis,*window,nullptr,nullptr,&evidence);
+ };
+ const auto valid=requests();
+ REQUIRE(valid.at("request_timing_complete")==true);
+ CHECK(valid.at("useful_pixel_bytes")==6220800);
+ CHECK(valid.at("row_padding_bytes")==4320);
+ CHECK(valid.at("first_wire_byte_ns").is_null());
+ CHECK(valid.at("card_buffering_ns").is_null());
+ CHECK(valid.at("ingress_clock")== (vram?"first participating kernel request completion":"first participating userspace usbfs reap"));
+ CHECK(joined().at("frames").front().at("source_origin_ns").is_null());
+ CHECK(joined().at("budget_pass")==true);
+ CHECK(PerformanceAudit::report_source_frames(*analysis,*window,nullptr).at("coverage_complete")==false);
+ auto& row=usb->clocks.front();
+ SECTION("missing observation") { usb->clock_count=0; usb->frames=0; }
+ SECTION("duplicate") { usb->record(recording,window->begin_ns); }
+ SECTION("foreign session") { ++row.arrival.session; }
+ SECTION("wrong ordinal") { ++row.arrival.ordinal; }
+ SECTION("different ingress") { ++row.arrival.ingress_ns; }
+ SECTION("different validation") { ++row.arrival.monotonic_ns; }
+ SECTION("missing independent arrival") { analysis->arrivals.count=0; }
+ SECTION("missing readiness") { analysis->ready.count=0; }
+ SECTION("bad payload") { --row.dispatched_bytes; }
+ SECTION("padding inconsistent") { --window->route.pitch; }
+ SECTION("first request missing") { row.first_chunk_ns=0; }
+ SECTION("final request missing") { row.last_request_ns=0; }
+ SECTION("assembly missing") { row.ready_ns=0; }
+ SECTION("readiness before assembly") { analysis->ready.entries.front().gpu=98; }
+ SECTION("corruption") { row.corrupt=true; }
+ SECTION("overflow") { usb->timing[perf::UsbDuration::reap].count=UINT32_MAX; }
+ SECTION("V4L2 or desktop requires producer timestamps") {
+  window->route.camera=GENERATE(CaptureTransport::V4l2,CaptureTransport::Auto);
+  CHECK(PerformanceAudit::report_source_frames(*analysis,*window,nullptr).at("missing_source_origin")==1);
+ }
+ SECTION("draining end of window remains joined") {
+  window->end_ns=99;
+  analysis->trailing.add({7,2,200,190});
+  CHECK(requests().at("drain_tails")==1);
+  CHECK(requests().at("request_timing_complete")==true);
+  CHECK(joined().at("coverage_complete")==true);
+  return;
+ }
+ CHECK(requests().at("request_timing_complete")==false);
+ CHECK(joined().at("coverage_complete")==false);
+}
 TEST_CASE("Capture target requires matched rates and confirmed distinct frames in every analysis window","[workspace][audit][performance]") {
  using Json=nlohmann::json;
  const Json outputs=Json::array({{{"current_mode","width: 2560 px, height: 1440 px, refresh: 240.000 Hz"}}});
- const Json source{{"useful_completions",14400},{"mean_useful_interval_ns",4166666.0},{"unique_sources",14400},{"unique_origin_stamps",14400},{"distinct_confirmed_in_window",14400},{"distinct_confirmation_stamps",14400},{"budget_pass",true}};
- const Json interval{{"capture_route",{{"known",true},{"changed",false},{"rate",{240,1}}}},{"stage","analysis"},{"native_interval_ns",60'000'000'000ULL},{"browser",{{"interval_overflow",false},{"product",{{"display_clock","confirmed"}}}}},
+ const Json source{{"useful_completions",3000},{"settled_in_window",4100},{"unique_sources",7200},{"unique_origin_stamps",7200},{"distinct_confirmed_in_window",3500},{"distinct_confirmation_stamps",3500},{"budget_pass",true}};
+ const Json interval{{"capture_route",{{"known",true},{"changed",false},{"width",1920},{"height",1080},{"rate",{120,1}}}},{"stage","analysis"},{"native_interval_ns",60'000'000'000ULL},{"browser",{{"interval_overflow",false},{"product",{{"display_clock","confirmed"}}}}},
                      {"display_evidence",{{"coverage_complete",true}}},{"native",{{"analysis",{{"source_to_display",source}}}}}};
  auto windows=Json::array({interval,interval,interval});
- const auto result=[&]{return PerformanceAudit::capture_targets(windows,{240,1},outputs);};
+ const auto result=[&]{return PerformanceAudit::capture_targets(windows,{120,1},outputs);};
  CHECK(result().at("met")==true);
  CHECK(PerformanceAudit::capture_targets(windows,{60000,1001},outputs).at("source_rate_supported")==false);
  CHECK(PerformanceAudit::capture_targets(windows,{240,1},Json::array()).at("display_rate_supported").is_null());
- CHECK(PerformanceAudit::capture_targets(windows,{240,1},Json::array({{{"current_mode","refresh: 120.000 Hz"}}})).at("met")==false);
- SECTION("different negotiated window"){windows[1]["capture_route"]["rate"]={120,1};}
- SECTION("useful throughput below cadence"){windows[1]["native"]["analysis"]["source_to_display"]["mean_useful_interval_ns"]=4200000.0;}
- SECTION("missing source stamp"){windows[1]["native"]["analysis"]["source_to_display"]["unique_origin_stamps"]=14399;}
- SECTION("same presentation stamp"){windows[2]["native"]["analysis"]["source_to_display"]["distinct_confirmation_stamps"]=14399;}
+ CHECK(PerformanceAudit::capture_targets(windows,{120,1},Json::array({{{"current_mode","refresh: 60.000 Hz"}}})).at("met")==true);
+ SECTION("Direct USB counts only joined source arrivals") {
+  for (auto& row:windows) {
+   row["capture_route"]["camera"]="UsbVramDma";
+   row["native"]["analysis"]["source_to_display"]["unique_origin_stamps"]=0;
+   row["native"]["usb"]={{"drops",0},{"corrupt",0},{"uvc_device_clock",{{"overflow",false}}},
+    {"request_timing_complete",true},{"matched_sources",7200},{"frames",7200}};
+  }
+  CHECK(result().at("met")==true);
+  windows[1]["native"]["usb"]["matched_sources"]=7199;
+ }
+ SECTION("different negotiated window"){windows[1]["capture_route"]["rate"]={240,1};}
+ SECTION("capture below cadence"){windows[1]["native"]["analysis"]["source_to_display"]["unique_sources"]=7199;}
+ SECTION("unconfirmed analysis"){windows[1]["native"]["analysis"]["source_to_display"]["useful_completions"]=0;}
+ SECTION("missing source stamp"){windows[1]["native"]["analysis"]["source_to_display"]["unique_origin_stamps"]=7199;}
+ SECTION("no presentation stamp"){windows[2]["native"]["analysis"]["source_to_display"]["distinct_confirmation_stamps"]=0;}
  SECTION("lost observations"){windows[1]["native"]["analysis"]=nullptr;}
  SECTION("incomplete window"){windows.erase(windows.begin());}
  SECTION("estimated feedback"){windows[0]["browser"]["product"]["display_clock"]="estimated";}
@@ -1209,6 +1342,17 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
  CHECK(mode.at("modifier") == (dma ? Json(modifier) : Json(nullptr)));
  CHECK(mode.at("transport") == (dma ? "dma-buf" : "shm"));
  CHECK(mode.at("planes") == (dma ? 2 : 1));
+ SECTION("Only an implicit faster comparison may report an otherwise matching lower grant as unavailable") {
+  request.rate={240,1};
+  CHECK(PerformanceAudit::unsupported_faster_mode(request,facts,false,false)==dma);
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,true,false));
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,false,true));
+  facts.producer_error="source failed";
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,false,false));
+  facts.producer_error.clear();
+  request.rate={120,1};
+  CHECK_FALSE(PerformanceAudit::unsupported_faster_mode(request,facts,false,false));
+ }
  SECTION("equivalent requested rational is admitted") {
   request.rate = {rate.numerator * 2, rate.denominator * 2};
   CHECK_FALSE(PerformanceAudit::screen_issue(request, facts, nullptr));

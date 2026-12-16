@@ -172,7 +172,14 @@ pub(super) enum Step {
     PerformanceResetSelector,
     PerformanceReset,
     PerformanceResetClose,
+    SystemInfo,
+    SystemCheck,
+    SystemSlots,
+    SystemClose,
     PrepareExplore,
+    LoadingOptions,
+    ExploreTransfer(u8),
+    LoadingClose,
     OpenGallery,
     GalleryReady,
     Validate,
@@ -1460,6 +1467,28 @@ mod tests {
                 matches!(*message, Message::Located { bounds: actual, .. } if actual == bounds)
             );
             assert!(block_on(actions.next()).is_none());
+        }
+    }
+
+    #[test]
+    fn explore_selection_keeps_focus_eligibility_across_grid_reflow() {
+        use iced::advanced::{Layout, layout, renderer::Headless, widget};
+        use iced::advanced::widget::Operation;
+        use iced::Size;
+        let renderer=iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),Some("wgpu"),
+        )).expect("Explore controls require the container renderer");
+        let settings=crate::view::settings::installed_settings_model();
+        let fields=crate::generated::data_loading_binding(FeatureId::Explore,settings.draft.as_ref().unwrap()).unwrap();
+        let mut view=crate::view::workflow::loading::view(FeatureId::Explore,&settings,true);
+        let mut tree=widget::Tree::new(&view);
+        for width in [420.0,180.0,420.0] {
+            let limits=layout::Limits::new(Size::ZERO,Size::new(width,900.0));
+            let node=view.as_widget_mut().layout(&mut tree,&renderer,&limits);
+            let mut layout=super::TransferLayout::new(&fields.sourcetransfer,false);
+            view.as_widget_mut().operate(&mut tree,Layout::new(&node),&renderer,&mut widget::operation::black_box(&mut layout));
+            assert!(matches!(layout.finish(),widget::operation::Outcome::Some(true)));
+            assert_eq!(layout.cells[0].1.y==layout.cells[1].1.y,width>300.0);
         }
     }
 
@@ -2952,7 +2981,7 @@ impl State {
             return;
         }
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
-            if matches!(step, Step::SavingControl(_) | Step::ResizeMethod(_)) {
+            if matches!(step, Step::SavingControl(_) | Step::ResizeMethod(_) | Step::ExploreTransfer(0)) {
                 // A newly opened disclosure exposes only its current clip.
                 // The next redraw retries discovery; the phase deadline stays armed.
                 return;
@@ -2963,6 +2992,10 @@ impl State {
             return;
         }
         match step {
+            Step::SystemSlots => {
+                driver.phase = Phase::Workflows(Step::SystemClose);
+                return;
+            }
             Step::Training | Step::Validating | Step::Predicting(_) | Step::Exporting => {
                 driver
                     .reporting
@@ -3243,12 +3276,19 @@ impl State {
             Step::PerformanceBack(_) => Step::PerformanceResetSelector,
             Step::PerformanceResetSelector => Step::PerformanceReset,
             Step::PerformanceReset => Step::PerformanceResetClose,
-            Step::PerformanceResetClose => Step::PrepareExplore,
+            Step::PerformanceResetClose => Step::SystemInfo,
+            Step::SystemInfo => Step::SystemCheck,
+            Step::SystemCheck => Step::SystemSlots,
+            Step::SystemClose => Step::PrepareExplore,
             Step::Train => Step::StartTrain,
             Step::StartTrain => Step::Training,
             Step::LeaveTrain => Step::HiddenTrain,
             Step::ReturnTrain => Step::Trained,
-            Step::PrepareExplore => Step::OpenGallery,
+            Step::PrepareExplore => Step::LoadingOptions,
+            Step::LoadingOptions => Step::ExploreTransfer(0),
+            Step::ExploreTransfer(index) if index < 3 => Step::ExploreTransfer(index+1),
+            Step::ExploreTransfer(_) => Step::LoadingClose,
+            Step::LoadingClose => Step::OpenGallery,
             Step::OpenGallery => Step::GalleryReady,
             Step::Validate => Step::StartValidate,
             Step::StartValidate => Step::Validating,
@@ -3288,7 +3328,9 @@ impl State {
                 return;
             }
         });
-        if let Step::PrecisionSelect(_, stage) = step {
+        if matches!(step,Step::ExploreTransfer(1 | 2) | Step::SystemInfo | Step::SystemClose) {
+            driver.activate_with_keyboard(control, matches!(step,Step::ExploreTransfer(1) | Step::SystemClose));
+        } else if let Step::PrecisionSelect(_, stage) = step {
             driver.activate_with_keyboard(control, stage % 2 == 0);
         } else if matches!(step, Step::CloseSample | Step::ValidationOriginal) {
             driver.activate_with_keyboard(control, step == Step::ValidationOriginal);
@@ -4087,15 +4129,52 @@ impl State {
             Step::TrainAspect | Step::NoValidationAspect => {
                 widgets.arm(driver, "workflow.workspace.aspect")
             }
+            Step::SystemInfo => widgets.arm(driver, crate::view::status::INFO_ID),
+            Step::SystemCheck if model.system_info.is_some() && !model.has_pending(crate::generated::ApplicationIntentEndpoint::SettingsSetup) => {
+                widgets.arm_revealed(driver,"system_info.Check")
+            }
+            Step::SystemSlots => {
+                let Some(info)=model.system_info.as_ref() else {return Task::none()};
+                use crate::generated::{SetupAction,SetupPhase};
+                if info.action!=SetupAction::Check || !matches!(info.phase,SetupPhase::Complete | SetupPhase::Failed) {
+                    return Task::none();
+                }
+                if info.kernel.is_empty() || info.operation==0 || info.slotcount==0 || info.slotbytes==0 ||
+                    (info.phase==SetupPhase::Failed && info.detail.is_empty()) {
+                    driver.fail("System Info lacks native setup results or source capacity");
+                    return Task::none();
+                }
+                widgets.arm_revealed(driver,"system_info.slots")
+            }
+            Step::SystemClose => widgets.arm(driver,crate::view::settings::CLOSE_ID),
             Step::PrepareExplore => self.workflow_control(
                 widgets,
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Explore),
             ),
+            Step::LoadingOptions | Step::LoadingClose if active==FeatureId::Explore && settled => {
+                if step==Step::LoadingClose && explore_transfer(model)!=Some(crate::generated::SourceTransfer::H2d) {
+                    return Task::none();
+                }
+                widgets.arm_revealed(driver,"explore.dataset.loading.toggle")
+            }
+            Step::ExploreTransfer(stage) if active==FeatureId::Explore && settled => {
+                use crate::generated::SourceTransfer::{Auto,DmaRequired,H2d};
+                let Some(fields)=model.settings_snapshot.as_ref().and_then(|s|
+                    crate::generated::data_loading_binding(active,&s.settingsstate)) else {return Task::none()};
+                let (expected,target)=match stage {
+                    0=>(H2d,DmaRequired),
+                    1=>(DmaRequired,DmaRequired),
+                    2=>(DmaRequired,Auto),
+                    _=>(Auto,H2d),
+                };
+                if fields.sourcetransfer.value!=expected {return Task::none();}
+                transfer_control(widgets,driver,&fields.sourcetransfer,false,Some(target))
+            }
             Step::OpenGallery
                 if active == FeatureId::Explore && settled && model.explore_open_available() =>
             {
-                self.workflow_control(widgets, driver, crate::view::explore::OPEN_ID)
+                widgets.arm_revealed(driver,crate::view::explore::OPEN_ID)
             }
             Step::GalleryReady if ready_gallery_tile(model).is_some() => {
                 self.workflow_step(driver, Step::Validate)
@@ -4619,7 +4698,11 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Explore),
             ),
-            Step::Gallery if active == FeatureId::Explore => {
+            Step::Gallery if active == FeatureId::Explore && settled => {
+                if explore_transfer(model)!=Some(crate::generated::SourceTransfer::H2d) {
+                    driver.fail("Explore transfer changed after leaving the page");
+                    return Task::none();
+                }
                 self.workflow_step(driver, Step::Pixels(Picture::Gallery, 0))
             }
             Step::Predict => self.workflow_control(
@@ -5292,6 +5375,85 @@ impl State {
             _ => Task::none(),
         }
     }
+}
+
+fn explore_transfer(model:&ApplicationModel)->Option<crate::generated::SourceTransfer> {
+    crate::generated::data_loading_binding(FeatureId::Explore,&model.settings_snapshot.as_ref()?.settingsstate)
+        .map(|fields|fields.sourcetransfer.value)
+}
+
+// Inspect actual mounted buttons before input. The selected calibration
+// transfer carries a check mark and is outside the Tab cycle.
+#[derive(Clone)]
+struct TransferLayout {
+    cells: Vec<(String,Rectangle,bool,bool)>,
+    selected: String,
+    calibration: bool,
+}
+impl TransferLayout {
+    fn new(field:&crate::generated::WorkflowSettingsField<crate::generated::SourceTransfer>,calibration:bool)->Self {
+        let name=|value|format!("{}.{value:?}",field.constraint.stable_field_id);
+        Self {
+            cells:crate::generated::SOURCE_TRANSFER_VALUES.iter().map(|&value|(name(value),Rectangle::default(),false,false)).collect(),
+            selected:name(field.value),calibration,
+        }
+    }
+}
+impl iced::advanced::widget::Operation<bool> for TransferLayout {
+    fn traverse(&mut self,visit:&mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<bool>)) {visit(self)}
+    fn container(&mut self,id:Option<&iced::widget::Id>,bounds:Rectangle) {
+        if let Some(id)=id && let Some(cell)=self.cells.iter_mut().find(|cell|cell.0==id.to_string()) {
+            cell.1=bounds;
+        }
+    }
+    fn focusable(&mut self,id:Option<&iced::widget::Id>,bounds:Rectangle,_:&mut dyn iced::advanced::widget::operation::Focusable) {
+        if let Some(id)=id && let Some(cell)=self.cells.iter_mut().find(|cell|cell.0==id.to_string()) {
+            cell.2=cell.1==bounds;
+        }
+    }
+    fn text(&mut self,_:Option<&iced::widget::Id>,bounds:Rectangle,text:&str) {
+        if text.starts_with("✓ ") && let Some(cell)=self.cells.iter_mut().find(|cell|cell.1.contains(bounds.center())) {
+            cell.3=true;
+        }
+    }
+    fn finish(&self)->iced::advanced::widget::operation::Outcome<bool> {
+        let mut columns=0;
+        let valid=self.cells.iter().enumerate().all(|(index,(name,bounds,enabled,checked))|{
+            let selected=self.calibration && name==&self.selected;
+            if bounds.width<=0.0 || bounds.height<=0.0 || *enabled==selected || *checked!=selected {return false;}
+            if index==0 {return true;}
+            let previous=self.cells[index-1].1;
+            let same_row=(bounds.y-previous.y).abs()<0.5;
+            if index==1 {columns=if same_row {2}else{1};}
+            if index%columns==0 {
+                (bounds.x-self.cells[0].1.x).abs()<0.5 && bounds.y>=previous.y+previous.height-0.5
+            } else {
+                same_row && bounds.x>=previous.x+previous.width-0.5
+            }
+        });
+        iced::advanced::widget::operation::Outcome::Some(valid)
+    }
+}
+
+fn transfer_control(
+    widgets:&mut widget_ops::RevealState,driver:&Driver,
+    field:&crate::generated::WorkflowSettingsField<crate::generated::SourceTransfer>,calibration:bool,
+    target:Option<crate::generated::SourceTransfer>,
+)->Task<RootMessage>{
+    if !widgets.begin_location(){return Task::none();}
+    let control=target.map(|value|format!("{}.{value:?}",field.constraint.stable_field_id))
+        .unwrap_or_else(||"deployment.source.NormalizedArray".into());
+    let layout=TransferLayout::new(field,calibration);
+    let generation=driver.generation;
+    widget_ops::after_presentation(()).then(move|()|iced::advanced::widget::operate(layout.clone())).then(move|valid|{
+        if valid {reveal_control(control.clone(),generation,AnnotationReveal::Control)}
+        else {Task::done(RootMessage::Integration(super::Message::Scoped{
+            generation,receipt:None,message:Box::new(super::Message::Located{
+                control:format!("{} (transfer grid, check mark or focus eligibility invalid)",control),
+                bounds:Rectangle::default(),
+            }),
+        }))}
+    })
 }
 
 struct ValidationLayout {

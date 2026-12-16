@@ -7,22 +7,25 @@ impl crate::generated::SettingsApplicationProjection<UiError> for ApplicationMod
     }
 
     fn project_settings_event(&mut self, event: ApplicationEvent) {
-        let ApplicationEvent::SettingsSettingsChanged(value) = event else {
-            unreachable!("generated Settings dispatch supplied another system event");
+        let result = match event {
+            ApplicationEvent::SettingsSettingsChanged(value) => self.install_settings_snapshot(value.snapshot),
+            ApplicationEvent::SettingsSetupChanged(value) => self.install_system_info(value.info),
+            _ => unreachable!("generated Settings dispatch supplied another system event"),
         };
-        if let Err(error) = self.install_settings_snapshot(value.snapshot) {
+        if let Err(error) = result {
             self.report_error(crate::view_model::notices::Origin::Protocol, error);
         }
     }
 
     fn project_settings_reply(&mut self, _correlation: u64, reply: ApplicationReply) {
-        let snapshot = match reply {
+        let result = match reply {
             ApplicationReply::SettingsUpdate(snapshot)
             | ApplicationReply::SettingsLiveProfile(snapshot)
-            | ApplicationReply::SettingsReset(snapshot) => snapshot,
+            | ApplicationReply::SettingsReset(snapshot) => self.install_settings_snapshot(snapshot),
+            ApplicationReply::SettingsSetup(info) => self.install_system_info(info),
             _ => unreachable!("generated Settings dispatch supplied another system reply"),
         };
-        if let Err(error) = self.install_settings_snapshot(snapshot) {
+        if let Err(error) = result {
             self.report_error(crate::view_model::notices::Origin::Protocol, error);
         }
     }
@@ -52,6 +55,10 @@ pub(crate) fn settings_constraint_bounds(
 }
 
 impl ApplicationModel {
+    fn install_system_info(&mut self, info: crate::generated::SystemInfo) -> Result<super::reduction::Observation, UiError> {
+        super::reduction::merge_observation(&mut self.system_info, info, |value| value.revision, "System Info")
+    }
+
     pub(super) fn observe_settings_notices(&mut self) {
         let Some(state) = &self.settings_snapshot else {
             return;

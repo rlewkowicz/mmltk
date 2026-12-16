@@ -72,7 +72,7 @@ fn only_visible_controls_participate_in_status_traversal() {
     assert!(
         component
             .controls(Surface::Page)
-            .eq([Control::Trigger, Control::Settings])
+            .eq([Control::Trigger, Control::SystemInfo, Control::Settings])
     );
     for surface in [Surface::FileDialog, Surface::Settings, Surface::Reset] {
         assert!(component.controls(surface).eq([Control::Trigger]));
@@ -95,7 +95,7 @@ fn only_visible_controls_participate_in_status_traversal() {
     assert!(
         component
             .controls(Surface::Page)
-            .eq([Control::Trigger, Control::Settings])
+            .eq([Control::Trigger, Control::SystemInfo, Control::Settings])
     );
 }
 

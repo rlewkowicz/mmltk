@@ -52,6 +52,7 @@ mmltk_register_retained_module_importers(mmltk_controller_direct_services
 target_include_directories(mmltk_controller_direct_services PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mmltk_controller_direct_services
     PUBLIC
+        mmltk::common::system
         mmltk::backend::data
         mmltk::backend::models::rfdetr::contract
         mmltk::common::io
@@ -68,7 +69,6 @@ target_link_libraries(mmltk_controller_direct_services
         OpenSSL::Crypto
         mmltk::common::concurrency
         mmltk::common::logging
-        mmltk::common::system
         mmltk::controller::browser::schema
         nlohmann_json)
 

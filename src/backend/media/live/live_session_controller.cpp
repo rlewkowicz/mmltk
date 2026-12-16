@@ -400,9 +400,17 @@ void LiveMediaDataPlane::Impl::publish_terminal(std::shared_ptr<const capture::C
   auto cleanup = transfer_cleanup_;
   if (cleanup.ok() && cleanup_cuda_failure_ != cudaSuccess) cleanup = {capture::StatusCode::kCudaError, "Live CUDA retirement failed: " + std::to_string(static_cast<int>(cleanup_cuda_failure_))};
   terminal_.emplace(std::move(capture_terminal), std::move(first_failure_), std::move(cleanup));
+  facts_.route_verified=false;
   phase_ = PhysicalPhase::Terminal;
   listener = admitted_run_terminal_listener_;
   published = &*terminal_;
+ }
+ if (const auto& run=config_.capture.qualification) {
+  const auto& terminal=published->capture_terminal();
+  const auto& stats=terminal.final_stats;
+  run->retire(terminal.identity.session,terminal.kind==capture::CaptureStopKind::kRequested && terminal.status.ok() &&
+     published->status().ok() && published->cleanup_status().ok() && !stats.usb_corrupt_frames && !stats.short_frames && !stats.requeue_failures &&
+     (config_.source==LiveSource::Screen || (stats.bytes_captured && stats.filled_frames_published)));
  }
  wake_condition_.notify_all();
  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {

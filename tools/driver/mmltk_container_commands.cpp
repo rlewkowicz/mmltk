@@ -8,7 +8,7 @@ export {
  namespace mmltk::container_commands {
  inline std::string tool(tools::command::Command selected) { return tools::command::shell_invocation(selected, {}, {}, "/workspace/build/tools/mmltk"); }
  using tools::command::Command;
- inline void compiler_devices(std::vector<std::string>& args,bool graphical,bool capture_rt,const std::vector<std::string>& raw_endpoints,bool uvc,bool usb_vram=false) {
+ inline void compiler_devices(std::vector<std::string>& args,bool graphical,bool capture_rt,const std::vector<std::string>& raw_endpoints,bool uvc,bool usb_vram=false,bool ordinary=false) {
   // The device controller enforces major/minor permissions even through
   // alternative names on the host tree. No block or misc-class wildcards.
   args.insert(args.end(),{"--security-opt","no-new-privileges","--security-opt","seccomp=unconfined","--cap-drop","ALL",
@@ -17,7 +17,7 @@ export {
    for (const auto* rule:{"c 81:* rw","c 116:* rw","c 189:* rw","c 226:* rw"}) args.insert(args.end(),{"--device-cgroup-rule",rule});
    if (capture_rt) {
     for (const auto* capability:{"CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID","KILL","SYS_PTRACE"}) args.insert(args.end(),{"--cap-add",capability});
-    args.insert(args.end(),{"--volume","/proc/irq:/proc/irq:rw"});
+    if (!ordinary) args.insert(args.end(),{"--volume","/proc/irq:/proc/irq:rw"});
     if (usb_vram && std::filesystem::is_character_file(USB_VRAM_NODE))
      args.insert(args.end(),{"--env","MMLTK_CAPTURE_KERNEL_SESSION=1","--device",USB_VRAM_NODE ":" USB_VRAM_NODE ":rw"});
     if (uvc) args.insert(args.end(),{"--volume","/sys/bus/usb/drivers/uvcvideo:/sys/bus/usb/drivers/uvcvideo:rw"});
@@ -333,8 +333,9 @@ MMLTK_RFDETR_ORACLE_TRACE=1 enables opt-in JSONL producer stages.
 The source mounts are read-only. Producer timeout: 48 hours (172800 seconds); signals use bounded wrapper cancellation.
 )MMLTK";
  inline constexpr std::string_view gpu_dma_help = R"MMLTK(Usage: ./mmltk --gpu-dma status|preflight|build|check|install|trial|verify|restore|qualify
-       ./mmltk --gpu-dma enroll MANIFEST_SHA256
+       ./mmltk --gpu-dma enroll MANIFEST_SHA256 [BROWSER_HOST_SHA256]
        ./mmltk --gpu-dma peer-path SOURCE_BDF DESTINATION_BDF
+       ./mmltk --gpu-dma capture-prerequisite
        ./mmltk --gpu-dma storage
        ./mmltk --gpu-dma admit-raw-target PARTUUID
 Storage checks the configured filesystems without writing.
@@ -343,11 +344,14 @@ For raw shards select only a user-owned enrolled /dev/mmltk-nvme-<PARTUUID>.
 Reopen the GUI after enrollment to refresh its scoped device set. Dedicated partition admission
 requires separate root authority, a live verified producer and its exact private allowlist.
 Preflight checks the pinned files without changing host settings. Build prepares a private package.
-Enroll requires root and the reviewed package digest. Install stages a separate boot entry.
+Enroll requires root and the reviewed package digest. For production capture include the reviewed
+staged bin/mmltk-browser-host digest at enrollment. Install stages a separate boot entry.
 Trial arms it once and leaves the saved stock entry intact. No command reboots or unloads DRM.
 Verify checks the live driver, boot, desktop and resume. Restore disarms the trial and revokes admission.
 Retry interrupted enrollment or installation with the same digest and verified stock boot.
 Qualify records a bounded memory fixture outcome. Failure revokes live verification. It grants no production admission.
+For capture choose Verify next Live run in System Info, process a real source with a model,
+then stop it cleanly. A new presentation session requires fresh verification.
 )MMLTK";
  inline const std::string gpu_environment_help = R"MMLTK(Usage: ./mmltk --diagnose-gpu-environment [runtime|wayland-validation|development]
 Default: runtime (MMLTK_IMAGE). Other selections reuse existing wrapper images.

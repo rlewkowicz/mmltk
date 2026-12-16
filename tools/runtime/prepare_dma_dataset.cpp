@@ -2,7 +2,7 @@ module;
 #include <cerrno>
 #include <fcntl.h>
 #include <nlohmann/json.hpp>
-#include <sys/ioctl.h>
+#include "src/common/system/dma_setup.h"
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -58,27 +58,9 @@ bool project_destination(const Arguments& input,std::size_t& index,const fs::pat
  return true;
 }
 json dataset_profile(const fs::path& repo) {
- const auto profile=read_json(repo/"platform/gpu-dma/storage-layout.json");
  json results=json::array();
- std::set<dev_t> volumes;
- for (const auto& drive:profile.at("devices")) {
-  const fs::path directory=drive.at("compile_directory").get<std::string>();
-  const auto target=shard_destination(directory);
-  FileDescriptor file(::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
-  struct { unsigned char size,bytes[16]; } uuid{};
-  struct stat identity{};
-  struct statvfs usage{};
-  if (file.get()<0 || ::fstat(file.get(),&identity) || ::fstatvfs(file.get(),&usage) ||
-      ::ioctl(file.get(),_IOR(0x15,0,decltype(uuid)),&uuid) || uuid.size!=16 || !volumes.insert(identity.st_dev).second)
-   throw ToolError("missing or duplicate tensor volume "+directory.string());
-  std::string observed;
-  for (unsigned i=0;i<16;++i) {
-   if (i==4 || i==6 || i==8 || i==10) observed+='-';
-   observed+=std::format("{:02x}",uuid.bytes[i]);
-  }
-  if (observed!=drive.at("filesystem_uuid")) throw ToolError("incorrect tensor filesystem at "+directory.string());
-  results.push_back({{"directory",target},{"uuid",observed},{"available",usage.f_frsize*usage.f_bavail}});
- }
+ for (const auto& volume:common::system::inspect_dma_storage(repo/"platform/gpu-dma/storage-layout.json",false))
+  results.push_back({{"directory",volume.directory},{"uuid",volume.uuid},{"available",volume.available}});
  return results;
 }
 json optional_profile(const fs::path& repo) {

@@ -16,6 +16,9 @@ use iced::{Center, Fill, Length};
 use std::collections::HashMap;
 
 pub const TRIGGER_ID: &str = "navigation.status";
+pub const INFO_ID: &str = "navigation.system_info";
+pub const INFO_WIDTH: f32 = 110.0;
+pub const COMPACT_STATUS_WIDTH: f32 = 78.0;
 pub const SETTINGS_ID: &str = "navigation.settings";
 pub const CLOSE_ID: &str = "status.close";
 pub const PANEL_ID: &str = "status.panel";
@@ -114,6 +117,7 @@ impl CopyState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Control {
     Trigger,
+    SystemInfo,
     Settings,
     Close,
     Copy(NoticeId),
@@ -124,11 +128,11 @@ impl Control {
     fn row(id: NoticeId) -> [Self; 3] {
         [Self::Copy(id), Self::Detail(id), Self::Dismiss(id)]
     }
-    fn header_action(surface: Surface) -> Option<Self> {
+    fn header_actions(surface: Surface) -> &'static [Self] {
         match surface {
-            Surface::Page => Some(Self::Settings),
-            Surface::Status => Some(Self::Close),
-            Surface::FileDialog | Surface::Settings | Surface::Reset => None,
+            Surface::Page => &[Self::SystemInfo,Self::Settings],
+            Surface::Status => &[Self::Close],
+            Surface::FileDialog | Surface::Settings | Surface::Reset => &[],
         }
     }
     fn style(
@@ -147,6 +151,7 @@ impl Control {
     pub fn id(self) -> String {
         match self {
             Self::Trigger => TRIGGER_ID.into(),
+            Self::SystemInfo => INFO_ID.into(),
             Self::Settings => SETTINGS_ID.into(),
             Self::Close => CLOSE_ID.into(),
             Self::Copy(id) => format!("status.{}.copy", id.0),
@@ -158,6 +163,7 @@ impl Control {
     pub fn name(self) -> String {
         match self {
             Self::Trigger => "Status notifications".into(),
+            Self::SystemInfo => "System Info".into(),
             Self::Settings => "Settings".into(),
             Self::Close => "Close Status notifications".into(),
             Self::Copy(_) => CopyState::Idle.label().into(),
@@ -352,7 +358,7 @@ impl Component {
     pub(crate) fn contains_control(&self, surface: Surface, control: Control) -> bool {
         match control {
             Control::Trigger => true,
-            Control::Settings | Control::Close => Control::header_action(surface) == Some(control),
+            Control::SystemInfo | Control::Settings | Control::Close => Control::header_actions(surface).contains(&control),
             Control::Copy(id) | Control::Detail(id) | Control::Dismiss(id) => {
                 surface == Surface::Status && self.details.contains_key(&id)
             }
@@ -365,7 +371,7 @@ impl Component {
             &[]
         };
         std::iter::once(Control::Trigger)
-            .chain(Control::header_action(surface))
+            .chain(Control::header_actions(surface).iter().copied())
             .chain(rows.iter().flat_map(|&id| Control::row(id)))
     }
     pub fn traverse(&self, reverse: bool) -> Control {
@@ -376,9 +382,11 @@ impl Component {
             .unwrap_or(0);
         controls[(index + if reverse { controls.len() - 1 } else { 1 }) % controls.len()]
     }
-    pub fn trigger<'a>(&'a self, notices: &'a NoticeStore) -> Element<'a, Message> {
+    pub fn trigger<'a>(&'a self, notices: &'a NoticeStore, compact: bool) -> Element<'a, Message> {
         let alert = !notices.is_empty();
-        let label: Element<'a, Message> = if alert {
+        let label: Element<'a, Message> = if compact {
+            text(if alert {format!("! {}",notices.len())} else {"Status".into()}).size(13).into()
+        } else if alert {
             row![
                 overlay::warning_icon(),
                 text(format!("Status: {}", notices.len()))
@@ -398,8 +406,17 @@ impl Component {
         overlay::control(
             Control::Trigger,
             container(label).center(Fill).into(),
-            STATUS_WIDTH,
+            if compact { COMPACT_STATUS_WIDTH } else { STATUS_WIDTH },
             alert,
+            self.environment,
+        )
+    }
+    pub fn system_info(&self) -> Element<'_, Message> {
+        overlay::control(
+            Control::SystemInfo,
+            container(text("System Info")).center(Fill).into(),
+            INFO_WIDTH,
+            false,
             self.environment,
         )
     }

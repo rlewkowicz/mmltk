@@ -104,6 +104,10 @@ def publish(path, contents, mode=0o644):
         os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     os.replace(stream.name, path)
+    sync_parent(path)
+
+
+def sync_parent(path):
     directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
     try:
         os.fsync(directory)
@@ -260,10 +264,10 @@ def running_stock(state, release, args):
             state["options"].split(), "not running saved stock boot")
 
 
-def preflight():
+def preflight(armed=False):
     current = stock()
     running_stock(current, os.uname().release, Path("/proc/cmdline").read_text().split())
-    require(not selection().get("next_entry"), "another one-shot entry is armed")
+    require(selection().get("next_entry", "") == (TRIAL if armed else ""), "another one-shot entry is armed")
     require(Path("/var/log/journal").is_dir(), "persistent journal unavailable")
     require(run("systemctl", "is-active", "display-manager") == "active", "desktop unavailable")
     require(not Path("/sys/firmware/efi/efivars").is_dir() or
@@ -289,7 +293,91 @@ def trial_boot():
 
 
 def revoke():
-    (LIVE / "verified.json").unlink(missing_ok=True)
+    for name in ("usb", "desktop", "verified"):
+        (LIVE / (name + ".json")).unlink(missing_ok=True)
+
+
+def capture_paths(route):
+    require(route in ("Usb", "Desktop"), "unknown capture route")
+    name = route.lower()
+    return LIVE / (name + ".json"), BASE / ("pending-" + name + ".json")
+
+
+def claim_request(record, pid, uid, started):
+    directory = BASE / "requests" / BOOT
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / str(uuid.UUID(record["nonce"]))
+    require(not os.path.lexists(path), "replayed request")
+    publish(path, json.dumps(dict(record, pid=pid, uid=uid, started=started)), 0o600)
+
+
+def begin_capture(record, pid, uid, started):
+    route = record["route"]
+    destination, marker = capture_paths(route)
+    require(not marker.exists(), "capture confirmation unfinished")
+    intent = receipt(marker.stem, route=route, nonce=record["nonce"], trial=read_receipt("trial-pending")["nonce"],
+                     session=record["session"], pid=pid, uid=uid, started=started)
+    destination.unlink(missing_ok=True)
+    return intent
+
+
+def inspection(checked):
+    trial = trial_boot()
+    installed = (BASE / "install.json").exists()
+    installation = read_receipt("install") if installed else {}
+    pending = read_receipt("trial-pending") if (BASE / "trial-pending.json").exists() else {}
+    closed = bool(pending and (BASE / "closed.json").exists() and
+                  read_receipt("closed")["nonce"] == pending["nonce"])
+    if pending and pending["timestamp"] >= installation.get("timestamp", ""):
+        restored = closed
+    else:
+        restored = bool(installed and (BASE / "restore.json").exists() and
+                        read_receipt("restore")["timestamp"] > installation["timestamp"])
+    armed = False
+    verified = False
+    if checked:
+        if (BASE / "install-started.json").exists() and not installed:
+            raise RuntimeError("partial installation, inspect the enrolled package before retrying")
+        if installed:
+            verify_files()
+        else:
+            package()
+        if ARMING.exists() or CHECKING.exists():
+            raise RuntimeError("unfinished operation, reconcile the trial or restore stock")
+        if not trial:
+            armed = selection().get("next_entry") == TRIAL
+            if armed:
+                armed_trial = read_receipt("trial")
+                require(installed and pending.get("boot") == BOOT == armed_trial["boot"] and
+                        pending["nonce"] == armed_trial["nonce"] and
+                        pending["stock"] == installation["stock"] == armed_trial["stock"] == stock() and
+                        not closed, "unowned one-shot")
+                restored = False
+            preflight(armed)
+        if (LIVE / "verified.json").exists():
+            live = json.loads((LIVE / "verified.json").read_text())
+            active = read_receipt("active")
+            require(trial and active["boot"] == BOOT == live["boot"] and
+                    active["nonce"] == live["trial"] == read_receipt("trial")["nonce"] and
+                    live == read_receipt("verify") and
+                    (not (BASE / "closed.json").exists() or read_receipt("closed")["nonce"] != live["trial"]),
+                    "stale live verification")
+            verified = True
+    return dict(enrolled=True, trial=trial, installed=installed, package_checked=checked,
+                verified=verified, qualified=False, armed=armed, restored=bool(restored),
+                reboot_required=bool(restored if trial else installed and not restored),
+                application_enrolled=bool(read_receipt("enrolling").get("application")))
+
+
+def authorize(connection, record, pid, uid, started):
+    if uid:
+        try:
+            run("pkcheck", "--action-id", "org.mmltk.dma.modify", "--process",
+                f"{pid},{started},{uid}", "--allow-user-interaction", seconds=90)
+        except Exception as error:
+            connection.sendall(json.dumps(dict(record, ok=False, denied=True, error=str(error)[:512])).encode())
+            return False
+    return True
 
 
 def acknowledge(connection, record, same_peer, fixture=False):

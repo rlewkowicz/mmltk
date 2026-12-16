@@ -8,6 +8,8 @@
 #include <cuda_runtime_api.h>
 #include <exception>
 #include <functional>
+#include <iterator>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -47,6 +49,9 @@ CompiledTransferWindow::CompiledTransferWindow():counts_(std::make_shared<Counts
 }
 CompiledTransferWindow::~CompiledTransferWindow() { active_.store({}); }
 struct CompiledSourceReader::State final {
+ static inline std::mutex admission_mutex;
+ static inline std::list<CompiledRoute> admissions;
+ std::list<CompiledRoute>::iterator registration;
  const CompiledDataset& source;
  gpu::DeviceDmaPool& pool;
  SourceTransfer actual;
@@ -271,11 +276,24 @@ CompiledSourceReader::CompiledSourceReader(const CompiledDataset& source,gpu::De
   else ++(actual()==SourceTransfer::GdrCopy?counts->gdr_readers:counts->h2d_readers);
   if (!reason().empty()) ++counts->compatibility;
  }
+ std::lock_guard lock(State::admission_mutex);
+ state_->registration=State::admissions.insert(State::admissions.end(),
+  CompiledRoute{pool.context().device(),queue.rank,loading.source_transfer,actual(),source.raw(),reason().substr(0,512)});
 }
 void CompiledSourceReader::observe_host_ingress(std::size_t bytes) const noexcept {
  if (state_->counts) state_->counts->host+=bytes;
 }
-CompiledSourceReader::~CompiledSourceReader()=default;
+CompiledSourceReader::~CompiledSourceReader() {
+ std::lock_guard lock(State::admission_mutex);
+ State::admissions.erase(state_->registration);
+}
+std::vector<CompiledRoute> CompiledSourceReader::active_routes(std::size_t limit,bool& truncated) {
+ std::lock_guard lock(State::admission_mutex);
+ truncated=State::admissions.size()>limit;
+ auto end=State::admissions.begin();
+ std::advance(end,std::min(limit,State::admissions.size()));
+ return {State::admissions.begin(),end};
+}
 const gpu::DmaBacking& CompiledSourceReader::backing() const noexcept { return state_->pool.backing(); }
 void CompiledSourceReader::require_available() const {
  if (!state_->pool.available()) throw std::runtime_error("compiled source pool revoked");

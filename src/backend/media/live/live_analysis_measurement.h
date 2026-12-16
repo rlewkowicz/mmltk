@@ -193,6 +193,22 @@ struct AnalysisMeasurement {
 static_assert(sizeof(AnalysisMeasurement::Window::Provider)==56 && sizeof(AnalysisMeasurement::Window::Commit)==80);
 static_assert(sizeof(AnalysisMeasurement) == 24 + sizeof(AnalysisMeasurement::windows) && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
               offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
+// Source dispositions are independent of optional GPU timing. A cancelled
+// retry is an intermediate event and cannot stand in for a terminal outcome.
+enum class SourceDisposition : std::uint8_t {
+ IngressReplaced, PendingReplaced, StalePending, ResultPressure, PreparationInterrupted,
+ CancelledRetry, Cancelled, Superseded, Disabled
+};
+MMLTK_REFLECT_ENUM(SourceDisposition)
+struct SourceMeasurement {
+ static constexpr std::uint64_t signature=0x4d4d4c544b535201ULL;
+ std::uint64_t version=signature;
+ struct Entry { capture::SourceArrival arrival{}; SourceDisposition disposition{}; };
+ using Window=AnalysisMeasurement::Window::Inventory<Entry,2*analysis_inventory_capacity>;
+ std::array<Window,std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ static SourceMeasurement* configured() noexcept;
+ static void record(capture::SourceArrival,SourceDisposition) noexcept;
+};
 // Independently versioned companion. Existing provider and presentation
 // mappings remain unchanged. Both writers use the same physical identity.
 struct GpuMeasurement {

@@ -194,7 +194,7 @@ enum class UsbDuration : std::uint8_t {
 MMLTK_REFLECT_ENUM(UsbDuration)
 // Admission records are immutable to fixture readers after the video node detaches.
 struct UsbCaptureMeasurement final {
- static constexpr std::uint64_t signature = 0x4d4d4c544b554205ULL;
+ static constexpr std::uint64_t signature = 0x4d4d4c544b554206ULL;
  std::uint64_t version = signature;
  struct Mode {
   capture::CaptureTransport transport{};
@@ -213,8 +213,9 @@ struct UsbCaptureMeasurement final {
    std::uint16_t sof{};
    bool pts_present{},scr_present{},corrupt{},dropped{};
    std::uint32_t batches{},rounds{},peak_queued{};
+   std::uint64_t first_chunk_ns{},dispatched_bytes{};
   };
-  static_assert(sizeof(Clock)==80 && offsetof(Clock,batches)==68 && offsetof(Clock,pts)==48 && offsetof(Clock,sof)==60);
+  static_assert(sizeof(Clock)==96 && offsetof(Clock,first_chunk_ns)==80 && offsetof(Clock,batches)==68 && offsetof(Clock,pts)==48 && offsetof(Clock,sof)==60);
   std::array<Clock,analysis_inventory_capacity> clocks{};
   std::atomic<std::uint32_t> clock_count{};
   MetricValues<UsbDuration, LiveMeasurement::Samples> timing;

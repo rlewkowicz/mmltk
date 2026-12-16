@@ -25,6 +25,14 @@ struct[[= reflection::all_feature_scope()]] SettingsUpdateRequest final {
  MMLTK_MAX_ITEMS(kMaxSettingsUpdates)[[= reflection::direct::SettingsUpdateValues{}]] std::inplace_vector<SettingsValueUpdate, kMaxSettingsUpdates> updates;
 };
 struct[[= reflection::all_feature_scope()]] SettingsResetRequest final {};
+enum class SetupAction : std::uint8_t { Inspect, Check, Install, Verify, Restore, Cancel, Capture };
+struct[[= reflection::all_feature_scope()]] SetupRequest final {
+ SetupAction action{};
+ std::uint64_t revision{};
+ std::uint64_t operation{};
+};
+MMLTK_REFLECT_ENUM(SetupAction)
+MMLTK_REFLECT_FIELDS(SetupRequest)
 enum class LiveProfileOperation : std::uint8_t { Save, Load };
 inline constexpr std::size_t kLiveProfileCapacity = 128, kLiveProfileNameBytes = 96;
 struct LiveProfileName final {

@@ -308,7 +308,7 @@ bool apply_ordered_edit(Sequence& entries, const Edit& edit, std::size_t capacit
 [[nodiscard]] bool valid_live_settings(const LiveViewState& live_settings) noexcept {
  try {
   const auto& samples = live_settings.samples;
-  return live_settings.capture_crop.valid() && live_settings.capture_regions.size() <= backend::ml::runtime::kMaximumAnalysisRegions &&
+  return live_settings.capture_transport.valid_order() && live_settings.capture_crop.valid() && live_settings.capture_regions.size() <= backend::ml::runtime::kMaximumAnalysisRegions &&
          samples.custom.valid() && !samples.destination.empty() && samples.destination.find('\0') == std::string::npos && samples.bin_override.find('\0') == std::string::npos &&
          valid_live_policy(live_settings.policy) && live_settings_fit_persistence(live_settings);
  } catch (...) { return false; }

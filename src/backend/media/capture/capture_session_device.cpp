@@ -7,6 +7,8 @@
 #include <cuda_runtime_api.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -45,7 +47,15 @@ Status CaptureSession::Impl::OpenDevice() {
  fd_ = open(config.device_path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
  if (fd_ < 0) {
   const auto error = errno;
-  return MakeErrnoStatus(error == EACCES || error == EPERM ? StatusCode::kPermissionDenied : StatusCode::kNoDevice, ("open " + config.device_path).c_str(), error);
+  auto status=MakeErrnoStatus(error == EACCES || error == EPERM ? StatusCode::kPermissionDenied : StatusCode::kNoDevice, ("open " + config.device_path).c_str(), error);
+  if (error==ENODEV) {
+   struct stat selected{}, devices{}, current{};
+   if (!::lstat(config.device_path.c_str(),&selected) && S_ISCHR(selected.st_mode) && major(selected.st_rdev)==81 &&
+       !::stat("/sys/dev/char",&devices) && S_ISDIR(devices.st_mode) &&
+       ::lstat(std::format("/sys/dev/char/81:{}",minor(selected.st_rdev)).c_str(),&current)<0 && errno==ENOENT)
+    status.absence=PhysicalAbsence::Camera;
+  }
+  return status;
  }
  return Status::Ok();
 }
@@ -79,12 +89,15 @@ Status CaptureSession::Impl::ConfigureDevice() {
    std::lock_guard lock(filled_mutex_);
    config.active_hdmi=true;
   } else if (config.automatic_camera) {
+   const auto error=errno;
+   std::lock_guard lock(filled_mutex_);
+   config.transport_refusal=error==ENOLINK?"No active HDMI signal":"HDMI timing query failed with errno "+std::to_string(error);
    transport_=CaptureTransport::V4l2;
   } else if (errno!=ENOTTY && errno!=ENODATA && errno!=EINVAL) {
-   if (errno==ENOLINK) return MakeStatus(StatusCode::kNoDevice,"USB DMA input has no active HDMI signal");
+   if (errno==ENOLINK) return {StatusCode::kNoDevice,"USB DMA input has no active HDMI signal",PhysicalAbsence::HdmiSignal};
    if (errno==ENOLCK) return MakeStatus(StatusCode::kUnsupported,"USB DMA HDMI signal is unstable");
    return MakeErrnoStatus(StatusCode::kUnsupported,"USB DMA HDMI timing query");
-  } else if (!config.qualification_requested) {
+  } else if (!config.qualification_requested || config.qualification) {
    return MakeStatus(StatusCode::kUnsupported,"qualified USB DMA input timing cannot be reverified");
   }
  }
@@ -99,7 +112,11 @@ Status CaptureSession::Impl::ConfigureDevice() {
   const auto& decision=config.camera.decision;
   if (!decision.admitted || !config.camera.proof || !config.camera.proof->current() ||
       config.usb_mode(snapshot_format(),static_cast<std::uint32_t>(ticks))!=decision.capability.identity.negotiated_format) {
-   if (config.automatic_camera) transport_=CaptureTransport::V4l2;
+   if (config.automatic_camera) {
+    std::lock_guard lock(filled_mutex_);
+    config.transport_refusal="Camera DMA mode or proof changed before streaming";
+    transport_=CaptureTransport::V4l2;
+   }
    else return MakeStatus(StatusCode::kUnsupported,decision.admitted?"camera DMA mode or proof changed":decision.capability.reason);
   }
  }

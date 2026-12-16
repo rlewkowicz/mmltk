@@ -486,9 +486,15 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
    publication_.start = common::system::steady_clock_now_ns();
    if (progress_->latest().admits(frame->arrival)) latest_ = frame;
   } else {
-   if (!progress_->latest().admits(frame->arrival) || (latest_ && latest_->arrival.session == frame->arrival.session && latest_->arrival.ordinal > frame->arrival.ordinal)) return;
+   if (!progress_->latest().admits(frame->arrival) || (latest_ && latest_->arrival.session == frame->arrival.session && latest_->arrival.ordinal > frame->arrival.ordinal)) {
+    performance::SourceMeasurement::record(frame->arrival,performance::SourceDisposition::StalePending);
+    return;
+   }
    latest_ = frame;
-   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
+   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) {
+    performance::SourceMeasurement::record(frame->arrival,performance::SourceDisposition::Disabled);
+    return;
+   }
    if (pending_ && performance_) performance_->model_dropped();
    replaced = std::exchange(pending_, std::move(frame));
   }
@@ -503,6 +509,7 @@ void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
   publication_.delivered = true;
  }
  work_.notify_all();
+ if (replaced) performance::SourceMeasurement::record(replaced->arrival,performance::SourceDisposition::PendingReplaced);
  if (replaced) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   const auto id=replaced->frame;
   replaced.reset();
@@ -892,6 +899,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     else if (!revalidate) {
      await_source=!pending_;
      if (!await_source && !progress_->latest().admits(pending_->arrival)) {
+      performance::SourceMeasurement::record(pending_->arrival,performance::SourceDisposition::StalePending);
       pending_.reset();
       if (performance_) performance_->model_dropped();
       continue;
@@ -950,6 +958,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     auto [storage, raw, slot] = results_->reserve();
     if (observation) resources.result_ns=common::system::steady_clock_now_ns()-lease_start;
     if (!storage) {
+     if (!await_source) performance::SourceMeasurement::record(lane->input->arrival,performance::SourceDisposition::ResultPressure);
      if (performance_ && !await_source) performance_->model_dropped();
      lane->input.reset();
      changed_();
@@ -1006,6 +1015,9 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      // once a more recent compatible generation is waiting.
      if (!enabled_ || generation_!=generation || cancelled.stop_requested() || stop.stop_requested() ||
          !progress_->latest().admits(lane->input->arrival) || (prepared && pending_)) {
+      performance::SourceMeasurement::record(lane->input->arrival,
+       enabled_ && generation_==generation && !cancelled.stop_requested() && !stop.stop_requested()
+        ? performance::SourceDisposition::Superseded : performance::SourceDisposition::PreparationInterrupted);
       lane->input.reset();
       lane->output.reset();
       if (performance_) performance_->model_dropped();
@@ -1061,9 +1073,14 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       // pending host candidate. Never requeue superseded generations.
       std::lock_guard lock(mutex_);
       if (pipeline.disposition()==detail::DeviceFrameDisposition::Cancelled && !pending_ && enabled_ && generation==generation_ &&
-          !replace_ && !stop.stop_requested() && !cancelled.stop_requested() && progress_->latest().admits(input.arrival))
+          !replace_ && !stop.stop_requested() && !cancelled.stop_requested() && progress_->latest().admits(input.arrival)) {
+       performance::SourceMeasurement::record(input.arrival,performance::SourceDisposition::CancelledRetry);
        pending_=lane->input;
-      else if (performance_) performance_->model_dropped();
+      } else {
+       performance::SourceMeasurement::record(input.arrival,pipeline.disposition()==detail::DeviceFrameDisposition::Cancelled ?
+        performance::SourceDisposition::Cancelled : performance::SourceDisposition::Superseded);
+       if (performance_) performance_->model_dropped();
+      }
       lane->input.reset();
       lane->output.reset();
       continue;

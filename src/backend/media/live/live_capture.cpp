@@ -35,6 +35,12 @@ std::vector<LiveCropPlacement> LiveCaptureFacts::admitted_placements() const {
  }
  return result;
 }
+void LiveCaptureFacts::desktop_route(bool direct,bool qualifying,bool bound,std::string refusal) {
+ desktop_transport=direct?capture::DesktopTransport::DesktopVramDma:capture::DesktopTransport::PipeWire;
+ qualification_run=direct && qualifying;
+ route_verified=direct && bound && !qualifying;
+ transport_refusal=std::move(refusal);
+}
 LiveCaptureFacts LiveCaptureFacts::initial(LiveSource source) {
  constexpr auto mode = [](LiveSource value) constexpr {
   switch (value) {

@@ -4,8 +4,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <condition_variable>
+#include <thread>
+#include <stop_token>
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include <mutex>
-#include <optional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -38,6 +43,9 @@ struct SettingsMutationResult final {
 namespace mmltk::controller {
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] SettingsChanged final {
  contracts::SettingsUiState snapshot{};
+};
+struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] SetupChanged final {
+ contracts::SystemInfo info{};
 };
 struct LivePolicyCandidate final {
  std::uint64_t version{};
@@ -72,9 +80,14 @@ public:
   std::string_view path;
   backend::models::rfdetr::CalibrationSource expected;
  };
- using event_type = std::variant<SettingsChanged>;
+ using event_type = std::variant<SettingsChanged,SetupChanged>;
  using settings_surface = SettingsSurface<&contracts::SettingsUiState::settings_state, &contracts::default_gui_settings_state>;
- explicit SettingsSystem(SystemEventSink<event_type> events = {}, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices = {});
+ explicit SettingsSystem(SystemEventSink<event_type> events = {}, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices = {},
+   const frameworks::gpu::DeviceDmaSession* memory = nullptr,std::function<frameworks::gpu::CaptureGraphics()> graphics = {});
+ ~SettingsSystem();
+ [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SystemInfo Setup(contracts::SetupRequest);
+ void StopSetup() noexcept;
+ void JoinSetup() noexcept;
  [[nodiscard]] services::SettingsMutationResult Load(services::SettingsLocation, std::optional<mmltk::backend::data::SourceTransfer> source_transfer_override = std::nullopt);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest);
  [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest, std::optional<CalibrationSourcePrecondition>);
@@ -96,6 +109,7 @@ public:
 
 private:
  friend class LiveSystem;
+ [[nodiscard]] std::shared_ptr<frameworks::gpu::CaptureQualification> BeginCapture();
  // Installation and receiver selection share the same linearization point.
  [[nodiscard]] bool PublishForLiveSettings(std::uint64_t version, const backend::media::live::LiveDisplaySettings&, bool enabled, std::function_ref<void()> publish) const;
  [[nodiscard]] LivePolicyCandidate PublishLivePolicy(const LivePolicyCandidate&);
@@ -105,6 +119,10 @@ private:
  [[nodiscard]] contracts::GuiSettingsState mutation_candidate() const;
  [[nodiscard]] services::SettingsMutationResult persist(contracts::GuiSettingsState, bool preserve_retry_on_failure = false, std::optional<std::vector<contracts::LiveProfileName>> profiles = {});
  void publish(const services::SettingsMutationResult&) noexcept;
+ void setup_worker(std::stop_token);
+ void inspect_local(contracts::SystemInfo&) const;
+ void inspect_confirmations(contracts::SystemInfo&) const;
+ void setup_progress(contracts::SystemInfo&);
  std::mutex mutation_mutex_;
  mutable std::mutex mutex_;
  SystemEventSink<event_type> events_;
@@ -117,6 +135,18 @@ private:
  bool training_locked_ = false;
  bool retryable_ = false;
  services::SettingsMutationResult terminal_{};
+ const frameworks::gpu::DeviceDmaSession* memory_{};
+ std::function<frameworks::gpu::CaptureGraphics()> graphics_;
+ std::mutex setup_mutex_;
+ std::condition_variable_any setup_ready_;
+ contracts::SystemInfo info_;
+ std::shared_ptr<frameworks::gpu::CaptureQualification> qualification_;
+ std::optional<frameworks::gpu::CaptureReceipt> usb_,desktop_;
+ bool armed_{};
+ std::stop_source cancel_setup_;
+ bool setup_pending_{},setup_busy_{},setup_closed_{};
+ std::jthread setup_thread_;
 };
 MMLTK_REFLECT_FIELDS(SettingsChanged)
+MMLTK_REFLECT_FIELDS(SetupChanged)
 }  // namespace mmltk::controller

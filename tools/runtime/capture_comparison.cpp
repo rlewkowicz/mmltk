@@ -568,6 +568,23 @@ export bool compare_usb_treatment(
  if (first.is_null()) first = std::move(pair);
  return images[0] == images[1] && validation_images[0] == validation_images[1];
 } catch (const json::exception& error) { throw ToolError(std::string("required USB comparison observation unavailable: ") + error.what(), 2); }
+export bool complete_usb_transfer(const json& usb,const json& source) try {
+ const auto& duration=usb.at("first_participating_request_to_gpu_visible");
+ const auto& sources=source.at("unique_sources");
+ const auto& payload=usb.at("frame_payload_bytes");
+ return usb.at("request_timing_complete")==true && usb.at("drops")==0 && usb.at("corrupt")==0 && usb.at("overflow")==false &&
+   positive_integer(sources) && sources<=perf::analysis_inventory_capacity && source.at("unique_origin_stamps")==0 &&
+   source.at("overflow")==false && usb.at("frames")==sources && usb.at("matched_sources")==sources &&
+   usb.at("arrival_sources")==sources && duration.at("count")==sources && usb.at("missing_request_boundaries")==0 &&
+   usb.at("duplicate_requests")==0 && usb.at("foreign_requests")==0 && usb.at("invalid_request_boundaries")==0 &&
+   positive_integer(payload) && payload<=UINT32_MAX && payload==usb.at("negotiated_frame_bytes") &&
+   usb.at("writer_bytes")==payload.get<std::uint64_t>()*sources.get<std::uint64_t>() &&
+   usb.at("throughput_reference_ns")==payload.get<std::uint64_t>()*8/9 &&
+   usb.at("uvc_device_clock").at("overflow")==false && usb.at("first_wire_byte_ns").is_null() &&
+   usb.at("wire_to_first_request_completion_ns").is_null() && usb.at("card_buffering_ns").is_null() &&
+   duration.at("p50_ns")<=duration.at("p95_ns") && duration.at("p95_ns")<=duration.at("p99_ns") &&
+   duration.at("p99_ns")<=duration.at("maximum_observed_ns");
+} catch (const json::exception&) { return false; }
 export json usb_overlap(const json& usb) {
  json result;
  for (const auto& [name, metric] : {std::pair{"submission", "write_before_final_request"}, std::pair{"physical", "physical_completion_before_final_request"}}) {

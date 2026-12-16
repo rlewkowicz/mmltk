@@ -30,6 +30,7 @@ class PerformanceAudit final {
  Measurement* shared_{};
  backend::media::live::performance::AnalysisMeasurement* analysis_{};
  backend::media::live::performance::GpuMeasurement* gpu_{};
+ backend::media::live::performance::SourceMeasurement* sources_{};
  backend::media::live::performance::CaptureNotificationMeasurement* capture_{};
  backend::media::live::performance::UsbCaptureMeasurement* usb_{};
  backend::media::live::performance::ScreenPackMeasurement* screen_pack_{};
@@ -54,7 +55,10 @@ public:
  static nlohmann::json report_gpu(const backend::media::live::performance::GpuMeasurement::Window&,
                                   const backend::media::live::performance::AnalysisMeasurement::Window&);
  static nlohmann::json report_source_frames(const backend::media::live::performance::AnalysisMeasurement::Window&, const Measurement::Window&,
-  const backend::media::live::performance::GpuMeasurement::Window*);
+  const backend::media::live::performance::GpuMeasurement::Window*,
+  const backend::media::live::performance::SourceMeasurement::Window* = nullptr,const nlohmann::json* usb = nullptr);
+ static nlohmann::json report_usb(const backend::media::live::performance::UsbCaptureMeasurement::Window&,
+  const backend::media::live::performance::AnalysisMeasurement::Window&,const Measurement::Window&);
  static nlohmann::json capture_targets(const nlohmann::json& windows,const nlohmann::json& source_rate,const nlohmann::json& outputs);
  static nlohmann::json common(const TimingCard& before, const TimingCard& after);
  static nlohmann::json source_extent(std::string_view label, bool screen);
@@ -62,6 +66,8 @@ public:
  static nlohmann::json screen_observation(const backend::media::capture::test_support::ScreenFixtureObservations&);
  static std::optional<WorkloadIssue> screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
   const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureNegotiation* admitted, bool require_mode = true);
+ static bool unsupported_faster_mode(const backend::media::capture::test_support::MonitorPattern&,
+  const backend::media::capture::test_support::ScreenFixtureObservations&,bool explicit_rate,bool admitted);
  static TimingCard timing_card(const nlohmann::json& layout);
  static std::optional<WorkloadIssue> inspector_failure(const nlohmann::json& observation);
  static std::optional<WorkloadIssue> observe_layout(const nlohmann::json& tree, bool screen, bool include_rates, bool expect_running, nlohmann::json& state);

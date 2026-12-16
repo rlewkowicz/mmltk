@@ -119,13 +119,19 @@ CaptureConfig::Admission CaptureConfig::inspect(frameworks::gpu::DmaRoute route,
  gpu::DmaCapability live;
  try {
   if (!pool || !graphics_session) throw std::runtime_error("capture exporter or graphics owner unavailable");
-  result.proof.emplace(route,graphics_session(),pool->revocation_fd());
+  result.proof.emplace(qualification?gpu::DmaRoute::Memory:route,graphics_session(),pool->revocation_fd());
   live=pool->Recheck();
   std::string consumers="ingress/crop/normalize/model/assist/hold/sample/annotation/upscale/export/composite/restore/firefox";
   consumers+=selection.clean_order==gpu::SourceChannels::Rgb ? "/rgb" : "/bgr";
+  if (qualification) {
+   if (!result.proof->current()) throw std::runtime_error("capture exporter changed during admission");
+   qualification->begin(*pool,std::move(live),route,std::move(consumers));
+   return result;
+  }
   result.decision=gpu::inspect_capture_dma(live,route,result.proof->graphics(),std::move(consumers),{},strict,false);
   if (!result.proof->current()) throw std::runtime_error("capture proof changed during admission");
  } catch (const std::exception& error) {
+  if (qualification) throw;
   live.reason=error.what();
   result.decision=gpu::evaluate_dma(std::move(live),{},strict,false);
  }
@@ -148,17 +154,29 @@ void CaptureSession::Impl::capture_owner_main() {
   try { transport_=selected_transport(config.selection.camera,selection); }
   catch (const std::exception&) { throw std::system_error(ENOTSUP,std::generic_category(),"unsupported capture transport "+std::string(selection)); }
   const auto* attempt=std::getenv("MMLTK_QUALIFY_CAPTURE");
+  if (config.qualification) {
+   if (transport_!=CaptureTransport::Auto && transport_!=CaptureTransport::UsbVramDma)
+    throw std::runtime_error("camera qualification conflicts with selected comparison route");
+   transport_=CaptureTransport::UsbVramDma;
+  }
   config.automatic_camera=transport_==CaptureTransport::Auto;
   {
    std::lock_guard lock(filled_mutex_);
-   config.qualification_requested=qualification_attempt(transport_,attempt);
+   config.qualification_requested=config.qualification || qualification_attempt(transport_,attempt);
+   config.transport_refusal.clear();
    config.active_hdmi=false;
   }
   config.hdmi_mode.clear();
   config.camera={};
-  if (active_readiness_ && (config.automatic_camera || transport_==CaptureTransport::UsbVramDma) && !config.qualification_requested)
+  if (active_readiness_ && (config.automatic_camera || transport_==CaptureTransport::UsbVramDma) && (!config.qualification_requested || config.qualification))
    config.camera=config.inspect(frameworks::gpu::DmaRoute::Usb,!config.automatic_camera);
-  if (config.automatic_camera) transport_=config.camera.decision.admitted ? CaptureTransport::UsbVramDma : CaptureTransport::V4l2;
+  if (config.automatic_camera) {
+   transport_=config.camera.decision.admitted ? CaptureTransport::UsbVramDma : CaptureTransport::V4l2;
+   if (transport_==CaptureTransport::V4l2) {
+    std::lock_guard lock(filled_mutex_);
+    config.transport_refusal=active_readiness_ ? config.camera.decision.capability.reason.substr(0,512) : "USB DMA requires supervised readiness placement";
+   }
+  }
   bool direct = transport_ != CaptureTransport::V4l2;
   if (direct && !active_readiness_) throw std::system_error(ENOTSUP, std::generic_category(), "direct USB capture requires supervised readiness placement");
   advance_startup(&Impl::InitializeCuda);
@@ -352,6 +370,7 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .usb_cuda_registered = usb_registered_.load(),
   .qualification_run = admitted_transport_.load()==CaptureTransport::UsbVramDma && config.qualification_requested,
   .active_hdmi = admitted_transport_.load()==CaptureTransport::UsbVramDma && config.active_hdmi,
+  .transport_refusal = config.transport_refusal,
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
   .bytes_per_line = published_bytes_per_line_.load(std::memory_order_acquire),

@@ -138,6 +138,47 @@ void partial_and_conflict() {
  }
  require(tools::capture_rt::CaptureRun::settle(custody_path) && sys::read_kernel_value(first) == "powersave", "competing IRQ owner refused before mutation with settled custody", __LINE__);
  {
+  using tools::capture_rt::CaptureRun;
+  for (bool unstarted : {false,true}) {
+   auto original=CaptureRun::create(custody_path);
+   {
+    CaptureRun run(custody_path);
+    const auto code=tools::capture_rt::settle_capture_reservation(run,[&] {
+     if (unstarted) run.admission_refused();
+     return sys::capture_admission_unavailable_exit;
+    },[]{});
+    require(code==sys::capture_admission_unavailable_exit,"child status preserved",__LINE__);
+   }
+   bool retry{};
+   require(CaptureRun::settle(custody_path,original,&retry) && retry==unstarted,"only a restored pre-fork refusal permits fallback",__LINE__);
+  }
+  for (std::string_view fault:{"replaced","removed","cancelled","unknown","missing","restoration"}) {
+   auto original=CaptureRun::create(custody_path);
+   {
+    CaptureRun run(custody_path);
+    run.admission_refused();
+    run.complete(fault!="restoration");
+   }
+   if (fault=="removed" || fault=="replaced") std::filesystem::remove(custody_path);
+   if (fault=="replaced") {
+    CaptureRun::create(custody_path);
+    CaptureRun replacement(custody_path);
+    replacement.admission_refused();
+    replacement.complete(true);
+   } else if (fault=="missing") {
+    require(::ftruncate(original.get(),1)==0,"remove cancellation byte",__LINE__);
+   } else if (fault=="unknown" || fault=="cancelled") {
+    require(::pwrite(original.get(),fault=="unknown"?"?":"C",1,1)==1,"set cancellation byte",__LINE__);
+   }
+   bool retry=true;
+   const auto settle=[&] { return CaptureRun::settle(custody_path,original,&retry); };
+   if (fault=="restoration") tools::testing::throws(settle,"without successful host restoration");
+   else static_cast<void>(settle());
+   require(!retry,"uncertain or cancelled custody cannot launch again",__LINE__);
+   if (fault=="replaced" || fault=="restoration")
+    require(std::filesystem::exists(custody_path),"replacement or failed restoration preserved",__LINE__);
+   std::filesystem::remove(custody_path);
+  }
   sys::CaptureHostSettings owned;
   owned.set(first, "performance");
   tools::testing::throws([&] { owned.set(directory.path() / "absent", "on"); });
@@ -1404,6 +1445,22 @@ void comparison_evidence() {
  json packages;
  require(!rt::compare_usb_treatment(runs(1), usb_route, different, validations, packages) && !rt::compare_usb_treatment(runs(2), usb_route, different, validations, packages),
   "stable distinct packages retain comparison evidence separately from route qualification", __LINE__);
+ json population{{"unique_sources",3U},{"unique_origin_stamps",0U},{"overflow",false}};
+ json completed{{"frames",3U},{"request_timing_complete",true},{"drops",0U},{"corrupt",0U},{"overflow",false},
+  {"matched_sources",3U},{"arrival_sources",3U},{"invalid_request_boundaries",0U},{"duplicate_requests",0U},{"foreign_requests",0U},
+  {"writer_bytes",18662400U},{"negotiated_frame_bytes",6220800U},
+  {"first_wire_byte_ns",nullptr},{"wire_to_first_request_completion_ns",nullptr},{"card_buffering_ns",nullptr},
+  {"missing_request_boundaries",0U},{"uvc_device_clock",{{"overflow",false}}},{"frame_payload_bytes",6220800U},
+  {"throughput_reference_ns",5529600U},{"first_participating_request_to_gpu_visible",{{"count",3U},{"p50_ns",5U},{"p95_ns",7U},{"p99_ns",7U},{"maximum_observed_ns",8U}}}};
+ require(rt::complete_usb_transfer(completed,population),"complete USB request and GPU visibility clocks",__LINE__);
+ for (auto key:{"duplicate_requests","foreign_requests","invalid_request_boundaries","missing_request_boundaries",
+                "arrival_sources","matched_sources","writer_bytes","negotiated_frame_bytes"}) {
+  auto changed=completed;
+  changed[key]=1U;
+  require(!rt::complete_usb_transfer(changed,population),"unmatched request evidence cannot prove transfer",__LINE__);
+ }
+ population["unique_sources"]=4U;
+ require(!rt::complete_usb_transfer(completed,population),"independent source population is authoritative",__LINE__);
  json overlap;
  require(rt::usb_overlap(overlap).is_null(), "absent USB timing is unavailable", __LINE__);
  for (const auto metric : {"write_before_final_request", "physical_completion_before_final_request"}) overlap[metric] = {{"count", 5u}, {"positive", 0u}, {"overflow", false}};

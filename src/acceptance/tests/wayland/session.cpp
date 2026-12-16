@@ -1661,6 +1661,8 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path) {
    live.source = backend::media::live::LiveSource::VideoDevice;
    live.video_device_path = path;
+   if (!std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT"))
+    live.rate_cap={backend::media::live::performance::capture_target_fps,1};
   }
  }
  if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
@@ -1700,6 +1702,8 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
     facts["requested_transport"] = "dma-buf";
     PerformanceAudit::unavailable(facts);
    }
+   if ((performance_ || std::getenv("MMLTK_QUALIFY_CAPTURE")) && !std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT"))
+    FAIL(facts.dump());
   };
   if (profile_ == "live-screen-permission") options.delay = fixture::PortalStep::Start;
   if (profile_ == "live-screen-dma") {
@@ -1726,9 +1730,11 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    monitor_.stationary = false;
    monitor_.sequence_marker = !benchmark_.resolution;
    monitor_.marker_size = 8;
-   if (benchmark_.resolution) {
+   if (profile_=="performance" && monitor_.rate.numerator==backend::media::live::performance::capture_target_fps && monitor_.rate.denominator==1) {
     monitor_.width=1920;
     monitor_.height=1080;
+   }
+   if (benchmark_.resolution) {
     REQUIRE(monitor_.rate.numerator==120);
     REQUIRE(monitor_.rate.denominator==1);
    }
@@ -2320,11 +2326,14 @@ void WaylandSession::RunWorkflows() {
   CHECK(browser.validation_confidence_complete());
   CHECK(browser.validation_layout_complete());
   CHECK(browser.workflow_gpus_complete());
+  CHECK(browser.workflow_keyboard.contains("navigation.system_info"));
+  CHECK(browser.workflow_keyboard.contains("settings.close"));
   CHECK(browser.workflow_keyboard.contains("validate.detail.original"));
   CHECK(browser.workflow_keyboard.contains("validate.detail.close"));
   CHECK(browser.training_sources_complete());
   mmltk::controller::contracts::GuiSettingsState persisted;
   REQUIRE(mmltk::controller::contracts::load_gui_settings_file((working.path() / ".mmltk-data" / "gui.json").string(), persisted));
+  CHECK(persisted.workflows.explore.source_transfer==backend::data::SourceTransfer::H2d);
   REQUIRE(persisted.workflows.train.request.device_ids.size() == 1U);
   CHECK(persisted.workflows.train.request.device_ids.front() == browser.workflow_gpu_selected.at("train")[0]);
   CHECK(persisted.workflows.validate.request.device_id == browser.workflow_gpu_selected.at("validate")[0]);
@@ -2843,6 +2852,20 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    const auto preview = observations();
    if (auto issue = PerformanceAudit::screen_issue(monitor_, preview, nullptr)) {
     workload["preview_admission"] = PerformanceAudit::screen_observation(preview);
+    const auto* selected=std::getenv("MMLTK_WAYLAND_SCREEN_DMA_RATE");
+    const bool explicit_rate=full || (selected && *selected) || std::getenv("MMLTK_QUALIFY_CAPTURE") ||
+      std::getenv("MMLTK_DESKTOP_TRANSPORT") || profile_!="performance";
+    if (PerformanceAudit::unsupported_faster_mode(monitor_,preview,explicit_rate,admitted_screen.has_value())) {
+     // A lower granted rate is positive evidence. Missing facilities or
+     // any failure after preview admission still follow the failure path.
+     auto status=shutdown();
+     if (!status) throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Optional-rate fixture failed to shut down"};
+     if (auto failure=PerformanceAudit::process_issue(*status,shutdown_requested)) throw *failure;
+     const auto unavailable="Optional DMA-BUF 240/1 unavailable at the granted source rate";
+     write_report({{"unavailable",unavailable},{"workload",workload}});
+     WARN(unavailable<<" "<<workload["preview_admission"].dump());
+     return;
+    }
     throw *issue;
    }
    admitted_screen = preview.negotiation;
@@ -3397,7 +3420,12 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    comparison["hardware_path"]="scoped USB VRAM on Linux xHCI";
    comparison["usb_request_completion"]="kernel bulk callback and successful exact batch retirement";
    comparison["availability"]["usb_request_completion"]=comparison.at("usb_request_completion");
-   comparison["transport_observability"]["usbfs_outstanding"]=nullptr;
+   auto& observability=comparison["transport_observability"];
+   observability["usbfs_outstanding"]=nullptr;
+   observability["observed_request_to_complete_gpu"]="windows[].native.usb.first_participating_request_to_gpu_visible";
+   observability["first_wire_byte_to_request_completion"]=nullptr;
+   observability["card_buffering"]=nullptr;
+   observability["uncertainty"]="The first participating request completed after unknown card buffering and wire transfer. No correlated first-byte timestamp is available.";
   }
   if (selection_crops_ || benchmark_.resolution) {
    if (selection_crops_) comparison["fixture"]["admitted_model"] = admitted_selection_;
@@ -3416,7 +3444,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    fixture["gpu_ordinal"]=performance_device_;
    fixture["gpu_name"]=device_name.data();
    if (benchmark_.crops==1 && fixture.at("gpu_name")=="NVIDIA GeForce RTX 3090 Ti")
-    fixture["single_crop_soft_reference_ns"]=2'800'000;
+    fixture["single_crop_soft_reference_ns"]=perf::single_crop_reference_ns;
    bool supported=true,qualified=true,failed_parity=false;
    auto populations=nlohmann::json::array();
    REQUIRE(fixture.at("model_sha256")==selection_receipt_.at("weights_sha256"));
@@ -3587,13 +3615,29 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    REQUIRE(source.at("duplicates")==0);
    REQUIRE(source.at("stale")==0);
    REQUIRE(source.at("invalid_clocks")==0);
+   REQUIRE(source.at("coverage_complete")==true);
+   REQUIRE(source.at("analysis_fps")>0);
+   REQUIRE(source.at("confirmed_fps")>0);
+   if (active->at("capture_route").at("width")==1920 && active->at("capture_route").at("height")==1080 &&
+       source_rate==nlohmann::json::array({perf::capture_target_fps,1})) {
+    REQUIRE(source.at("capture_fps")>=perf::capture_target_fps);
+    REQUIRE(source.at("budget_pass")==true);
+   }
+   const auto& actual=active->at("capture_route").at("camera");
+   const bool usb=!screen_ && actual!=enum_name(CaptureTransport::V4l2) && actual!=enum_name(CaptureTransport::Auto);
+   if (usb) {
+    const auto& requests=active->at("native").at("usb");
+    REQUIRE(requests.at("request_timing_complete")==true);
+    REQUIRE(requests.at("matched_sources")==source.at("unique_sources"));
+    REQUIRE(source.at("unique_origin_stamps")==0);
+   } else REQUIRE(source.at("unique_origin_stamps")==source.at("unique_sources"));
    if (screen_) {
     const auto& route = active->at("capture_route").at("desktop");
     REQUIRE(route != enum_name(DesktopTransport::Auto));
     REQUIRE(selected_desktop.has_value());
     if (*selected_desktop != DesktopTransport::Auto) REQUIRE(route == enum_name(*selected_desktop));
    } else if (direct) REQUIRE(active->at("capture_route").at("camera")==policy.at("camera").at("transport"));
-   if (direct)
+   if (usb)
     REQUIRE(active->at("native").at("usb").at("final_request_to_ready").at("count").get<unsigned>() > 0);
    else
     REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>() > 0);
@@ -3604,6 +3648,8 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    }
    REQUIRE(matched==perf::capture_window_count);
    REQUIRE(comparison.at("capture_targets").at("windows").size()==matched);
+   if (!screen_ || (monitor_.rate.numerator==perf::capture_target_fps && monitor_.rate.denominator==1))
+    REQUIRE(comparison.at("capture_targets").at("met")==true);
   }
  } catch (const WorkloadIssue& issue) {
   nlohmann::json partial{{"last_observed", last}, {"workload", workload}};
@@ -3655,7 +3701,6 @@ void WaylandSession::RunPerformance(nlohmann::json& retained,const nlohmann::jso
    retained["complete"]=false;
    if (selected->kind==WorkloadIssueKind::restoration_failure) FAIL(partial.dump());
   }
-  if (!full && screen_ && selected->kind == WorkloadIssueKind::admission_unavailable) SKIP(partial.dump());
   if (!full) FAIL(partial.dump());
  }
 }

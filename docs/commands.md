@@ -111,7 +111,8 @@ arguments. For the invocation syntax, use `./mmltk --exec --help`.
 
 ### Supervised camera capture
 
-Ordinary **Live → Video** uses event-driven V4L2. Inspect the selected camera
+Ordinary **Live → Video** can admit verified USB DMA under supervision
+or select event-driven V4L2 before admission. Inspect the selected camera
 without starting a stream or changing its settings.
 
 ```bash
@@ -138,6 +139,7 @@ container. The application runs as the resolved desktop user.
 
 | Option on `./mmltk --gui` | Live Video behavior |
 | --- | --- |
+| `--capture-usb=UsbVramDma` | Require the direct USB VRAM path with scoped device access. |
 | `--capture-rt` or `--capture-rt=NODE` | Request isolated active readiness for V4L2. The optional node is a nonnegative NUMA index. |
 | `--capture-usb=UsbDmaRows` | Use usbfs bulk capture with three row-band upload workers. Implies supervision. |
 | `--capture-usb=UsbDmaChannels` | Use one upload worker per BGR channel. Requires BGR3. |
@@ -165,7 +167,9 @@ and host restoration. It checks resource identity and readback before restoring
 owned values. A conflicting external change is preserved and reported as a
 failure. Retain the [lease and transcript](logging.md#capture-supervisor-custody)
 for diagnosis. An unavailable reservation gives no isolated or USB hardware
-result. Launch without the flags for ordinary V4L2.
+result. Ordinary supervision skips optional power and clock tuning.
+Select **V4l2** explicitly for that comparison. See [DMA setup](gpu-dma.md)
+for desktop selection, admission, enrollment and recovery.
 [Transfer paths](gpu-execution.md#live-camera-input) · [Camera acceptance](validation.md#live-camera-capture)
 
 ### Process snapshots

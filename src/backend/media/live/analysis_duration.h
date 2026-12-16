@@ -9,7 +9,9 @@ enum class AnalysisCoverage : std::uint8_t { first_source, distinct_forward };
 MMLTK_REFLECT_ENUM(AnalysisCoverage)
 inline constexpr std::size_t analysis_inventory_capacity = 16384;
 inline constexpr unsigned capture_analysis_seconds = 60, capture_window_count = 3, capture_warmup_operations = 20;
-inline constexpr std::uint64_t capture_deadline_ns = 41'666'700;
+inline constexpr unsigned capture_target_fps = 120;
+inline constexpr std::uint64_t capture_deadline_ns = 83'333'300;
+inline constexpr std::uint64_t single_crop_reference_ns = 2'800'000;
 static_assert(analysis_inventory_capacity >= capture_analysis_seconds * 240);
 enum class AnalysisOrigin : std::uint8_t { Arrival, Source, Readback, Operation };
 struct AnalysisClock {

@@ -6,6 +6,7 @@
 #include "video_device_link.h"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -35,6 +36,7 @@ struct CaptureFormatInfo {
  std::uint32_t usb_request_bytes{}, usb_request_depth{};
  bool usb_dma_mapping{}, usb_cuda_registered{};
  bool qualification_run{}, active_hdmi{};
+ std::string transport_refusal;
  std::uint32_t width = 0;
  std::uint32_t height = 0;
  std::uint32_t bytes_per_line = 0;

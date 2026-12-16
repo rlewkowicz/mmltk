@@ -4,6 +4,7 @@
 #include "src/frameworks/gpu/image/image_transfer_timer.h"
 #include "src/common/system/time_utils.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -663,6 +664,8 @@ void ImageWorkspace::CompleteRead(std::uint64_t generation,std::uint64_t transfe
   if ((expected & kWorkspaceAccessMask) != kWorkspaceAccessReading || !access.compare_exchange_strong(expected, (expected & ~kWorkspaceAccessMask) | role, std::memory_order_release))
    throw std::runtime_error("workspace read settlement lost physical custody");
   state_->display_held.store(false, std::memory_order_release);
+  if (state_->sampled.qualification)
+   state_->sampled.qualification->released(state_->content.revision,state_->content_valid && !(expected&kWorkspaceAccessRevoked) && transfer && publication);
   observer=state_->sampled.release_observer;
   if (observer) {
    try { receipt=ReadReceipt(transfer,publication); } catch (...) { observer.reset(); }
@@ -821,6 +824,7 @@ void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspac
   const auto input = source.plane(0U).plane();
   ImageWorkspaceFinalizeCoverage finalization{coverage};
   state_->sampled.release_observer=binding.release_observer;
+  state_->sampled.qualification=binding.qualification;
   if (binding.typed()) {
    if (!binding.pool()->current_context()) throw std::runtime_error("typed finalization lost its CUDA context");
    if (binding.sampleable() && (binding.transparent || source.plane_count()==1)) {

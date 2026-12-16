@@ -78,6 +78,7 @@ struct LiveCaptureStart final : LiveStart {
  VisualExtent preferred_crop = backend::media::live::kDefaultLiveCrop;
  std::vector<backend::media::live::LiveCropPlacement> crop_placements{};
  backend::media::capture::CaptureSelection selection{};
+ std::shared_ptr<frameworks::gpu::CaptureQualification> qualification;
 };
 struct LiveNativeConfiguration final {
  // An integration reader may consume one normally acquired manual frame

@@ -757,6 +757,7 @@ impl Evidence {
             format!("status.{first}.dismiss"),
             format!("status.{last}.copy"),
             format!("status.{last}.dismiss"),
+            crate::view::status::INFO_ID.into(),
         ];
         let mut task = Task::done(Vec::new());
         for control in controls {
@@ -808,9 +809,16 @@ impl Evidence {
         &mut self,
         driver: &mut Driver,
         stage: u32,
-        bounds: Vec<iced::Rectangle>,
+        mut bounds: Vec<iced::Rectangle>,
     ) {
         if driver.phase != Phase::StatusExercise(stage) {
+            return;
+        }
+        // Preserve the external Status fixture's established positional inputs.
+        let info = bounds.pop().unwrap_or_default();
+        if bounds.get(1).is_some_and(|settings|settings.width>0.0 &&
+            (info.width<=0.0 || info.x<0.0 || info.x+info.width>settings.x+0.5 || (info.y-settings.y).abs()>0.5)) {
+            driver.fail("System Info is missing or overlaps Settings");
             return;
         }
         #[cfg(target_arch = "wasm32")]

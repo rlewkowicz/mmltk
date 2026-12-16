@@ -1,20 +1,18 @@
 module;
 #include <nlohmann/json.hpp>
-#include <cerrno>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
+#include <sys/stat.h>
+#include "platform/gpu-dma/usb/usb_vram_uapi.h"
+#include "src/common/system/dma_setup.h"
 export module mmltk.tools.gpu_dma_package;
 import std;
 import mmltk.tools.cpp_digest;
 import mmltk.tools.cpp_support;
 
 export namespace mmltk::tools::dma {
-enum class Action { status, preflight, build, enroll, check, install, verify, trial, restore, qualify };
+using Action=common::system::DmaAction;
 Action parse(std::string_view name) {
- template for (constexpr auto entry : std::define_static_array(std::meta::enumerators_of(^^Action))) {
-  if (name == std::meta::identifier_of(entry)) return [:entry:];
- }
+ const auto action=frameworks::reflection::try_enum_from_name<Action>(name);
+ if (action && *action!=Action::capture) return *action;
  throw ToolError("unknown --gpu-dma operation", 2);
 }
 json sources(const fs::path& root) {
@@ -63,6 +61,24 @@ json candidate(const fs::path& root, bool preflight) {
  }
  return result;
 }
+// This enables projection to the supervisor only. Native capture still
+// checks the current graphics session, producer proof and negotiated mode.
+bool usb_supervision_available() {
+ const fs::path live="/run/mmltk-dma/verified.json", marker="/var/lib/mmltk-dma/enrolled",
+   manifest="/usr/local/lib/mmltk-dma/manifest.json";
+ for (const auto& path:{live,marker,manifest}) {
+  struct stat info{};
+  if (::lstat(path.c_str(),&info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode&0022) || fs::canonical(path)!=path) return false;
+ }
+ if (!fs::is_character_file(USB_VRAM_NODE)) return false;
+ const auto receipt=read_json(live);
+ const auto enrolled=trim(read_text(marker));
+ if (receipt.at("action")!="verify" || receipt.at("boot")!=trim(read_text("/proc/sys/kernel/random/boot_id")) ||
+     receipt.at("package")!=enrolled || FileHasher{}(manifest)!=enrolled || !receipt.at("producers").contains("usb_vram")) return false;
+ const auto& producer=receipt.at("producers").at("usb_vram");
+ return producer.at("abi")==USB_VRAM_ABI && producer==read_json(manifest).at("producers").at("usb_vram") &&
+    FileHasher{}("/sys/module/usb_vram/notes/.note.gnu.build-id")==producer.at("note");
+}
 json request(Action action, const fs::path& root, std::function<int()> fixture = {}) {
  const auto base = fs::path("/var/lib/mmltk-dma");
  const auto metadata = base / "enrolled";
@@ -77,57 +93,6 @@ json request(Action action, const fs::path& root, std::function<int()> fixture =
   const auto current = candidate(root, action == Action::preflight);
   if (!current.contains("manifest_sha256") || current.at("manifest_sha256") != enrolled) throw ToolError("built and enrolled GPU DMA packages differ");
  }
- std::string name;
- template for (constexpr auto entry : std::define_static_array(std::meta::enumerators_of(^^Action))) {
-  if (action == [:entry:]) name = std::meta::identifier_of(entry);
- }
- const auto nonce = trim(read_text("/proc/sys/kernel/random/uuid"));
- const auto boot = trim(read_text("/proc/sys/kernel/random/boot_id"));
- const auto packet = json{{"v", 1}, {"action", name}, {"nonce", nonce}, {"package", enrolled}, {"boot", boot}}.dump();
- const int channel = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
- if (channel < 0) throw std::system_error(errno, std::generic_category(), "GPU DMA helper socket");
- const auto close = [](const int* fd) noexcept { ::close(*fd); };
- const std::unique_ptr<const int, decltype(close)> guard(&channel, close);
- const timeval limit{600, 0};
- sockaddr_un address{.sun_family = AF_UNIX, .sun_path = "/run/mmltk-dma-helper.sock"};
- if (::setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) || ::setsockopt(channel, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit)) ||
-     ::connect(channel, reinterpret_cast<const sockaddr*>(&address), sizeof(address)))
-  throw std::system_error(errno, std::generic_category(), "connect GPU DMA helper");
- ucred peer{};
- socklen_t length = sizeof(peer);
- if (::getsockopt(channel, SOL_SOCKET, SO_PEERCRED, &peer, &length) || length != sizeof(peer) || peer.uid != 0)
-  throw ToolError("unauthenticated GPU DMA helper");
- if (::send(channel, packet.data(), packet.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(packet.size()))
-  throw std::system_error(errno, std::generic_category(), "GPU DMA helper request");
- std::array<char, 16384> bytes{};
- auto receive = [&]() {
- const auto count = ::recv(channel, bytes.data(), bytes.size(), MSG_TRUNC);
- if (count <= 0 || static_cast<std::size_t>(count) > bytes.size()) throw ToolError("GPU DMA helper lost or oversized reply, setup result uncertain");
- auto reply = json::parse(bytes.data(), bytes.data() + count);
- if (!reply.at("ok").get<bool>()) throw ToolError("GPU DMA setup refused: " + reply.at("error").get<std::string>());
- if (reply.at("boot") != boot || reply.at("package") != enrolled || reply.at("nonce") != nonce || reply.at("action") != name)
-  throw ToolError("GPU DMA helper reply does not match this request");
- return reply;
- };
- auto send = [&](const std::string& bytes_to_send) {
-  if (::send(channel, bytes_to_send.data(), bytes_to_send.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(bytes_to_send.size()))
-   throw ToolError("DMA setup lost acknowledgment");
- };
- auto reply = receive();
- if (action == Action::check || bootstrap) return reply;
- if (!reply.at("authorized").get<bool>()) throw ToolError("missing DMA authorization");
- send(packet);
- if (action == Action::qualify) {
-  if (!receive().at("running").get<bool>()) throw ToolError("fixture not authorized");
-  const int status = fixture();
-  auto outcome = json::parse(packet);
-  outcome["outcome"] = status == 0 ? "passed" : (status == 124 ? "timeout" : "failed");
-  send(outcome.dump());
- }
- reply = receive();
- if (!reply.contains("result")) throw ToolError("missing DMA result");
- send(packet);
- if (!receive().at("complete").get<bool>()) throw ToolError("unconfirmed DMA completion");
- return reply;
+ return common::system::transact_dma_setup({.action=action,.package=enrolled,.fixture=std::move(fixture)});
 }
 }  // namespace mmltk::tools::dma

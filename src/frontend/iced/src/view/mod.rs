@@ -14,6 +14,7 @@ pub mod router;
 pub mod settings;
 pub mod shared;
 pub mod status;
+pub mod system_info;
 pub mod train;
 pub mod validate;
 pub mod workflow;
@@ -100,9 +101,11 @@ pub fn view<'a>(
         })
         .into();
         let typography = settings_component.state().typography(model.typography());
+        let compact_status = size.width < status::STATUS_WIDTH + status::SETTINGS_WIDTH + status::INFO_WIDTH + HEADER_GROUP_SPACING + 2.0*HEADER_PADDING;
+        let status_width = if compact_status {status::COMPACT_STATUS_WIDTH} else {status::STATUS_WIDTH};
         let connection_width = (size.width
             - status::STATUS_WIDTH
-            - status::SETTINGS_WIDTH
+            - status::SETTINGS_WIDTH - status::INFO_WIDTH - SETTINGS_SPACING
             - 2.0 * HEADER_PADDING
             - HEADER_GROUP_SPACING
             - SETTINGS_SPACING)
@@ -122,12 +125,12 @@ pub fn view<'a>(
                     scrollable(router.navigation(typography).map(Message::Workspace))
                         .direction(Direction::Horizontal(compact_scrollbar()))
                         .width(
-                            Length::Shrink.max((available.width - status::STATUS_WIDTH).max(0.0))
+                            Length::Shrink.max((available.width - status_width).max(0.0))
                         )
                 ),
                 container(
                     status_component
-                        .trigger(&model.notices)
+                        .trigger(&model.notices, compact_status)
                         .map(Message::Status)
                 )
                 .center_x(Fill),
@@ -142,6 +145,7 @@ pub fn view<'a>(
                     page_active,
                     iced::widget::row![
                         connection,
+                        status_component.system_info().map(Message::Status),
                         status_component.settings().map(Message::Status)
                     ]
                     .spacing(if connection_width > 0.0 {
@@ -184,7 +188,11 @@ pub fn view<'a>(
 
     let settings_overlay = settings_component
         .is_open()
-        .then(|| opaque_fill(settings_component.view(model).map(Message::Settings)));
+        .then(|| opaque_fill(if settings_component.info_open() {
+            system_info::view(model, settings_component.state()).map(Message::SystemInfo)
+        } else {
+            settings_component.view(model).map(Message::Settings)
+        }));
     let reset_overlay = settings_component.reset_confirmation().then(|| {
         opaque_fill(
             settings::reset_confirmation(
@@ -226,6 +234,9 @@ pub fn view<'a>(
                             file_dialog::key_pressed(model, key, focused).map(Message::FileDialog)
                         })
                         .into()
+                } else if surface == modal::Surface::Settings && settings_component.info_open() {
+                    layer.on_key_press(|key,_| matches!(key,iced::keyboard::key::Named::Escape)
+                        .then_some(Message::SystemInfo(system_info::Message::Close))).into()
                 } else {
                     layer.into()
                 }
@@ -306,7 +317,9 @@ mod tests {
             assert!(train.height >= 28.0, "width {width}: {train:?}");
             let status = control(super::status::TRIGGER_ID);
             let settings = control("navigation.settings");
-            assert!(status.x >= 0.0 && status.x + status.width <= settings.x);
+            let info=control(super::status::INFO_ID);
+            assert!(status.x >= 0.0 && status.x + status.width <= info.x);
+            assert!(info.x + info.width <= settings.x);
             assert!(settings.x + settings.width <= width);
             assert_eq!(status.height, super::status::CONTROL_HEIGHT);
             assert_eq!(settings.height, status.height);

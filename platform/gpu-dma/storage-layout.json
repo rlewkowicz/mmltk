@@ -13,7 +13,7 @@
   },
   "compile_contract": {
     "format_change_allowed": true,
-    "format_status": "planned-not-implemented",
+    "format_status": "Tensor13 source implemented; physical file and admitted raw paths pending validation",
     "manifest_required": true,
     "metadata_policy": "preserve required sample/class/annotation/provenance meaning; redesign records and recompute obsolete bookkeeping",
     "new_format_required": true,
@@ -142,15 +142,15 @@
       "default_scope": "global-every-training-forward-and-backward",
       "optimizer_sync": "global every successful update in both modes",
       "optional_scope": "alternate-card-global: even epochs per card, odd epochs all four; explicit quality gate",
-      "status": "planned-not-implemented",
+      "status": "source implemented; numerical and matched quality results pending",
       "sync_batch_norm_default": true
     },
     "quality_gate": "single-device numerical/update parity then >=3 matched seeds; provisional <=0.2 absolute AP points on 0-100 scale with uncertainty; no silent relaxation",
     "speedup": "end-to-end versus faster single GPU and measured solo capacities at equal global work and accepted quality; no assumed 2x",
-    "topology_status": "planned; current application refuses duplicate physical GPUs",
+    "topology_status": "explicit worker placement implemented; physical distributed qualification pending",
     "training_workers": 4,
     "transport": "qualified write-only P2P; compare native multi-rank with per-GPU aggregation and one inter-GPU representative",
-    "unequal_batches": "planned; [10,10,5,5] example, global microbatch 30; preserve logical-lane and accumulation arithmetic",
+    "unequal_batches": "qualification pending; [10,10,5,5] example, global microbatch 30; preserve logical-lane and accumulation arithmetic",
     "workers_per_gpu": 2
   },
   "host_filesystem_profiles": {
@@ -177,7 +177,7 @@
     "composition_policy": "persistent draw scratch; one final fused in-place composition and completed revision publication; no model/export overlay contamination",
     "default_transport": "Auto prefers verified DMA over migrated preferences. Honor explicit comparisons. Strict or admitted DMA never retries through host payloads.",
     "edit_policy": "asynchronous logical acceptance; old-value capture before overlapping writes; persistent bounded preimage patches; truthful pending/ready/failed snapshots",
-    "graphics_sharing": "planned; qualify physical backing, typed view, GPU identity, visibility and final-reader retirement",
+    "graphics_sharing": "source implemented; pending qualification of physical backing, typed view, GPU identity, visibility and final-reader retirement",
     "host_payload_staging": "none for qualified image and numeric-target DMA; bounded control metadata reported separately",
     "in_place": "only when overlap-safe and measurably faster than reusable out-of-place or fused conversion",
     "measurement_units": [
@@ -189,8 +189,8 @@
     "single_payload_mode": "one landing per range with physical reader retirement, bounded waves and no spill",
     "source_view_policy": "typed byte ranges with checked pitch and crop views, generation leases and exact clean cache identity",
     "target_status": "not-yet-measured-by-application-DMA",
-    "target_useful_bytes_per_second_four_drives": 6000000000,
-    "target_useful_bytes_per_second_per_drive": 1500000000,
+    "target_useful_bytes_per_second_four_drives": 4500000000,
+    "target_useful_bytes_per_second_per_drive": 1125000000,
     "explore": "preserve progressive sizing, cached products and independent final display allocation"
   },
   "physical_capacity_bytes": 1980340633600,

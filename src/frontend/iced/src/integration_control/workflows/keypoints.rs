@@ -68,6 +68,7 @@ pub(crate) enum Stage {
     DeploymentEnable(FeatureId),
     DeploymentMixed(FeatureId),
     DeploymentSource(FeatureId),
+    CalibrationTransfer(bool),
     DeploymentRestore(FeatureId),
     DeploymentReady(FeatureId),
     StartExport,
@@ -917,7 +918,17 @@ impl State {
                     driver.fail("Mixed deployment did not set the fixed profile and selected training split");
                     return Task::none();
                 }
-                control(widgets, driver, "deployment.source.NormalizedArray")
+                if feature==FeatureId::Train {
+                    let choice=calibration_binding(feature,state).unwrap().sourcetransfer;
+                    super::transfer_control(widgets,driver,&choice,true,Some(SourceTransfer::H2d))
+                } else {control(widgets, driver, "deployment.source.NormalizedArray")}
+            }
+            Stage::CalibrationTransfer(restored) if settled => {
+                let Some(state)=installed else {return Task::none()};
+                let choice=calibration_binding(FeatureId::Train,state).unwrap().sourcetransfer;
+                let expected=if restored {SourceTransfer::Auto} else {SourceTransfer::H2d};
+                if choice.value!=expected {return Task::none();}
+                super::transfer_control(widgets,driver,&choice,true,(!restored).then_some(SourceTransfer::Auto))
             }
             Stage::DeploymentRestore(feature) if settled => {
                 let Some(state) = installed else {
@@ -2601,6 +2612,9 @@ impl State {
             Stage::PrepareExport => Stage::ExportPrepared,
             Stage::DeploymentEnable(feature) => Stage::DeploymentMixed(feature),
             Stage::DeploymentMixed(feature) => Stage::DeploymentSource(feature),
+            Stage::DeploymentSource(FeatureId::Train)=>Stage::CalibrationTransfer(false),
+            Stage::CalibrationTransfer(false)=>Stage::CalibrationTransfer(true),
+            Stage::CalibrationTransfer(true)=>Stage::DeploymentRestore(FeatureId::Train),
             Stage::DeploymentSource(feature) => Stage::DeploymentRestore(feature),
             Stage::DeploymentRestore(feature) => Stage::DeploymentReady(feature),
             Stage::StartExport => Stage::Exporting,
@@ -2697,7 +2711,7 @@ impl State {
             }
         };
         driver.phase = Phase::Workflows(Step::Keypoints(next));
-        if matches!(stage, Stage::Import(1) | Stage::UpscalePredict) {
+        if matches!(stage, Stage::Import(1) | Stage::UpscalePredict | Stage::CalibrationTransfer(false)) {
             driver.activate_with_keyboard(control, stage == Stage::UpscalePredict);
         } else if !widget_ops::click(input) {
             driver.fail("Keypoint pointer input failed");

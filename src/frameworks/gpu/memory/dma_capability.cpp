@@ -1,6 +1,7 @@
 #include "platform/gpu-dma/usb/usb_vram_uapi.h"
 #include "platform/gpu-dma/nvme/nvme_vram_uapi.h"
 #include "dma_capability.h"
+#include "device_dma_pool.h"
 #include "detail/dma_receipt_watch.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <system_error>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -179,10 +181,48 @@ DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& 
 }
 namespace {
 const char* capture_receipt(DmaRoute route) {
+ if (route==DmaRoute::Memory) return "/host/run/mmltk-dma/verified.json";
  if (route==DmaRoute::Usb) return "/host/run/mmltk-dma/usb.json";
  if (route==DmaRoute::Desktop) return "/host/run/mmltk-dma/desktop.json";
  throw std::invalid_argument("expected capture route");
 }
+void require_committed(DmaRoute route) {
+ const auto* pending=route==DmaRoute::Usb?"/host/var/lib/mmltk-dma/pending-usb.json":"/host/var/lib/mmltk-dma/pending-desktop.json";
+ struct stat state{};
+ if (::lstat(pending,&state)==0 || errno!=ENOENT) throw std::runtime_error("capture confirmation pending or uncertain");
+}
+}
+CaptureReceipt committed_capture(DmaRoute route) {
+ if (route!=DmaRoute::Usb && route!=DmaRoute::Desktop) throw std::invalid_argument("expected capture route");
+ require_committed(route);
+ CaptureReceipt receipt;
+ const auto path=capture_receipt(route);
+ const auto envelope=nlohmann::json::parse(trusted_file(path,16384,&receipt.publication));
+ receipt.nonce=envelope.at("nonce").get<std::string>();
+ receipt.evidence=serialization::decode_reflected_json<DmaEvidence>(envelope.at("evidence").dump(),{16384,256});
+ const auto& proof=receipt.evidence;
+ const auto& id=proof.identity;
+ if (receipt.nonce.size()!=36 || envelope.size()!=2 || id.route!=route || !complete(id) || proof.fixture_only || !proof.installed ||
+     !proof.physical_transfer || !proof.visible || !proof.final_release || !proof.exact_result || !proof.all_consumers ||
+     id.unlock || proof.explicit_raw_authority || proof.unlock_boot_verified)
+  throw std::runtime_error("incomplete or foreign capture confirmation");
+ const auto boot=nlohmann::json::parse(trusted_file(capture_receipt(DmaRoute::Memory),16384,&receipt.boot));
+ if (boot.at("boot")!=id.boot || boot.at("package")!=id.package || boot.at("trial")!=id.trial ||
+     boot.at("selection")!=MMLTK_DMA_SELECTION || boot.at("action")!="verify" || id.boot!=text("/proc/sys/kernel/random/boot_id"))
+  throw std::runtime_error("capture boot confirmation changed");
+ receipt.publication.RequireUnchanged(path);
+ require_committed(route);
+ return receipt;
+}
+bool CaptureReceipt::current(const CaptureGraphics& graphics) const noexcept {
+ if (graphics.identity.empty() || !graphics.withdrawn.stop_possible() || graphics.withdrawn.stop_requested() ||
+     graphics.identity!=evidence.identity.graphics_session) return false;
+ try {
+  publication.RequireUnchanged(capture_receipt(evidence.identity.route));
+  boot.RequireUnchanged(capture_receipt(DmaRoute::Memory));
+  require_committed(evidence.identity.route);
+  return !graphics.withdrawn.stop_requested();
+ } catch (...) {return false;}
 }
 struct CaptureDmaProof::State {
  detail::DmaReceiptWatch receipt;
@@ -215,6 +255,131 @@ void CaptureDmaProof::Observe(std::function<void()> lose) {
   if (!stop.stop_requested()) lose();
  });
 }
+CaptureQualification::CaptureQualification(CaptureGraphics graphics):graphics_(std::move(graphics)),
+ signal_(::eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK)) {
+ if (signal_.get()<0) throw std::system_error(errno,std::generic_category(),"capture qualification event");
+ if (graphics_.identity.empty() || !current()) throw std::runtime_error("capture requires a current presentation session");
+}
+bool CaptureQualification::current() const noexcept {
+ return finished_.load()!=-1 && graphics_.withdrawn.stop_possible() && !graphics_.withdrawn.stop_requested();
+}
+void CaptureQualification::begin(DeviceDmaPool& pool,DmaCapability live,DmaRoute route,std::string consumers) {
+ if (pool_ || !current() || live.state!=DmaState::CheckPending || live.resident_bytes<kDmaSourceBytes ||
+     live.slot_count!=kDmaSlots || live.slot_bytes!=kDmaSlotBytes || (route!=DmaRoute::Usb && route!=DmaRoute::Desktop))
+  throw std::runtime_error("production capture requires the current verified exporter");
+ proof_.emplace(DmaRoute::Memory,graphics_,pool.revocation_fd());
+ identity_=std::move(live.identity);
+ identity_.route=route;
+ if (route==DmaRoute::Usb) identity_.producer=verified_dma_producer(route);
+ identity_.graphics_session=graphics_.identity;
+ identity_.consumers=std::move(consumers);
+ pool_=&pool;
+}
+void CaptureQualification::bind(std::string negotiated) {
+ if (!proof_ || !proof_->current() || negotiated.empty() || negotiated.size()>256 ||
+     (!identity_.negotiated_format.empty() && negotiated!=identity_.negotiated_format))
+  throw std::runtime_error("capture qualification lost its admitted mode or exporter");
+ identity_.negotiated_format=std::move(negotiated);
+}
+void CaptureQualification::signal() noexcept {
+ while (::eventfd_write(signal_.get(),1)<0 && errno==EINTR) {}
+}
+std::shared_ptr<CaptureRead> CaptureQualification::select(DeviceDmaPool* pool,CaptureProduct product) {
+ if (!pool || !product.session || !product.generation || !product.ordinal || !product.model || !product.revision ||
+     !current() || finished_.load() || outstanding_.load() || (pool_ && pool!=pool_)) return {};
+ auto read=std::make_shared<CaptureRead>();
+ auto run=shared_from_this();
+ std::uint64_t idle=0;
+ if (!outstanding_.compare_exchange_strong(idle,product.revision)) return {};
+ selected_pool_.store(pool);
+ read->run_=std::move(run);
+ read->product_=product;
+ return read;
+}
+CaptureRead::~CaptureRead() {
+ if (!run_ || run_->released_.load()) return;
+ // A discarded candidate can be superseded before native publication.
+ // A committed candidate lost without physical completion cannot.
+ if (committed_.load()) run_->finish(false);
+ else {
+  run_->outstanding_.store(0);
+  if (run_->finished_.load()) run_->signal();
+ }
+}
+void CaptureRead::committed(CaptureProduct product) noexcept {
+ if (product!=product_) run_->finish(false);
+ else committed_.store(true,std::memory_order_release);
+}
+void CaptureRead::released(std::uint64_t revision,bool success) noexcept {
+ if (run_->released_.load()) return;
+ if (!success || product_.revision!=revision || !committed_.load(std::memory_order_acquire)) {
+  run_->finish(false);
+  return;
+ }
+ run_->released_.store(product_.session,std::memory_order_release);
+ run_->signal();
+}
+void CaptureQualification::retire(std::uint64_t session,bool clean) noexcept {
+ if (!clean || !session) return finish(false);
+ retired_.store(session,std::memory_order_release);
+ signal();
+}
+void CaptureQualification::finish(bool clean) noexcept {
+ if (!clean) finished_.store(-1);
+ else {
+  int pending=0;
+  finished_.compare_exchange_strong(pending,1);
+ }
+ signal();
+}
+void CaptureQualification::await_stop(std::stop_token stop,std::chrono::milliseconds timeout) {
+ using namespace std::chrono;
+ std::stop_callback cancel(stop,[this] { finish(false); });
+ std::stop_callback withdraw(graphics_.withdrawn,[this] { finish(false); });
+ auto deadline=steady_clock::now()+timeout;
+ bool settling=false;
+ for (;;) {
+  const int finished=finished_.load(std::memory_order_acquire);
+  if (finished<0 || stop.stop_requested() || !current())
+   throw std::runtime_error("Capture verification cancelled or physical settlement failed");
+  if (finished>0) {
+   const auto session=retired_.load(std::memory_order_acquire);
+   const auto released=released_.load(std::memory_order_acquire);
+   if (!outstanding_.load() || (session && released && session!=released)) {
+    finish(false);
+    throw std::runtime_error("No matching analyzed capture was presented");
+   }
+   if (session && released && steady_clock::now()<deadline) return;
+   if (!settling) deadline=std::min(deadline,steady_clock::now()+seconds(30));
+   settling=true;
+  }
+  const auto remaining=ceil<milliseconds>(deadline-steady_clock::now());
+  pollfd event{signal_.get(),POLLIN,0};
+  const auto status=remaining.count()>0 ? ::poll(&event,1,static_cast<int>(std::min(remaining,milliseconds(600000)).count())) : 0;
+  if (status<0 && errno==EINTR) continue;
+  if (status<=0 || !(event.revents&POLLIN)) {
+   finish(false);
+   throw std::runtime_error("Capture verification expired or lost its settlement signal");
+  }
+  eventfd_t value;
+  while (::eventfd_read(signal_.get(),&value)<0 && errno==EINTR) {}
+ }
+}
+DmaEvidence CaptureQualification::result(const std::string& session) const {
+ if (finished_.load(std::memory_order_acquire)!=1 || !retired_.load(std::memory_order_acquire) || released_.load(std::memory_order_acquire)!=retired_.load() ||
+     !proof_ || !proof_->current() || session!=graphics_.identity || !complete(identity_) || !pool_ || selected_pool_.load()!=pool_)
+  throw std::runtime_error("capture requires a matched analyzed result, graphics release and clean stop in this session");
+ auto live=pool_->Recheck();
+ live.identity.route=identity_.route;
+ if (identity_.route==DmaRoute::Usb) live.identity.producer=verified_dma_producer(identity_.route);
+ live.identity.graphics_session=session;
+ live.identity.negotiated_format=identity_.negotiated_format;
+ live.identity.consumers=identity_.consumers;
+ DmaEvidence evidence{.identity=identity_,.installed=true,.physical_transfer=true,.visible=true,.final_release=true,.exact_result=true,.all_consumers=true};
+ if (!evaluate_dma(std::move(live),evidence,true,true).admitted || !proof_->current())
+  throw std::runtime_error("capture exporter or producer changed before confirmation");
+ return evidence;
+}
 DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string graphics, std::string consumers,
  std::string negotiated, bool strict, bool active) {
  if (route!=DmaRoute::Usb && route!=DmaRoute::Desktop) throw std::invalid_argument("expected capture route");
@@ -228,18 +393,13 @@ DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string
   if (live.state!=DmaState::CheckPending) throw std::runtime_error(live.reason.empty()?"capture exporter unavailable":live.reason);
   if (route==DmaRoute::Usb) id.producer=verified_dma_producer(route);
   if (id.graphics_session.empty()) throw std::runtime_error("capture graphics session unavailable");
-  const auto path=capture_receipt(route);
-  auto candidate=serialization::decode_reflected_json<DmaEvidence>(trusted_file(path),{16384,256});
-  if (candidate.fixture_only || !candidate.installed) throw std::runtime_error("capture proof is a fixture or is not installed");
-  if (candidate.identity.route!=route) throw std::runtime_error("capture proof belongs to a different producer");
+  auto candidate=committed_capture(route).evidence;
   if (id.negotiated_format.empty() && !active) {
    // Only nominate a candidate. The actual producer must bind the full
    // mode before any stream is accepted.
    id.negotiated_format=candidate.identity.negotiated_format;
   }
   if (candidate.identity!=id) live.reason="changed capture package, device, topology, mode, graphics session or consumers";
-  else if (!candidate.physical_transfer || !candidate.visible || !candidate.final_release ||
-           !candidate.exact_result || !candidate.all_consumers) live.reason="incomplete capture transfer, visibility, result or retirement proof";
   proof.emplace(std::move(candidate));
  } catch (const std::exception& error) {
   live.reason=std::string(error.what()).substr(0,512);
@@ -272,6 +432,7 @@ std::string verified_dma_producer(DmaRoute route) {
  require_live_module(name, module, std::to_string(abi));
  return module.at("note").get<std::string>() + "/" + uapi;
 }
+std::string_view dma_package_selection() noexcept { return MMLTK_DMA_SELECTION; }
 DmaCapability inspect_dma_exporter(int device) {
  DmaCapability result;
  auto& id = result.identity;

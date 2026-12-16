@@ -181,6 +181,9 @@ impl App {
             self.settings.install(authoritative);
             self.rebase_page(route);
         }
+        if self.settings.info_open() {
+            self.request_setup(crate::generated::SetupAction::Inspect);
+        }
         self.workspace.bootstrap_components(&self.model);
         self.refresh_live_devices();
         self.read_live_catalog();
@@ -282,6 +285,9 @@ impl App {
                 .click_reply(reply.correlation, admission);
         }
         let _ = self.model.reduce_reply(reply.correlation, decoded);
+        if context == Some(ApplicationIntentEndpoint::SettingsSetup) {
+            return;
+        }
         if context == Some(ApplicationIntentEndpoint::SettingsLiveProfile) {
             self.workspace
                 .live_editor()
@@ -331,6 +337,10 @@ impl App {
             connection
                 .observe(&crate::protocol::ServerRecord::SystemEvent(event.clone()))
                 .expect("test transport observation");
+        }
+        if matches!(&event.event, crate::generated::ApplicationEvent::SettingsSetupChanged(_)) {
+            let _ = self.model.reduce_event(event.event);
+            return;
         }
         let system = crate::generated::application_event_system(&event.event);
         let settings_revision_before = self

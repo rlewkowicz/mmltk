@@ -46,12 +46,22 @@ ApplicationSystemStorage::ApplicationSystemStorage(
  const auto source_changed = [this](const PresentationSourceIdentity source) {
   if (auto* presentation = presentation_notifications_.load(std::memory_order_acquire)) presentation->SourceChanged(source);
  };
+ configuration.live.graphics_session=[this]() -> frameworks::gpu::CaptureGraphics {
+  const auto* owner=presentation_notifications_.load(std::memory_order_acquire);
+  if (!owner) return {};
+  const auto snapshot=owner->snapshot();
+  const auto& surface=snapshot.capability;
+  if (!surface.valid()) return {};
+  return {std::format("{:016x}{:016x}/{}",surface.surface_high,surface.surface_low,surface.generation),snapshot.withdrawn};
+ };
  settings_ = std::make_unique<SettingsSystem>([this, publisher = browser::ApplicationEventPublisher<&ApplicationSystems::settings>(events_, continuity_)](SettingsSystem::event_type event) noexcept {
+  const bool persisted=std::holds_alternative<SettingsChanged>(event);
   publisher(std::move(event));
+  if (!persisted) return;
   if (live_) live_->SettingsChanged();
   if (explore_) explore_->ExecutionSettingsChanged();
   if (validation_) validation_->DisplaySettingsChanged();
- }, mmltk::frameworks::gpu::discover_cuda_devices());
+ }, mmltk::frameworks::gpu::discover_cuda_devices(),configuration.source_memory,configuration.live.graphics_session);
  const auto initial_settings = settings_->Load(configuration.settings_location, configuration.source_transfer);
  if (!initial_settings.applied()) throw std::runtime_error(initial_settings.detail.empty() ? "initial settings load was not applied" : initial_settings.detail);
  file_dialog_ =
@@ -106,14 +116,6 @@ ApplicationSystemStorage::ApplicationSystemStorage(
  upscale_ = std::make_unique<UpscaleSystem>(configuration.output_visual, make_native_upscale_runtime_factory(configuration.output_visual, std::move(upscale_checkpoint)), borrow_exact,
   browser::ApplicationEventPublisher<&ApplicationSystems::upscale>(events_, continuity_, source_changed, delivery), diagnostics);
  explore_ = make_shell_explore_system(*settings_, configuration, *compute.execution, make_explore_upscale_event_sink(events_, *upscale_, continuity_, source_changed, delivery), diagnostics);
- configuration.live.graphics_session=[this]() -> frameworks::gpu::CaptureGraphics {
-  const auto* owner=presentation_notifications_.load(std::memory_order_acquire);
-  if (!owner) return {};
-  const auto snapshot=owner->snapshot();
-  const auto& surface=snapshot.capability;
-  if (!surface.valid()) return {};
-  return {std::format("{:016x}{:016x}/{}",surface.surface_high,surface.surface_low,surface.generation),snapshot.withdrawn};
- };
  live_ =
   std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime, browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed, delivery),
    diagnostics, settings_.get(), model_.get(), std::move(configuration.live), dataset_.get());
@@ -145,7 +147,11 @@ mmltk::frameworks::gpu::BorrowedImageProductReadView ApplicationSystemStorage::B
  if (found == source_readers_.end()) return {};
  return borrow_matching_visual_product(frame, found->borrow());
 }
-ApplicationSystemStorage::~ApplicationSystemStorage() { presentation_notifications_.store(nullptr, std::memory_order_release); }
+ApplicationSystemStorage::~ApplicationSystemStorage() {
+ settings_->StopSetup();
+ settings_->JoinSetup();
+ presentation_notifications_.store(nullptr, std::memory_order_release);
+}
 VisualDocumentRead ApplicationSystemStorage::BorrowDocument(const VisualFrame& frame) const {
  if (frame.source.kind == PresentationSourceKind::Explore) return explore_->BorrowDocument(frame);
  if (frame.source.kind == PresentationSourceKind::Validation) return validation_->BorrowDocument(frame);

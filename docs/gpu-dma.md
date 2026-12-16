@@ -2,21 +2,19 @@
 
 [Wiki index](README.md) · [Current dataset format](datasets.md) · [Current camera transports](gpu-execution.md#live-camera-input)
 
-**Direct file-to-GPU and capture-card-to-GPU DMA are planned.** The
-application reads format-12 datasets using existing loaders and defaults
-to V4L2 for cameras. The optional usbfs routes receive requests in host
-memory before uploading pixels or writing through GDRCopy. Physical
-qualification of isolated capture and those routes requires successful
-[host admission](commands.md#supervised-camera-capture). Desktop PipeWire
-DMA-BUF ingress has its own [GPU transfer path](gpu-execution.md#live-screen-input).
+**System Info** beside **Settings** shows the current package, selected
+routes, actual reader and Live facts, GPU identities, storage checks and
+training placement. The application has separate file, dedicated raw,
+USB and desktop paths. Each requires its own admission. Application
+qualification, sustained performance and training quality remain pending.
 
 ## What is established
 
 | Path | Verified scope | Still required in the application |
 | --- | --- | --- |
-| NVMe → GPU | Two read-only 4 KiB transfers from each of four controllers, with payload and guard checks | Regular-file `.bin` reads, sustained loading, tensor leases and all consumers |
+| NVMe → GPU | Two read-only 4 KiB transfers from each of four controllers into the 3090 Ti, with payload and guard checks | Regular-file `.bin` reads, sustained loading, tensor leases and all consumers |
 | Elgato → GPU | 32 × 16 KiB raw USB transfers into VRAM, with guards and plausible UVC headers | Complete frames, continuous capture, GPU conversion and Live integration |
-| GPU → GPU | Write-only native collectives and CUDA adapter; two GPUs in one process | Independent-rank training qualification and failure handling |
+| GPU → GPU | Five float32 Simple collectives with writes on two GPUs in one process | Independent-rank training qualification and failure handling |
 | Recovery | Desktop, direct-root conversation resume, persistent local logs and stock boot selection | Qualification of each new installed kernel/module package |
 
 The checked platform is an ASUS ROG STRIX Z690-A GAMING WIFI D4 with an
@@ -29,247 +27,233 @@ hashes for source copies, patches, the native communication source archive
 and evidence. This ignored bundle is separate from the product's
 [NVIDIA payload manifest](../docker/nvidia-payload.json).
 
-## Storage and tensor layout
+## Install and use
 
-The existing compiled format is documented in [Datasets](datasets.md). Its
-pixels are planar float32. A DMA read can expose them as a typed GPU view when
-the consumer accepts their shape and strides. Shuffling or requiring contiguous
-batches can need a GPU gather. RGB/BGR channel interpretation can use a view
-descriptor when the reader supports it. Materialized reordering, normalization,
-resampling and dtype changes need computation. Safe in-place
-conversion is preferred where possible; otherwise reusable GPU output keeps
-the payload on the device.
+Start with read-only inspection. See [Build](build.md) for wrapper bootstrap
+and [Commands](commands.md#supervised-camera-capture) for camera custody.
 
-The proposed aligned tensor format, provisionally version 13, preserves
-uncompressed planar float32 pixels and adds GPU-ready numeric target slabs.
-A versioned header, section directory and checked sample index preserve the task data and
-allow direct seeks for Explore, individual samples and batches. Metadata is
-redesigned for reads; it need not mirror legacy fields or storage bookkeeping.
-Uniform tensor slabs use fixed-stride addressing; variable extents use compact
-offset/length entries. No database traversal or per-image header decoding is
-needed for the hot path.
-Offsets are object-relative, so the same layout can live in a regular file or
-an explicitly dedicated raw partition region. Alignment padding is separate
-from useful tensor bytes. The normative byte format will be implemented and
-documented before it is advertised as available.
-
-Compilation will expose split count, per-drive destinations and a byte budget.
-The default is four shards balanced by tensor bytes, with one object manifest
-preserving train/validation/test membership. Migration verifies the new output
-and durable publication before changing references; originals and format-12
-reading remain available. GPU integrity checks return compact results without
-downloading the tensor payload.
-
-The implementation will qualify a real ext4 or XFS data filesystem first.
-The four NVMe drives retain the live Btrfs pool in separate existing partitions.
-Check the profile's UUIDs and actual mounted free space before use. `/boot`, an
-overlay path or an ext4 loop image on Btrfs is not that target. A new directory
-or disabling compression does not add the missing filesystem DMA integration.
-
-The [storage profile](../platform/gpu-dma/storage-layout.json) records four
-provisioned ext4 data partitions totaling **1.980 TB decimal before filesystem
-overhead**, preserving 470.03125-GiB Btrfs members. Available space at
-provisioning was **approximately 1.975 TB decimal**. The profile's
-1.975-TB object ceiling includes tensor data, indexes, labels and alignment;
-actual compilation must also satisfy per-volume free-space/headroom checks.
-The compiler will distribute raw tensor shards across verified target mounts
-and publish one object manifest; budgets and shard counts remain configurable.
-Resizing is a separate host operation and will never run during compilation.
-Missing mounts must fail instead of filling the root filesystem.
-
-Literal raw-region access is a separate planned backend. Its host admission
-must establish exclusive ownership of a dedicated target before the compiler
-can write bounded object extents. Selecting DMA or a split count never converts
-the existing ext4 volumes or grants access to a whole system disk. The new
-format supports raw storage; current raw-volume admission remains disabled.
-
-Capacity admission includes temporary output, tensor padding, indexes and
-integrity data on each target. A smaller object must fit both the total and
-each individual shard's available capacity. Rebuilding requires space for the
-old and replacement output until publication. The compiler must
-refuse an unsafe replacement without deleting the existing object or source
-`dataset`.
-
-## Planned heterogeneous training
-
-The requested execution profile is four DDP worker processes, two per GPU,
-with per-GPU memory and compute admission. The existing two-rank topology with
-two local training/input lanes per GPU remains a comparison and supported mode;
-four independent jobs are a separate option. Current application placement
-rejects duplicate physical GPU ranks, and the tested custom transport accepts
-only two distinct GPUs in one process. Both boundaries need implementation and
-qualification before four-worker DDP can be enabled.
-
-The pinned native NCCL source includes experimental multiple-rank-per-GPU
-support. Its current documentation requires separate processes, sufficient
-GPU resources and a compatible collective configuration. This is a candidate
-for implementation, not a switch already proven safe with the custom transport
-or pinned LibTorch. The queued plan also permits local GPU aggregation with
-one inter-GPU representative when needed, retaining exact four-worker gradient
-and optimizer semantics. [NCCL constraints](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-multi-rank-gpu-enable)
-
-Unequal local batches can preserve the single-device objective. For a
-sample-mean loss, let `g0..g3` be the four local mean gradients:
-
-```text
-local batches = [10, 10, 5, 5]          global microbatch = 30
-global gradient = (10*g0 + 10*g1 + 5*g2 + 5*g3) / 30
+```bash
+./mmltk --gpu-dma status
+./mmltk --gpu-dma preflight
+./mmltk --gpu-dma storage
+./mmltk --gpu-dma capture-prerequisite
 ```
 
-The two larger workers each contribute one third; the smaller workers each
-contribute one sixth. Averaging four local means equally would be wrong.
-The actual RF-DETR losses also use object/valid-element denominators, so the
-implementation must preserve each loss term's global numerator/denominator,
-not apply image-count weights indiscriminately. The current custom reducer
-already uses SUM with globally resolved target counts. Standard DDP's
-rank-average compensation must not be applied a second time.
+Preflight checks pinned files. Reconcile the running kernel, NVIDIA driver,
+GPU UUIDs and device permissions with the proposed package. Check each
+filesystem and its available bytes. The capture prerequisite inventories
+supported devices. It cannot establish HDMI signal, timing or VRAM access.
 
-The review includes [Ultralytics' trainer](https://docs.ultralytics.com/reference/engine/trainer/),
-which splits its global batch evenly and compensates rank averaging through
-loss scaling. Its nominal-batch accumulation, decay and loss denominators are
-different; copying its multiplier does not establish RF-DETR equivalence.
-References were checked December 14, 2026 against the local July 31, 2026
-Ultralytics checkout and the app's pinned Torch 2.14.0a0 payload.
+1. Prepare the package with `./mmltk --gpu-dma build` and the complete
+   application with `./mmltk --build`. Use the current
+   [kernel and communication pins](../platform/gpu-dma/sources.lock.json)
+   and [container payload](../docker/nvidia-payload.json). The archived
+   CUDA 13.4.3 evidence does not select the CUDA 13.5 build. Recheck actual
+   driver, exporter, kernel and userspace identities after any replacement.
+2. Review the manifest under `build/gpu-dma/<current selection>/manifest.json`
+   and the release's `bin/mmltk-browser-host` independently. The default
+   stage is `build/release`. Under explicit administrator authority use
+   `./mmltk --gpu-dma enroll MANIFEST_SHA256 [BROWSER_HOST_SHA256]` with
+   the reviewed SHA-256 values. Include the second digest for production
+   capture. An enrolled package alone cannot authenticate a live process.
+3. Run `./mmltk --gpu-dma check` before install. Establish the exact saved
+   stock boot, working desktop, persistent recovery logs and resume path.
+   Experimental or unlock boot markers prevent stock admission. Resolve
+   the reported blocker first. An optional Fedora policy must match
+   exactly. When authorized, `./mmltk --gpu-dma install` stages a separate
+   entry. If a trial is needed, `./mmltk --gpu-dma trial` selects it once
+   with stock still saved. Reboot requires a separate decision.
+4. After a trial, use `./mmltk --gpu-dma verify` for live identity, desktop
+   and resume checks. Reopen the application to refresh the projected
+   endpoints. `./mmltk --gpu-dma qualify` runs a bounded memory fixture.
+   Failure revokes live verification. Passing it grants no capture route.
+5. Compile or verify a migration into dedicated outputs. Check strict
+   reads and full-frame capture through the relevant application consumers
+   before relying on automatic selection. Keep receipts for the exact boot,
+   package, runtime, hardware and mode. See [Validation](validation.md).
+6. Use `./mmltk --gpu-dma restore` with host authorization to disarm and
+   revoke. Confirm the saved stock selection and restoration result. An
+   interrupted installation or enrollment requires the same reviewed
+   identity and verified stock recovery. Preserve the journal and failed
+   restoration evidence. Never force-unload the desktop driver.
 
-Keep the same global samples, accumulation windows and optimizer updates.
-Globally agree AMP overflow/skip decisions, unscale and clip the reduced
-gradient, and advance moments, decay, EMA and schedules once per successful
-update. Repartitioning must not change learning rate or duplicate samples.
-Gradient accumulation preserves its original logical normalization windows;
-it does not turn several BatchNorm forwards into one larger forward.
+The unprivileged application and wrapper share the authenticated local
+helper. **Check** also reads mount and publication recovery facts.
+**Install**, **Verify** and **Restore** are explicit asynchronous actions.
+The host enforces policy, including `org.mmltk.dma.modify` for protected
+changes. Track the operation and its final result. The helper binds the
+request, nonce, session, package and boot, then waits for acknowledgment
+before publishing verification. Denial, cancellation, a failed exchange or
+an interrupted publication cannot stand in for committed success. Durable
+enrollment and recovery live under `/var/lib/mmltk-dma`. Live boot and
+producer results under `/run/mmltk-dma` need fresh proof after reboot.
+Opening the panel or reconnecting refreshes facts without replaying actions.
+On stock, an installation still requires arming the one-shot trial and a
+manual reboot. Check distinguishes an armed trial from one already running
+and awaiting Verify. After Restore, a running trial still requires a reboot
+to return to stock. The two capture confirmations are independent of boot
+verification and of the current Live run.
 
-**SyncBatchNorm will default on for applicable trainable BatchNorm layers,
-with global scope every forward and matching backward.** Merge per-channel
-counts and stable statistics, rather than averaging worker means/variances.
-The current RF-DETR graph uses LayerNorm, so it needs no BatchNorm collective;
-the plan preserves that architecture and qualifies a separate BN fixture.
-Existing running-statistics rejection must be replaced by explicit ownership
-before such a model can use parallel lanes. The release documentation guides
-review; the pinned native implementation still needs verification.
-[PyTorch 2.14 SyncBatchNorm](https://docs.pytorch.org/docs/2.14/generated/torch.nn.SyncBatchNorm.html)
+## Storage and tensor layout
 
-Alternating per-card statistics in even epochs and global statistics in odd
-epochs is a proposed experiment. Gradients still synchronize globally every optimizer update.
-Changing normalization groups changes training behavior, so this mode needs
-its own quality result, explicit running-statistics ownership, epoch-aware
-resume and evaluation/export calibration. It cannot substitute for the
-default global-statistics parity check.
+[Datasets](datasets.md) covers legacy inputs and Tensor13. Use
+`./mmltk compile` for source data or `./mmltk migrate` for existing data.
+Select the input with `--source-dir` and a dedicated publication directory
+with `--output-dir`. For file storage use `--format Tensor13 --backend File`,
+`--shards N`, one `--shard-destination` per shard and `--byte-budget` in
+bytes. Use absolute host directories or their `/host` equivalents. Check
+the resulting shard membership, payload identity and durable publication.
+Preserve the original and any pending or previous generation until recovery
+has been reviewed. System Info reports recovery state without reclaiming it.
 
-The proposed P2P route aggregates each card's workers locally, exchanges one
-combined result between GPUs, then publishes locally. Reuse registered
-gradient/statistics buffers and the qualified write-only transport. Report
-GPU-store versus DMA/copy-engine publication honestly. This reduces transport
-work; it does not pool VRAM, fix incorrect weighting, or eliminate BatchNorm's
-dependency on current statistics. Same-GPU and independent-process paths
-still require qualification.
+The [storage profile](../platform/gpu-dma/storage-layout.json) records
+four dedicated ext4 partitions, 1,980,340,633,600 physical bytes in total,
+and a **1,975,000,000,000-byte object ceiling**. Count headers, indexes,
+all payloads and padding. Check free space and working margin separately
+on each volume. The existing Btrfs members, protected datasets and outputs
+stay in place. An overlay, a loop image or a new directory on Btrfs cannot
+substitute for a verified physical mount.
 
-Automatic balancing minimizes the slowest worker's measured completion time
-at a fixed global batch, within each card's combined memory limit. Account for
-both model/optimizer replicas, activations, communication, DMA scratch and
-desktop reserve. Measure both workers together: twice the RAM does not mean
-twice the compute rate. Retain manual counts/caps, persistent high-water
-storage and the two-process topology as a comparison. Count changes occur at
-agreed drained boundaries and are saved for resume.
+Raw authority is false in that profile. Only a separately approved,
+exclusive dedicated target can use the administrator operation
+`./mmltk --gpu-dma admit-raw-target PARTUUID`. It requires the exact host
+allowlist, verified producer, ABI 3 controller, enrollment and media
+identity. Only the admitted owner endpoint
+`/dev/mmltk-nvme-<PARTUUID>` is eligible. Neither inspection nor ordinary
+setup provisions storage.
 
-Acceptance requires single-device numerical and optimizer-state parity, then
-at least three matched-seed quality runs. The provisional quality margin is
-at most **0.2 absolute AP points on a 0–100 scale**, with per-task/per-class
-results and paired uncertainty; inconclusive results remain unqualified.
-Measure end-to-end speedup over the faster single GPU at equal work/quality
-and efficiency against the sum of the two measured solo capacities. Neither
-twofold speedup nor a benefit from four processes is assumed. These are planned
-requirements, not completed application results.
+Use `--source-transfer=Auto|DmaRequired|H2d|GdrCopy` to override compiled
+input selection. Auto prefers verified DMA and can return to the migrated
+H2D or GDRCopy preference before admission. Strict selection refuses an
+unavailable route. An admitted failure terminates that work. Compare the
+saved preference, override and active reader's actual route and reason.
+Control metadata, submission and compact integrity results involve the
+CPU. Qualified image and numeric target payloads stay on the GPU.
 
-## Performance and hardware limits
+## Source views and edits
 
-The proposed pool has **ten persistent source slots per physical GPU** for
-acquisition, preload and caching across workflows and workers. Each slot is
-capped at 11,059,200 bytes (2560 × 1440 RGB8 or BGR8), totaling 110,592,000
-bytes per GPU. Pitch, padding, headers and any co-resident data count toward
-that limit. These are future allocation requirements. Existing loaders and
-Live use their own storage.
+Each physical GPU UUID has ten shared 11,059,200-byte source slots, or
+110,592,000 usable bytes per GPU. Two GPUs have twenty slots. Workers,
+workflows, preloads and cache entries share them. Registration and padding,
+model inputs and outputs, result retirement, graphics scratch and final
+display allocations have separate costs. Progress through bounded waves
+and wait for physical release. A full source pool cannot spill to a second
+payload queue. Treat the capacity as a byte limit independent of geometry.
 
-Each input range would land once on its consuming device. Readers would
-share checked generation, offset, shape and stride facts until the last
-physical read. A larger batch could use multiple ranges or ordered waves.
-For example, 432 × 432 planar RGB float32 occupies 2,239,488 bytes before
-alignment, or 2,240,512 bytes at 4 KiB alignment. At most four such padded
-samples fit per slot before other reservations. Fifteen require at least
-four slots. Model execution storage, GPU conversions and copies still need
-separate accounting.
+A typed view retains clean generation, device, offset, extent, pitch and
+channel order. Crops and compatible channel interpretation can use views.
+Materialized conversion, resizing, normalization and gathers need GPU work.
+Explore retains progressive sizing and independent display products.
+An edit can be accepted before it completes. Keep pending, ready and
+failed revisions distinct. Capture preimages before overlapping writes
+and retain physical readers through completion. Final composition uses
+persistent scratch and publishes completed revisions. Display overlays
+stay out of clean model inputs and exports.
 
-Current graphics interop accepts RGBA8, while compiled tensors are planar
-float32. Sharing the physical DMA destination with Firefox requires a
-qualified image view or direct typed-buffer sampling. Handle
-types, GPU identity and synchronization must match the actual exporter/importer;
-an opaque FD cannot simply be treated as a DMA-BUF. See the version-matched
-[CUDA 13.4 interop guide](https://docs.nvidia.com/cuda/archive/13.4.3/cuda-programming-guide/04-special-topics/graphics-interop.html)
-and [Khronos external-memory guide](https://docs.vulkan.org/guide/latest/extensions/external.html),
-reviewed December 14, 2026. Mandatory compositor presentation surfaces and
-model workspace remain accounted separately; sharing the input payload does
-not prove a single allocation for the entire desktop or neural network.
+## Camera and desktop admission
 
-## Planned source views and edits
+After host verification, select **Verify next Live run** in System Info
+and start the intended real source with a model. Use Auto or the matching
+strict route. Wait for actual analyzed presentation, then stop Live cleanly.
+This allows automatic acknowledgment after the required consumers and
+final physical release settle. **Cancel** cancels verification. A failed
+release, stale session, changed device, topology, mode or binary invalidates
+proof. A new presentation session needs fresh verification. Recheck the
+reported qualification run, active HDMI and verified route separately.
 
-The proposed capture path negotiates geometry, format and rate with an
-explicit override. Payloads must fit the slot limits. A source generation
-stays leased while readers use it. Explore keeps its own gallery and detail
-sizing, progressive atlas, thumbnail cache and final display allocation.
-It releases borrowed inputs after their last gather or rendering read.
+The setup worker waits up to ten minutes for the qualifying run and up to
+30 seconds within that deadline for outstanding settlement after Stop.
+Expiration refuses verification without changing graphics custody. The
+helper marks only the authorized route pending, withdrawing its previous
+proof. It rechecks the application, runtime and physical evidence after
+automatic acknowledgment of the final delivery. Removing the pending
+marker commits that route. Interrupted confirmation is recovered on service
+stop or startup. The application checks the exact committed nonce and
+receipt before displaying success. Withdrawal or replacement invalidates
+the displayed confirmation when System Info refreshes.
 
-| Operation | Intended storage and work |
-| --- | --- |
-| Crop | Offset, extent and source pitch over the same backing; retain source-coordinate mapping. |
-| RGB/BGR interpretation | Channel offsets/order in the view; specialize the reader or use a supported sampled-image swizzle. No separate reorder image. |
-| Detection | Borrow the source/crop; reuse result tensors and map coordinates back to the source. No copied image per detection. |
-| Model preparation | Fuse required resize, normalization and dtype/layout conversion into the existing persistent model input. A view cannot turn RGB bytes into floating-point values. |
-| Destructive edit backup | Bounded preimage patches/tiles; semantic edits usually need only the existing history journal. |
-| Drawing | Merge bounded layers, restore the affected clean pixels, then publish one completed composition after the final write. Explore retains its separate output. |
-
-Edit acceptance is asynchronous and does not promise a backup is ready or
-durable. A valid pre-edit snapshot still requires capturing old pixel values
-before overwriting them. GPU stream/event ordering or a fused capture-and-edit
-kernel supplies that dependency without a CPU wait; later snapshot processing
-can continue independently. Pending or failed snapshots cannot be advertised
-as ready undo data. Preserve existing undo through semantic history, valid
-preimages or reconstructible source. [CUDA asynchronous execution, 13.4.3](https://docs.nvidia.com/cuda/archive/13.4.3/cuda-programming-guide/02-basics/asynchronous-execution.html)
-
-The final write waits for prior physical readers and becomes visible to new
-CUDA/Vulkan/Firefox readers only at its completion boundary. That provides one
-published image revision; it is not a hardware-atomic whole-image store.
-Keep model inputs and clean exports free of rendered overlays. Recomposition
-must retain/reconstruct the clean dirty pixels so old overlays do not burn in.
-Neighbor-dependent filters may need reusable scratch even when pointwise
-drawing can safely write in place. Vulkan channel swizzles also depend on image
-usage; storage writes cannot assume sampled-image remapping. [Vulkan image-view rules](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageViewCreateInfo.html)
+Strict comparison selections are `--capture-usb=UsbVramDma` and
+`--capture-desktop=DesktopVramDma`. Test qualification cannot authenticate
+the application. Ordinary USB launch uses supervised ownership and skips
+optional power and clock tuning. A clean, restored refusal before any GUI
+child starts permits ordinary fallback. A launched child keeps its own
+outcome. See [Camera transports](gpu-execution.md#live-camera-input) for
+V4L2 and host USB comparisons and [screen input](gpu-execution.md#live-screen-input)
+for PipeWire. Desktop verification uses the negotiated non-neutral frame.
+An initial neutral surface alone provides no proof.
 
 ## Throughput targets
 
-Format 12 stores pixel tensors and packed annotation records. The current
-target builder packs numeric fields into reusable tensor storage. Direct-mode
-work includes compiling GPU-consumable numeric target slabs, with the same
-boxes, classes, sparse masks, keypoints and augmentation math.
-Small catalog/control metadata may remain on the CPU; payload copies and
-control work must be reported separately.
+Measure useful GPU-completed bytes once per verified extent. The NVMe goal
+is **1.125 GB/s per drive** alone and with four concurrent drives, **4.5 GB/s**
+aggregate, with a **1.75 GB/s per drive** stretch goal. Use decimal units.
+The latency column divides useful bytes by the baseline rate and serves
+only as a reporting reference.
 
-The [Elgato 4K X](https://help.elgato.com/hc/en-us/articles/23658118721421-Elgato-Game-Capture-4K-X-Technical-Specifications)
-negotiates 10 Gb/s, a theoretical ceiling of 1.25 GB/s before
-overhead. At 240 fps, uncompressed 2560 × 1440 NV12 requires 1.327104 GB/s
-and 1920 × 1080 BGR8 requires 1.492992 GB/s. Both exceed that ceiling.
-At this rate one frame period is 4.17 ms. Cycling ten slots would give
-41.67 ms between uses at a steady cadence. Actual reuse still depends on
-the last reader. Measure distinct frames, analysis rate and end-to-end
-display latency independently.
+| Packed RGB/BGR equivalent | Stored planar float32 fixture | Useful bytes | Reference ms |
+| --- | --- | ---: | ---: |
+| 1280 × 720 | 3 × 480 × 480 | 2,764,800 | 2.4576 |
+| 1920 × 1080 | 3 × 720 × 720 | 6,220,800 | 5.5296 |
+| 2560 × 1440 | 3 × 960 × 960 | 11,059,200 | 9.8304 |
 
-The disk target is approximately **1.5 GB/s of useful tensors per drive**, or
-**6 GB/s with four drives concurrently**, measured when DMA completes into
-VRAM. This is an acceptance target, not a measured result. Padding, cached host
-uploads and sums of isolated peak rates do not satisfy it. A hardware-limited
-shortfall remains explicit. Measure training steps per second, each drive
-and GPU, concurrent paths, CPU cost, warm allocation/registration counts,
-peak memory, drops and latency tails. Keep the same global batch and optimizer
-semantics when comparing DDP topologies. An isolated I/O result does not prove
-an end-to-end training improvement.
+These are transfer-only file reads. Exclude resize, inference, cached
+reuse and aliased completions. Report physical chunk and padding bytes,
+depth, waits, submission through matching completion and GPU visibility,
+whole-extent SHA-256 cost, verification and publication. Include maximum,
+p50, p95, p99, exceedances and observation overflow before attributing
+any shortfall. Compare actual tensor throughput separately.
+
+The camera target is full 1920 × 1080 at 120 fps, or 746,496,000 bytes/s
+for packed three-byte pixels before USB overhead. Calculate other layouts
+from negotiated bytes. Track capture, newest-only analysis and confirmed
+presentation rates separately. Distinguish replacement before work starts
+from missing observation, corruption or capture loss. Check both ten newer
+source frames and 83.3333 ms elapsed independently. The first participating
+USB timestamp observes request completion. The earlier first-byte arrival
+and card buffering are unmeasured. Report userspace reap, assembly, GPU
+visibility and terminal tail separately. Display refresh alone cannot
+establish transfer failure. Measure the 3090 Ti single-crop 2.8 ms soft
+reference at 312 and 384 from visible input through all detections. Report
+three-crop completion independently, including timing quality, actual
+dispatch and matched provider settlement.
+
+## Heterogeneous training
+
+For shared gradients, B is the global microbatch, L the logical lanes,
+A accumulation and K = L × A. Independent and periodically averaged models
+use K = A per model. Each attempt consumes B × K samples. A four-worker
+placement with two workers on each card and batches [10, 10, 5, 5] consumes
+30 samples at L = A = 1 and 60 at L = 2, A = 1. Keep complete training
+windows, inference tails, empty ranks and the same logical draw schedule.
+
+Use each logical microbatch's global denominators, apply the reference
+1/K² factor once and SUM scaled gradients once. Agree overflow globally,
+unscale and clip once. A finite-loss overflow advances the attempt,
+schedule, scaler and EMA age while skipping the optimizer, decay and
+successful-image credit. Fatal nonfinite loss remains fatal.
+
+Trainable BatchNorm uses global forward and backward statistics by
+default. Preserve LayerNorm and frozen layers and report zero applicable
+layers when appropriate. Merge counts, means and centered sums of squares
+with actual element counts. Experimental `alternate-card-global` uses
+per-card statistics on zero-based even epochs and global statistics on
+odd epochs. Keep separate state banks and checkpoint the absolute epoch.
+Recalibrate canonical evaluation after local scope and include the cost.
+Optimizer updates remain global.
+
+Four workers use bounded same-card IPC, write-only inter-card publication
+and local distribution. Measure GPU stores and transfer engines against
+the loaded, encoding-adjusted path limit independently of storage.
+Balance at fixed B within combined peak memory and compare end-to-end
+speed against the faster solo GPU and both measured solo capacities.
+Require numerical and optimizer-state parity before interpreting quality.
+The fixed Atto/380 campaign uses 8,192 training and 2,048 held-out images,
+20 epochs and three paired seeds. The one-sided 95% paired Student t upper
+bound on box AP loss must be at most 0.2 points on the 0–100 scale.
+Inconclusive evidence leaves qualification open. Full-dataset and other
+task quality remain separate.
+
+## Hardware limits
 
 The exact board supports PCIe 5.0 in its primary graphics slot; its four M.2
 positions support PCIe 4.0, and the lower long slot is chipset-connected
@@ -293,49 +277,6 @@ does not by itself establish direct DMA. These documents were updated
 November 17, 2026 and checked December 13, 2026.
 [Filesystem matrix](https://docs.nvidia.com/gpudirect-storage/release-notes/filesystem-classification-matrix.html)
 · [GPU support matrix](https://docs.nvidia.com/gpudirect-storage/release-notes/support-matrix.html)
-
-## Install and use
-
-The ordinary application build and inspection commands are available now:
-
-```bash
-./tools/bootstrap/bootstrap_mmltk.sh --launch "$PWD" --build-tools
-./mmltk --build
-./mmltk --diagnose-gpu-environment runtime
-./mmltk --diagnose-usb --video --device /dev/video0
-./mmltk --logs --help
-```
-
-Choose the actual capture device path. Environment inspection reports facts;
-it does not qualify physical DMA. See [Build](build.md),
-[Commands](commands.md) and [GPU execution](gpu-execution.md) for current
-options. [Supervised USB transports](gpu-execution.md#supervised-usb-transports)
-use host memory even when the final write targets a GDRCopy mapping.
-
-The queued implementation must provide and verify this installation sequence
-through `./mmltk` before publishing DMA command examples:
-
-1. Inspect the selected GPU, storage mount, USB source, IOMMU domains, BAR
-   mappings, kernel/module identities and device permissions.
-2. Build the pinned kernel/exporter/importers and coherent container payload.
-   Install alongside stock with persistent logs and desktop recovery. Keep
-   privileged host setup separate from ordinary GUI execution.
-3. Verify the completed target mounts, then compile/migrate the new tensor
-   format with the chosen split count and destinations. Raw targets need
-   separate explicit host admission. Preserve original datasets.
-4. Select a one-shot diagnostic boot when needed; check desktop/resume and
-   module readbacks. Unsafe completion leaves stock selected and stops DMA.
-5. Run strict real-file and full-frame capture acceptance, followed by every
-   eligible application consumer. Skipped checks and host payload fallback
-   cannot qualify the path.
-6. Use automatic DMA preference for ordinary work. Retain explicit strict DMA
-   and current transport selections for comparisons and unsupported systems.
-
-The planned loading choices are automatic preference, DMA required, explicit
-H2D and explicit GDRCopy. Automatic mode may explain an unavailable DMA path
-and choose a legacy route before work starts. Strict mode must refuse it. An
-admitted I/O failure must surface as a failure rather than silently retrying
-through host memory. Final flag spellings will come from the implemented help.
 
 ## Capture and recovery gotchas
 

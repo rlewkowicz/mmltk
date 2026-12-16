@@ -13,6 +13,7 @@ pub enum Message {
     Workspace(router::Message),
     FileDialog(file_dialog::Message),
     Settings(settings::Message),
+    SystemInfo(crate::view::system_info::Message),
     Status(status::Message),
     Diagnostics(diagnostics::Message),
     Integration(crate::integration_control::Message),

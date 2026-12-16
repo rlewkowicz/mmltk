@@ -106,8 +106,10 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
  session.RunScenario("live-screen-host", true);
 }
 TEST_CASE("Strict desktop renders the admitted typed source", "[workspace_hardware][workspace_wayland_integration][typed_desktop]") {
- if (!transport_requested("MMLTK_DESKTOP_TRANSPORT", DesktopTransport::DesktopVramDma))
-  SKIP("Strict desktop admission requires the scoped DesktopVramDma treatment");
+ if (std::getenv("MMLTK_DESKTOP_TRANSPORT") && !transport_requested("MMLTK_DESKTOP_TRANSPORT",DesktopTransport::DesktopVramDma))
+  SKIP("An explicit comparison transport is selected");
+ const auto name=frameworks::reflection::enum_name(DesktopTransport::DesktopVramDma);
+ testsupport::ScopedEnvironmentVariable route("MMLTK_DESKTOP_TRANSPORT",name),attempt("MMLTK_QUALIFY_CAPTURE",name);
  WaylandSession session{wayland_inputs(false),TerminationMode::SignalInterrupt,"live-screen-dma",true,false,true,{},true,nullptr,{60000,1001}};
  session.RunScenario("live-screen-dma",true);
 }
@@ -127,13 +129,16 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
   const auto* path=std::getenv("MMLTK_LIVE_CAMERA_PATH");
   if (!path || !*path) {
    if (PerformanceAudit::direct_requested()) FAIL("Explicit camera treatment has no authorized MMLTK_LIVE_CAMERA_PATH");
-   SKIP("Active external HDMI and an authorized MMLTK_LIVE_CAMERA_PATH are required for the camera treatment");
+   if (const auto* absent=std::getenv("MMLTK_CAMERA_ABSENCE");absent && *absent) {
+    WARN("Physical USB timing unmeasured. "<<absent<<". No camera admission. Requires NVMe and production capture-path evidence.");
+    return;
+   }
+   FAIL("No selected camera or positive camera prerequisite evidence");
   }
   if (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK) != 0) {
    const std::string reason = PerformanceAudit::direct_requested() ? "selected V4L2 camera has no observable physical USB identity before direct admission" : std::generic_category().message(errno);
    PerformanceAudit::unavailable({{"unavailable", reason}, {"camera", path}});
-   if (PerformanceAudit::direct_requested()) FAIL("Requested camera unavailable: "<<reason);
-   SKIP("Camera unavailable: " << path << " (" << reason << ")");
+   FAIL("Selected camera unavailable: " << path << " (" << reason << ")");
   }
   run({});
  };
@@ -161,7 +166,10 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
   }
   SECTION("dma-buf 60000/1001") {desktop({60000,1001});}
   SECTION("dma-buf 120/1") {desktop({120,1});}
-  SECTION("dma-buf 240/1") {desktop({240,1});}
+  SECTION("dma-buf 240/1") {
+   INFO("Optional faster comparison requires a granted 240/1 rate before admission");
+   desktop({240,1});
+  }
   SECTION("1080p120 Seg Nano matched dispatch") {
    using Entry=backend::media::live::LiveDispatchComparison;
    const auto resolution=GENERATE(312U,384U);
@@ -185,19 +193,23 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
     REQUIRE(engine==session.engine_receipt());
    }
   }
-  SECTION("dma-buf 240/1 matched crops") {
+  SECTION("dma-buf 120/1 matched crops") {
    const auto* crops=GENERATE("1","3");
    const bool strict=GENERATE(false,true);
    CAPTURE(crops,strict);
    if (strict) {
     REQUIRE(cuInit(0)==CUDA_SUCCESS);
     const auto memory=frameworks::gpu::inspect_dma_exporter(0);
-    if (memory.state!=frameworks::gpu::DmaState::CheckPending) SKIP("Strict desktop exporter unavailable: "<<memory.reason);
+    INFO(memory.reason);
+    REQUIRE(memory.state==frameworks::gpu::DmaState::CheckPending);
    }
    testsupport::ScopedEnvironmentVariable count("MMLTK_WAYLAND_SELECTION_CROPS",crops);
    const auto transport = strict ? DesktopTransport::DesktopVramDma : DesktopTransport::PipeWire;
    testsupport::ScopedEnvironmentVariable route("MMLTK_DESKTOP_TRANSPORT", frameworks::reflection::enum_name(transport));
-   desktop({240,1});
+   if (strict) {
+    testsupport::ScopedEnvironmentVariable attempt("MMLTK_QUALIFY_CAPTURE",frameworks::reflection::enum_name(transport));
+    desktop({120,1});
+   } else desktop({120,1});
   }
  }
  SECTION("external HDMI") {

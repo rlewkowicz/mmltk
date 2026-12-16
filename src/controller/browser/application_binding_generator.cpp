@@ -3,6 +3,7 @@
 #include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
+#include "src/backend/media/capture/capture_selection.h"
 #include "src/controller/contracts/annotation.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/subsystems/live/live_system.h"
@@ -433,6 +434,13 @@ public:
   output_ << "pub struct WorkflowSettingsField<T, V = T> { pub value: V, pub constraint: SettingsLeafConstraint, "
              "pub edit: fn(&mut GuiSettingsState, T) -> SettingsValueUpdate }\n";
   EmitPredictionSourceBinding();
+  EmitWorkflowSettingsBinding<mmltk::backend::media::capture::CaptureSelection>("CaptureBinding", "capture_binding", DraftAccess::Copy);
+  symbols_.Reserve("module","CLEAN_CAPTURE_ORDERS","validated capture channel orders");
+  output_ << "pub const CLEAN_CAPTURE_ORDERS: &[SourceChannels] = &[";
+  for (const auto& order:reflect::enum_entries<mmltk::frameworks::gpu::SourceChannels>())
+   if (mmltk::backend::media::capture::CaptureSelection{.clean_order=order.value}.valid_order())
+    output_ << "SourceChannels::" << rust_identifier(order.name,true) << ",";
+  output_ << "];\n";
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
   namespace rf = mmltk::backend::models::rfdetr;

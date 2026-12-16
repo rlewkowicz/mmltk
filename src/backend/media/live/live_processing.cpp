@@ -150,15 +150,21 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   auto scope = cuda.scope();
   if (!scope) throw std::runtime_error("enter Live screen transfer scope");
   auto route = capture::selected_transport(config.capture.selection.desktop, std::getenv("MMLTK_DESKTOP_TRANSPORT"));
-  desktop_qualification = capture::qualification_attempt(route, std::getenv("MMLTK_QUALIFY_CAPTURE"));
+  if (config.capture.qualification) {
+   if (route==capture::DesktopTransport::PipeWire) throw std::runtime_error("desktop qualification conflicts with selected comparison route");
+   route=capture::DesktopTransport::DesktopVramDma;
+  }
+  desktop_qualification = config.capture.qualification || capture::qualification_attempt(route, std::getenv("MMLTK_QUALIFY_CAPTURE"));
   std::optional<gpu::CaptureDmaProof> proof;
   std::string expected_mode;
   std::stop_source revoked;
-  if (route != capture::DesktopTransport::PipeWire && !desktop_qualification) {
+  if (route != capture::DesktopTransport::PipeWire && (!desktop_qualification || config.capture.qualification)) {
    auto admission=config.capture.inspect(gpu::DmaRoute::Desktop,route!=capture::DesktopTransport::Auto);
    const auto& decision=admission.decision;
-   if (decision.legacy_permitted) route=capture::DesktopTransport::PipeWire;
-   else if (!decision.admitted) throw std::runtime_error(decision.capability.reason);
+   if (decision.legacy_permitted) {
+    desktop_refusal=decision.capability.reason.substr(0,512);
+    route=capture::DesktopTransport::PipeWire;
+   } else if (!decision.admitted && !config.capture.qualification) throw std::runtime_error(decision.capability.reason);
    else {
     route=capture::DesktopTransport::DesktopVramDma;
     proof=std::move(admission.proof);
@@ -178,8 +184,9 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   screen = std::make_unique<capture::ScreenCaptureSession>(
    capture::ScreenCaptureOptions{
     .rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived, .require_dma=transfer->direct_pool()!=nullptr,
-    .bind_dma = [attempt = desktop_qualification, expected = std::move(expected_mode)](std::string mode) {
-     if (!attempt && mode != expected) throw std::runtime_error("desktop DMA negotiation differs from installed proof");
+    .bind_dma = [attempt = desktop_qualification, expected = std::move(expected_mode), qualification=config.capture.qualification](std::string mode) {
+     if (qualification) qualification->bind(std::move(mode));
+     else if (!attempt && mode != expected) throw std::runtime_error("desktop DMA negotiation differs from installed proof");
     },
     .withdrawn=revoked.get_token(),
     .proof=std::move(proof),
@@ -197,7 +204,12 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   camera_config.observe_failure = [probe](const auto& status, bool admitted, bool restored) { probe->failed(status, admitted, restored); };
   camera_config.observe_admission = [probe](const auto& format) { probe->admit(format); };
   camera_config.observe_usb_work = [probe](auto kind, auto stamp, auto bytes, unsigned outstanding) { probe->work(kind, stamp, bytes, outstanding); };
-  camera_config.usb_observing = []() noexcept { return performance::LiveMeasurement::active()!=nullptr; };
+  camera_config.usb_observing = []() noexcept {
+   // Arm before the first participating request, even for a receive
+   // crossing the boundary. The observation owner indexes by ingress.
+   auto* windows=performance::LiveMeasurement::configured();
+   return windows && windows->selected_window()!=nullptr;
+  };
   camera_config.observe_usb = [probe](const auto& receipt) { probe->observe(receipt); };
  }
  camera = std::make_unique<capture::CaptureSession>(std::move(camera_config));
@@ -489,7 +501,29 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
   }
  }
  region = std::move(next);
- if (authorized || geometry_changed || command) {
+ const auto observe_real=[&] {
+  if (!screen || desktop_bound || !lease || lease.frame().neutral || !transfer->direct_pool()) return;
+  const auto& proof=lease.frame().proof;
+  if ((!desktop_qualification || owner.config_.capture.qualification) && (!proof || !proof->current()))
+   throw std::runtime_error("desktop DMA proof lost before first real frame");
+  desktop_bound=true;
+ };
+ const bool already_bound=desktop_bound;
+ observe_real();
+ // Reconfiguration may outlive the borrowed input. Keep the retained
+ // image for a stationary monitor, or use its latest compatible update.
+ bool changed_again=false;
+ if (screen && prepared_output) {
+  if (auto newest=screen->acquire(lease.frame().sequence)) {
+   changed_again=newest.frame().geometry.identity!=lease.frame().geometry.identity;
+   if (!changed_again) {
+    lease=std::move(newest);
+    observe_real();
+   }
+  }
+ }
+ const bool first_real=!already_bound && desktop_bound;
+ if (authorized || geometry_changed || command || first_real) {
   common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
    const auto& f = region.facts();
    log.debug("Live capture session={} coordinates={} editing={} source={}x{} crop=({},{}) {}x{} command_accepted={}", f.identity.session, f.identity.generation, f.mode == LiveCaptureMode::Editing,
@@ -504,6 +538,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
     const auto& format = camera_transfers->format;
     owner.facts_.link = format.link;
     owner.facts_.transport = format.transport;
+    owner.facts_.transport_refusal=format.transport_refusal;
     owner.facts_.qualification_run=format.qualification_run;
     owner.facts_.active_hdmi=format.active_hdmi;
     owner.facts_.route_verified=format.transport==capture::CaptureTransport::UsbVramDma && !format.qualification_run;
@@ -511,9 +546,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
    }
    if (screen) {
     const bool direct = transfer->direct_pool() != nullptr;
-    owner.facts_.desktop_transport = direct ? capture::DesktopTransport::DesktopVramDma : capture::DesktopTransport::PipeWire;
-    owner.facts_.qualification_run = direct && desktop_qualification;
-    owner.facts_.route_verified = direct && lease && !lease.frame().neutral && !desktop_qualification;
+    owner.facts_.desktop_route(direct,desktop_qualification,desktop_bound,desktop_refusal);
    }
    if (command) {
     owner.pending_edit_->result = std::move(status);
@@ -524,17 +557,9 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
   owner.publish_revision();
  }
  if (!screen) return;
- // Reconfiguration may outlive the input borrowed to establish its geometry.
- // Prefer the latest compatible buffer; a stationary monitor keeps its retained
- // image so an edit can still produce pixels without another desktop update.
- if (prepared_output) {
-  if (auto newest = screen->acquire(lease.frame().sequence)) {
-   if (newest.frame().geometry.identity != lease.frame().geometry.identity) {
-    owner.wake();
-    return;
-   }
-   lease = std::move(newest);
-  }
+ if (changed_again) {
+  owner.wake();
+  return;
  }
  if (retry_geometry || !current || !lease || lease.frame().sequence <= last_input) return;
  {
