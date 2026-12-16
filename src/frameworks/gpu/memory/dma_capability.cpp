@@ -134,6 +134,29 @@ bool complete(const DmaIdentity& id) {
  }
  return false;
 }
+bool has_source_capacity(const DmaCapability& device) {
+ return device.slot_count == kDmaSlots && device.slot_bytes == kDmaSlotBytes && device.resident_bytes >= kDmaSourceBytes;
+}
+bool complete_evidence(const DmaEvidence& proof) {
+ return proof.installed && !proof.fixture_only && complete(proof.identity) && proof.physical_transfer && proof.visible &&
+        proof.final_release && proof.exact_result && proof.all_consumers &&
+        (proof.identity.route != DmaRoute::RawRegion || proof.explicit_raw_authority) && (!proof.identity.unlock || proof.unlock_boot_verified);
+}
+bool is_capture_route(DmaRoute route) {
+ return route == DmaRoute::Usb || route == DmaRoute::Desktop;
+}
+bool valid_capture_evidence(const DmaEvidence& proof) {
+ return is_capture_route(proof.identity.route) && complete_evidence(proof) && !proof.identity.unlock && !proof.explicit_raw_authority && !proof.unlock_boot_verified;
+}
+bool usable_capture_exporter(const DmaCapability& device) {
+ return device.state == DmaState::CheckPending && device.identity.route == DmaRoute::Memory && has_source_capacity(device);
+}
+void set_capture_route(DmaIdentity& id, DmaRoute route, std::string graphics, std::string consumers, std::string negotiated = {}) {
+ id.route = route;
+ id.graphics_session = std::move(graphics);
+ id.consumers = std::move(consumers);
+ id.negotiated_format = std::move(negotiated);
+}
 }  // namespace
 // The validator can call _Exit on unsafe scratch. Keep it isolated from application mappings.
 void qualify_peer_publication(int source, int destination) {
@@ -165,10 +188,7 @@ void qualify_peer_publication(int source, int destination) {
 DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& verified, bool strict, bool active) {
  const auto& id = live.identity;
  const bool usable = live.state == DmaState::CheckPending || live.state == DmaState::Qualified;
- const bool match = usable && live.slot_count == kDmaSlots && live.slot_bytes == kDmaSlotBytes && live.resident_bytes >= kDmaSourceBytes &&
-  verified && verified->installed && !verified->fixture_only && verified->identity == id && complete(id) &&
-  verified->physical_transfer && verified->visible && verified->final_release && verified->exact_result && verified->all_consumers &&
-  (id.route != DmaRoute::RawRegion || verified->explicit_raw_authority) && (!id.unlock || verified->unlock_boot_verified);
+ const bool match = usable && has_source_capacity(live) && verified && complete_evidence(*verified) && verified->identity == id;
  if (match) {
   live.state = DmaState::Qualified;
   live.reason.clear();
@@ -193,7 +213,7 @@ void require_committed(DmaRoute route) {
 }
 }
 CaptureReceipt committed_capture(DmaRoute route) {
- if (route!=DmaRoute::Usb && route!=DmaRoute::Desktop) throw std::invalid_argument("expected capture route");
+ if (!is_capture_route(route)) throw std::invalid_argument("expected capture route");
  require_committed(route);
  CaptureReceipt receipt;
  const auto path=capture_receipt(route);
@@ -202,9 +222,7 @@ CaptureReceipt committed_capture(DmaRoute route) {
  receipt.evidence=serialization::decode_reflected_json<DmaEvidence>(envelope.at("evidence").dump(),{16384,256});
  const auto& proof=receipt.evidence;
  const auto& id=proof.identity;
- if (receipt.nonce.size()!=36 || envelope.size()!=2 || id.route!=route || !complete(id) || proof.fixture_only || !proof.installed ||
-     !proof.physical_transfer || !proof.visible || !proof.final_release || !proof.exact_result || !proof.all_consumers ||
-     id.unlock || proof.explicit_raw_authority || proof.unlock_boot_verified)
+ if (receipt.nonce.size()!=36 || envelope.size()!=2 || id.route!=route || !valid_capture_evidence(proof))
   throw std::runtime_error("incomplete or foreign capture confirmation");
  const auto boot=nlohmann::json::parse(trusted_file(capture_receipt(DmaRoute::Memory),16384,&receipt.boot));
  if (boot.at("boot")!=id.boot || boot.at("package")!=id.package || boot.at("trial")!=id.trial ||
@@ -213,6 +231,15 @@ CaptureReceipt committed_capture(DmaRoute route) {
  receipt.publication.RequireUnchanged(path);
  require_committed(route);
  return receipt;
+}
+bool CaptureReceipt::matches_exporter(const DmaCapability& device) const {
+ if (!usable_capture_exporter(device) || !valid_capture_evidence(evidence)) return false;
+ const auto& id = evidence.identity;
+ auto expected = device.identity;
+ set_capture_route(expected, id.route, id.graphics_session, id.consumers, id.negotiated_format);
+ // USB has a separate authenticated producer. Desktop uses the exporter itself.
+ if (id.route == DmaRoute::Usb) expected.producer = id.producer;
+ return expected == id;
 }
 bool CaptureReceipt::current(const CaptureGraphics& graphics) const noexcept {
  if (graphics.identity.empty() || !graphics.withdrawn.stop_possible() || graphics.withdrawn.stop_requested() ||
@@ -264,15 +291,12 @@ bool CaptureQualification::current() const noexcept {
  return finished_.load()!=-1 && graphics_.withdrawn.stop_possible() && !graphics_.withdrawn.stop_requested();
 }
 void CaptureQualification::begin(DeviceDmaPool& pool,DmaCapability live,DmaRoute route,std::string consumers) {
- if (pool_ || !current() || live.state!=DmaState::CheckPending || live.resident_bytes<kDmaSourceBytes ||
-     live.slot_count!=kDmaSlots || live.slot_bytes!=kDmaSlotBytes || (route!=DmaRoute::Usb && route!=DmaRoute::Desktop))
+ if (pool_ || !current() || !usable_capture_exporter(live) || !is_capture_route(route))
   throw std::runtime_error("production capture requires the current verified exporter");
  proof_.emplace(DmaRoute::Memory,graphics_,pool.revocation_fd());
  identity_=std::move(live.identity);
- identity_.route=route;
+ set_capture_route(identity_, route, graphics_.identity, std::move(consumers));
  if (route==DmaRoute::Usb) identity_.producer=verified_dma_producer(route);
- identity_.graphics_session=graphics_.identity;
- identity_.consumers=std::move(consumers);
  pool_=&pool;
 }
 void CaptureQualification::bind(std::string negotiated) {
@@ -287,13 +311,13 @@ void CaptureQualification::signal() noexcept {
 std::shared_ptr<CaptureRead> CaptureQualification::select(DeviceDmaPool* pool,CaptureProduct product) {
  if (!pool || !product.session || !product.generation || !product.ordinal || !product.model || !product.revision ||
      !current() || finished_.load() || outstanding_.load() || (pool_ && pool!=pool_)) return {};
- auto read=std::make_shared<CaptureRead>();
+ auto read=std::make_shared<CaptureRead>(CaptureRead::Selection{}, product);
  auto run=shared_from_this();
  std::uint64_t idle=0;
  if (!outstanding_.compare_exchange_strong(idle,product.revision)) return {};
+ // Only the winning checkout owns the claim its destructor may abandon.
  selected_pool_.store(pool);
  read->run_=std::move(run);
- read->product_=product;
  return read;
 }
 CaptureRead::~CaptureRead() {
@@ -370,11 +394,8 @@ DmaEvidence CaptureQualification::result(const std::string& session) const {
      !proof_ || !proof_->current() || session!=graphics_.identity || !complete(identity_) || !pool_ || selected_pool_.load()!=pool_)
   throw std::runtime_error("capture requires a matched analyzed result, graphics release and clean stop in this session");
  auto live=pool_->Recheck();
- live.identity.route=identity_.route;
+ set_capture_route(live.identity, identity_.route, session, identity_.consumers, identity_.negotiated_format);
  if (identity_.route==DmaRoute::Usb) live.identity.producer=verified_dma_producer(identity_.route);
- live.identity.graphics_session=session;
- live.identity.negotiated_format=identity_.negotiated_format;
- live.identity.consumers=identity_.consumers;
  DmaEvidence evidence{.identity=identity_,.installed=true,.physical_transfer=true,.visible=true,.final_release=true,.exact_result=true,.all_consumers=true};
  if (!evaluate_dma(std::move(live),evidence,true,true).admitted || !proof_->current())
   throw std::runtime_error("capture exporter or producer changed before confirmation");
@@ -382,12 +403,9 @@ DmaEvidence CaptureQualification::result(const std::string& session) const {
 }
 DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string graphics, std::string consumers,
  std::string negotiated, bool strict, bool active) {
- if (route!=DmaRoute::Usb && route!=DmaRoute::Desktop) throw std::invalid_argument("expected capture route");
+ if (!is_capture_route(route)) throw std::invalid_argument("expected capture route");
  auto& id=live.identity;
- id.route=route;
- id.graphics_session=std::move(graphics);
- id.consumers=std::move(consumers);
- id.negotiated_format=std::move(negotiated);
+ set_capture_route(id, route, std::move(graphics), std::move(consumers), std::move(negotiated));
  std::optional<DmaEvidence> proof;
  try {
   if (live.state!=DmaState::CheckPending) throw std::runtime_error(live.reason.empty()?"capture exporter unavailable":live.reason);

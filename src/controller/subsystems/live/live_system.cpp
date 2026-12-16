@@ -550,9 +550,9 @@ public:
    try {
     qualification_=application_settings_?application_settings_->BeginCapture():nullptr;
     if (stop.stop_requested()) return [this] { Settle(); };
-    if (qualification_ && (configuration_.retained_reader_document || !configuration_.screen_bus_address.empty() ||
+    if (qualification_ && (configuration_.fixture_origin || configuration_.retained_reader_document || !configuration_.screen_bus_address.empty() ||
         configuration_.capture_api.ioctl || configuration_.capture_api.context || configuration_.capture_api.host_storage_released ||
-        std::getenv("MMLTK_QUALIFY_CAPTURE") || std::getenv("MMLTK_LIVE_MEASUREMENT")))
+        std::getenv("MMLTK_QUALIFY_CAPTURE")))
      throw std::runtime_error("Fixture capture cannot verify an application route");
     request.qualification=qualification_;
     algorithm->Start(request, {}, stop);

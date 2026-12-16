@@ -38,8 +38,10 @@
 #include "src/backend/media/live/tests/support/live_analysis_fixture.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
 #include "src/backend/media/live/tests/support/live_measurement_fixture.h"
+#include "src/backend/media/live/live_measurement.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/test_support/async_test_utils.hpp"
+#include "src/test_support/environment_test_utils.hpp"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
@@ -151,8 +153,7 @@ TEST_CASE("Live profiles preserve the capture routes and complete missing channe
  selection.erase("desktop");
  selection.erase("clean_order");
  testsupport::write_text_file(path, record.dump());
- settings.SaveLiveCrops({});
- CHECK(settings.snapshot().settings_state.workflows.live.capture_regions.empty());
+ REQUIRE(settings.Reset({}).settings_state.workflows.live.capture_regions.empty());
  const contracts::LiveProfileRequest load{contracts::LiveProfileOperation::Load, {"Transport"}};
  const auto restored = settings.LiveProfile(load);
  CHECK(restored.settings_state.workflows.live.capture_transport == CaptureSelection{saved.camera});
@@ -1015,6 +1016,7 @@ struct ControlledLiveCapture final {
  bool result = true;
  std::function<void()> after_capture;
  std::string started_path;
+ std::optional<bool> started_qualification;
  backend::media::capture::CaptureSelection started_selection{};
  VisualExtent started_crop{};
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token)> on_start;
@@ -1121,6 +1123,7 @@ public:
   CameraTestAlgorithm::OpenCapture(request, configuration, stop);
   extent_ = request.extent;
   state_->started_path = request.video_device_path;
+  state_->started_qualification = static_cast<bool>(request.qualification);
   state_->started_selection=request.selection;
   state_->started_crop = request.preferred_crop;
   if (state_->on_start) state_->on_start(std::move(configuration), stop);
@@ -1204,6 +1207,111 @@ private:
  std::shared_ptr<const LiveAnalysisConfiguration> configuration_;
  std::shared_ptr<ControlledLiveCapture> state_;
 };
+TEST_CASE("Setup cancellation or a stop without an analyzed read cannot publish capture proof", "[gui][settings][dma_settings]") {
+ using contracts::SetupAction;
+ using contracts::SetupPhase;
+ enum class End { Stop, Cancel, Withdrawal, Fixture };
+ auto end = End::Stop;
+ LiveNativeConfiguration config;
+ std::optional<std::string_view> attempt;
+ std::optional<testsupport::ScopedEnvironmentVariable> measurement;
+ if (!media::test_support::in_measurement_child()) measurement.emplace("MMLTK_LIVE_MEASUREMENT");
+ SECTION("Explicit verification cancellation") { end = End::Cancel; }
+ SECTION("Presentation withdrawal") { end = End::Withdrawal; }
+ SECTION("No eligible read") { REQUIRE(std::getenv("MMLTK_LIVE_MEASUREMENT") == nullptr); }
+ SECTION("Empty and enabled measurement paths") {
+  // The measurement owner caches its first mapping for the process lifetime.
+  if (!media::test_support::in_measurement_child()) {
+   for (bool enabled : {false, true}) {
+    const auto child = media::test_support::run_measurement_child("Setup cancellation or a stop without an analyzed read*", "Empty and enabled measurement paths", enabled);
+    INFO(child.output_text);
+    REQUIRE(child.exit_code == 0);
+   }
+   return;
+  }
+  const auto* path = std::getenv("MMLTK_LIVE_MEASUREMENT");
+  REQUIRE(path);
+  REQUIRE((media::performance::LiveMeasurement::active() != nullptr) == (*path != '\0'));
+ }
+ SECTION("Fixtures are excluded with observation disabled") {
+  end = End::Fixture;
+  REQUIRE(std::getenv("MMLTK_LIVE_MEASUREMENT") == nullptr);
+  SECTION("Wayland fixture origin") { config.fixture_origin = true; }
+  SECTION("Private screen bus") { config.screen_bus_address = "private"; }
+  SECTION("Retained reader") { config.retained_reader_document = std::make_shared<media::ManualOverlayDocumentSnapshot>(); }
+  SECTION("Injected camera API") { config.capture_api.ioctl = [](void*, int, unsigned long, void*) noexcept { return -1; }; }
+  SECTION("Explicit capture attempt") { attempt = "UsbVramDma"; }
+ }
+ const testsupport::ScopedEnvironmentVariable qualification("MMLTK_QUALIFY_CAPTURE", attempt);
+ testsupport::ScopedTempDir root{"capture-settlement"};
+ const auto location = test_support::install_settings(root.path());
+ std::stop_source presentation;
+ std::promise<contracts::SystemInfo> completion;
+ SettingsSystem settings{[&](SettingsSystem::event_type event) {
+  if (auto* setup = std::get_if<SetupChanged>(&event)) completion.set_value(std::move(setup->info));
+ }, {{.ordinal = kDevice.device, .name = "Test GPU"}}, &frameworks::gpu::DeviceDmaSession::Application(),
+  [&] { return frameworks::gpu::CaptureGraphics{"current", presentation.get_token()}; }};
+ REQUIRE(settings.Load(location).applied());
+ const auto saved = settings.snapshot();
+ const auto persisted = testsupport::read_text_file(location.value());
+ const auto armed = settings.Setup({SetupAction::Capture, settings.Setup({}).revision});
+ REQUIRE(armed.phase == SetupPhase::WaitingForCapture);
+ const auto factory = [](const std::shared_ptr<ControlledLiveCapture>& camera) {
+  return fixture_live_factory(std::make_shared<FakeImageBackend>(), [camera] { return std::make_unique<ControlledLiveAlgorithm>(camera); });
+ };
+ const LiveStart start{.source = LiveSource::VideoDevice, .extent = {32, 32}};
+ auto camera = std::make_shared<ControlledLiveCapture>();
+ EventGate events;
+ LiveSystem live{kDevice, factory(camera), [&](LiveSystem::event_type) { events.Advance(); }, {}, &settings, nullptr, std::move(config)};
+ const auto open = [&](bool requested) {
+  const auto before = camera->acquisitions.load();
+  REQUIRE(live.Start(start).running);
+  REQUIRE(camera->changed.Wait([&] { return camera->acquisitions.load() > before; }));
+  REQUIRE(camera->started_qualification == requested);
+ };
+ if (end == End::Fixture) {
+  REQUIRE(live.Start(start).running);
+  await_capture_failure(live, events);
+  CHECK(live.snapshot().capture.transport_refusal == "Fixture capture cannot verify an application route");
+  CHECK_FALSE(camera->started_qualification.has_value());
+ } else {
+  open(true);
+  CHECK_THROWS_AS(live.Start(start), contracts::BusyError);
+  // A separate Live owner reaches Settings' consumed-request check.
+  auto other = std::make_shared<ControlledLiveCapture>();
+  EventGate competing_events;
+  LiveSystem competing{kDevice, factory(other), [&](LiveSystem::event_type) { competing_events.Advance(); }, {}, &settings};
+  REQUIRE(competing.Start(start).running);
+  await_capture_failure(competing, competing_events);
+  CHECK(competing.snapshot().capture.transport_refusal == "Capture verification is settling");
+  CHECK_FALSE(other->started_qualification.has_value());
+  REQUIRE(settings.Setup({}).operation == armed.operation);
+  CHECK_THROWS_AS(settings.Setup({SetupAction::Capture, armed.revision}), contracts::BusyError);
+  if (end == End::Cancel) {
+   CHECK_THROWS_AS(settings.Setup({SetupAction::Cancel, armed.revision, armed.operation + 1}), contracts::InvalidIntentError);
+   static_cast<void>(settings.Setup({SetupAction::Cancel, armed.revision, armed.operation}));
+  } else if (end == End::Withdrawal) {
+   presentation.request_stop();
+  } else {
+   stop_and_wait(live, events);
+  }
+ }
+ const auto settled = testsupport::await_test_promise(completion, "capture verification settlement", 5s);
+ const bool cancelled = end == End::Cancel || end == End::Withdrawal;
+ CHECK(settled.phase == (cancelled ? SetupPhase::Cancelled : SetupPhase::Failed));
+ CHECK(settled.operation == armed.operation);
+ CHECK(settled.action == SetupAction::Capture);
+ CHECK(settled.nonce.empty());
+ CHECK(settled.usb_proof == frameworks::gpu::DmaState::Unavailable);
+ CHECK(settled.desktop_proof == frameworks::gpu::DmaState::Unavailable);
+ if (end == End::Stop) CHECK(settled.detail == "No matching analyzed capture was presented");
+ if (cancelled) stop_and_wait(live, events);
+ CHECK(settings.Setup({}).phase == settled.phase);
+ open(false);
+ stop_and_wait(live, events);
+ CHECK(settings.snapshot() == saved);
+ CHECK(testsupport::read_text_file(location.value()) == persisted);
+}
 TEST_CASE("Video inventory refresh coalesces on the capture query worker and reports disconnection") {
  testsupport::ScopedTempDir directory{"live-video-inventory"};
  auto camera = std::make_unique<media::test_support::LiveCaptureFixture>(directory.path() / "video7");

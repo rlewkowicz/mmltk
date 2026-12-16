@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <sys/wait.h>
+#include <type_traits>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -97,13 +98,20 @@ TEST_CASE("removing or replacing a verified DMA receipt latches revocation", "[d
  CHECK(current.changed());
  CHECK(watch.changed());
 }
+DmaCapability verified_exporter() {
+ return {.identity = {.package = std::string(64, '1'), .application = std::string(64, '2'), .runtime = std::string(64, '3'),
+          .trial = "trial", .boot = "boot", .gpu_uuid = "gpu", .pci = "pci", .producer = "driver", .topology = "path"},
+         .state = DmaState::CheckPending, .resident_bytes = kDmaSourceBytes};
+}
 TEST_CASE("DMA admission requires current full-route evidence and distinguishes active loss", "[dma_slots][dma_fault]") {
- DmaCapability live;
- live.state = DmaState::CheckPending;
- live.resident_bytes = kDmaSourceBytes;
- live.identity = {.route = DmaRoute::File, .package = std::string(64, '1'), .application = std::string(64, '2'),
-  .runtime = std::string(64, '3'), .trial = "trial", .boot = "boot", .gpu_uuid = "gpu", .pci = "pci", .producer = "nvme",
-  .filesystem = "fs", .mount = "mount", .object = "split", .generation = 1, .topology = "path", .consumers = "cuda"};
+ auto live = verified_exporter();
+ live.identity.route = DmaRoute::File;
+ live.identity.producer = "nvme";
+ live.identity.filesystem = "fs";
+ live.identity.mount = "mount";
+ live.identity.object = "split";
+ live.identity.generation = 1;
+ live.identity.consumers = "cuda";
  DmaEvidence receipt{.identity = live.identity, .installed = true, .fixture_only = true, .physical_transfer = true,
   .visible = true, .final_release = true, .exact_result = true, .all_consumers = true};
  CHECK_FALSE(evaluate_dma(live, receipt, true, false).admitted);
@@ -129,6 +137,58 @@ TEST_CASE("DMA admission requires current full-route evidence and distinguishes 
  receipt.final_release = true;
  live.identity.route = receipt.identity.route = DmaRoute::RawRegion;
  CHECK_FALSE(evaluate_dma(live, receipt, true, false).admitted);
+}
+TEST_CASE("Capture confirmation matches the cached exporter independently of live producer admission", "[dma_slots][dma_settings][dma_fault]") {
+ static_assert(!std::is_default_constructible_v<CaptureRead>);
+ const auto exporter = verified_exporter();
+ for (const auto route : {DmaRoute::Usb, DmaRoute::Desktop}) {
+  CAPTURE(static_cast<unsigned>(route));
+  CaptureReceipt receipt{.evidence = {.identity = exporter.identity, .installed = true, .physical_transfer = true, .visible = true,
+                                     .final_release = true, .exact_result = true, .all_consumers = true}};
+  auto& id = receipt.evidence.identity;
+  id.route = route;
+  if (route == DmaRoute::Usb) id.producer = "usb";
+  id.graphics_session = "display";
+  id.consumers = "live";
+  id.negotiated_format = "1920x1080 60/1";
+  REQUIRE(receipt.matches_exporter(exporter));
+
+  auto live = exporter;
+  live.identity = id;
+  REQUIRE(evaluate_dma(live, receipt.evidence, true, false).admitted);
+  for (auto member : {&DmaIdentity::producer, &DmaIdentity::negotiated_format, &DmaIdentity::graphics_session, &DmaIdentity::consumers}) {
+   auto changed = live;
+   (changed.identity.*member) += "-changed";
+   const auto lost = evaluate_dma(changed, receipt.evidence, false, true);
+   CHECK_FALSE(lost.admitted);
+   CHECK_FALSE(lost.legacy_permitted);
+  }
+  const auto matches_after = [&](auto alter) {
+   auto changed = exporter;
+   alter(changed);
+   return receipt.matches_exporter(changed);
+  };
+  for (auto member : {&DmaIdentity::runtime, &DmaIdentity::topology, &DmaIdentity::application, &DmaIdentity::gpu_uuid})
+   CHECK_FALSE(matches_after([&](auto& device) { (device.identity.*member).front() = 'a'; }));
+  if (route == DmaRoute::Desktop) CHECK_FALSE(matches_after([](auto& device) { device.identity.producer = "other driver"; }));
+  CHECK_FALSE(matches_after([](auto& device) { device.identity.unlock = true; }));
+  CHECK_FALSE(matches_after([](auto& device) { device.identity.generation = 1; }));
+  CHECK_FALSE(matches_after([](auto& device) { --device.slot_count; }));
+  CHECK_FALSE(matches_after([](auto& device) { --device.slot_bytes; }));
+  CHECK_FALSE(matches_after([](auto& device) { --device.resident_bytes; }));
+  CHECK_FALSE(matches_after([](auto& device) { device.state = DmaState::Revoked; }));
+
+  for (auto flag : {&DmaEvidence::fixture_only, &DmaEvidence::installed, &DmaEvidence::final_release, &DmaEvidence::explicit_raw_authority, &DmaEvidence::unlock_boot_verified}) {
+   auto invalid = receipt;
+   invalid.evidence.*flag = !(invalid.evidence.*flag);
+   CHECK_FALSE(invalid.matches_exporter(exporter));
+  }
+  id.route = DmaRoute::Memory;
+  CHECK_FALSE(receipt.matches_exporter(exporter));
+  id.route = route;
+  id.producer.clear();
+  CHECK_FALSE(receipt.matches_exporter(exporter));
+ }
 }
 void check_packing(DeviceDmaPool& pool, bool planar) {
  auto request = image(432, 432, planar);

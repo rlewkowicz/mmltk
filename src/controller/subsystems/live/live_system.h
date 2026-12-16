@@ -92,6 +92,7 @@ struct LiveNativeConfiguration final {
  std::uint32_t capture_width = 1920U;
  std::uint32_t capture_height = 1080U;
  std::uint32_t capture_buffers = 4U;
+ bool fixture_origin{};
  std::shared_ptr<backend::media::live::LivePolicyCompiler> policies = std::make_shared<backend::media::live::LivePolicyCompiler>();
  std::uint32_t ingress_slots = 3U;
  std::uint32_t raw_history_slots = 3U;

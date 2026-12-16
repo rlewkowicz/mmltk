@@ -48,6 +48,7 @@ struct CaptureReceipt final {
  std::string nonce;
  common::io::FileSnapshot publication,boot;
  [[nodiscard]] bool current(const CaptureGraphics&) const noexcept;
+ [[nodiscard]] bool matches_exporter(const DmaCapability&) const;
 };
 [[nodiscard]] CaptureReceipt committed_capture(DmaRoute);
 class CaptureDmaProof final {
@@ -92,14 +93,16 @@ private:
  std::atomic<int> finished_{};
 };
 class CaptureRead final {
+ friend std::shared_ptr<CaptureRead> CaptureQualification::select(DeviceDmaPool*, CaptureProduct);
+ struct Selection { explicit Selection() = default; };
 public:
+ CaptureRead(Selection, CaptureProduct product) noexcept : product_(product) {}
  ~CaptureRead();
  void committed(CaptureProduct) noexcept;
  void released(std::uint64_t revision,bool success) noexcept;
 private:
- friend class CaptureQualification;
  std::shared_ptr<CaptureQualification> run_;
- CaptureProduct product_{};
+ const CaptureProduct product_;
  std::atomic<bool> committed_{};
 };
 // Only a trusted, route-specific receipt may nominate a negotiated mode.

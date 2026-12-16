@@ -237,13 +237,8 @@ void SettingsSystem::inspect_confirmations(contracts::SystemInfo& info) const {
  const auto session=graphics_?graphics_():CaptureGraphics{};
  const auto status=[&](const std::optional<CaptureReceipt>& proof) {
   if (!proof) return DmaState::Unavailable;
-  const auto& id=proof->evidence.identity;
   const bool current=proof->current(session) &&
-   std::ranges::any_of(info.devices,[&](const DmaCapability& device) {
-    const auto& gpu=device.identity;
-    return device.state==DmaState::CheckPending && gpu.boot==id.boot && gpu.package==id.package && gpu.trial==id.trial &&
-           gpu.pci==id.pci && gpu.gpu_uuid==id.gpu_uuid && gpu.topology==id.topology && gpu.application==id.application;
-   });
+   std::ranges::any_of(info.devices, [&](const DmaCapability& device) { return proof->matches_exporter(device); });
   if (current) return DmaState::Qualified;
   if (info.phase==contracts::SetupPhase::Complete && info.action==contracts::SetupAction::Capture && info.nonce==proof->nonce) {
    info.phase=contracts::SetupPhase::Uncertain;

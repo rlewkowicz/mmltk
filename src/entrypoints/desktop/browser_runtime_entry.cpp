@@ -162,11 +162,15 @@ private:
 int main(int argc, char** argv) {
  using namespace mmltk::entrypoints::desktop;
  const bool integration = mmltk::controller::contracts::workspace_integration_requested();
- const auto* scenario_name=integration ? std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO") : nullptr;
- const bool retained_reader=scenario_name && std::string_view{scenario_name}=="retained-reader";
- const char* const integration_dpi = integration ? std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_DPI") : nullptr;
- const bool integration_high_dpi = integration_dpi != nullptr && std::string_view{integration_dpi} == "1.5";
  try {
+  // A private monitor may run without the scripted integration controls.
+  const auto* marker = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO");
+  const bool fixture_origin = integration || marker != nullptr;
+  std::optional<std::string> scenario;
+  if (integration && marker) scenario = marker;
+  const bool retained_reader = scenario == "retained-reader";
+  const char* const integration_dpi = integration ? std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_DPI") : nullptr;
+  const bool integration_high_dpi = integration_dpi != nullptr && std::string_view{integration_dpi} == "1.5";
   {
    auto logging_config = mmltk::common::logging::config_from_env({});
    if (logging_config.enabled()) { logging_config.app_name = "mmltk-browser-host"; }
@@ -206,6 +210,7 @@ int main(int argc, char** argv) {
   config.pixel_probes = pixel_probes;
   config.presentation = std::move(runtime.presentation);
   config.source_transfer = runtime.source_transfer;
+  config.live.fixture_origin = fixture_origin;
   std::string integration_file_dialog_root;
   if (integration) {
    std::error_code error;
@@ -215,7 +220,7 @@ int main(int argc, char** argv) {
     return 1;
    }
    config.file_dialog_launch_directory = integration_file_dialog_root;
-   if (const char* scenario = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO"); scenario && std::string_view{scenario} == "keypoints") {
+   if (scenario == "keypoints") {
     auto input = std::make_shared<mmltk::backend::media::live::test_support::LiveCaptureFixture>(std::filesystem::path{integration_file_dialog_root} / "video42", 0, V4L2_PIX_FMT_BGR24, true);
     config.live.video_device_directory = integration_file_dialog_root;
     config.live.capture_api = input->api();
@@ -264,7 +269,7 @@ int main(int argc, char** argv) {
    if (integration && !retained_reader) {
     page_query = "mmltk_integration=1";
     if (const char* fixture = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_PIXEL_FIXTURE"); fixture != nullptr && std::string_view{fixture} == "1") page_query += "&mmltk_integration_pixel_fixture=1";
-    if (const char* scenario = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO"); scenario != nullptr) page_query += "&mmltk_integration_viewer_scenario=" + query_value(scenario);
+    if (scenario) page_query += "&mmltk_integration_viewer_scenario=" + query_value(*scenario);
     if (const char* square = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_SQUARE_SOURCE"); square != nullptr) page_query += "&mmltk_integration_square_source=" + query_value(square);
     if (const char* square = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_SQUARE_COMPILED"); square != nullptr) page_query += "&mmltk_integration_square_compiled=" + query_value(square);
     const char* const window_close = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_WINDOW_CLOSE");

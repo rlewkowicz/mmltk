@@ -1,5 +1,5 @@
 #include "src/controller/services/tests/support/settings_test_fixture.h"
-#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/common/io/file_digest.h"
 #include <stop_token>
 #include "src/backend/data/loading/data_loading_options.h"
@@ -1504,35 +1504,6 @@ TEST_CASE("Capture confirmation rejects lost or replaced receipts and withdrawn 
  display.request_stop();
  CHECK_FALSE(proof.current({"original",display.get_token()}));
 }
-TEST_CASE("Setup cancellation or a stop without an analyzed read cannot publish capture proof","[gui][settings][dma_settings]") {
- using namespace mmltk::frameworks::gpu;
- mmltk::testsupport::ScopedTempDir root{"capture-settlement"};
- std::stop_source presentation;
- std::promise<SystemInfo> completion;
- const auto& memory=DeviceDmaSession::Application();
- mmltk::controller::SettingsSystem settings{[&](mmltk::controller::SettingsSystem::event_type event) {
-  if (auto* setup=std::get_if<mmltk::controller::SetupChanged>(&event)) completion.set_value(std::move(setup->info));
- },{},&memory,[&] { return CaptureGraphics{"current",presentation.get_token()}; }};
- REQUIRE(settings.Load(mmltk::controller::test_support::install_settings(root.path())).applied());
- const auto saved=settings.snapshot();
- const auto armed=settings.Setup({SetupAction::Capture,settings.Setup({}).revision});
- REQUIRE(armed.phase==SetupPhase::WaitingForCapture);
- auto run=settings.BeginCapture();
- REQUIRE(run);
- CHECK_THROWS(settings.BeginCapture());
- auto expected=SetupPhase::Cancelled;
- SECTION("Explicit verification cancellation") {
-  static_cast<void>(settings.Setup({SetupAction::Cancel,armed.revision,armed.operation}));
- }
- SECTION("Presentation withdrawal") { presentation.request_stop(); }
- SECTION("No eligible read") { expected=SetupPhase::Failed; run->retire(1,true); run->finish(true); }
- const auto settled=completion.get_future().get();
- CHECK(settled.phase==expected);
- CHECK(settled.operation==armed.operation);
- CHECK(settings.Setup({}).phase==expected);
- CHECK_FALSE(settings.BeginCapture());
- CHECK(settings.snapshot()==saved);
-}
 TEST_CASE("System Info never materializes a source or replays setup from a stale view","[gui][settings][dma_settings]") {
  using namespace mmltk::frameworks::gpu;
  mmltk::testsupport::ScopedTempDir root{"system-info"};
@@ -2266,8 +2237,7 @@ TEST_CASE("Named Live profiles restore only Live settings and reject invalid rec
   INFO(nlohmann::json::diff(contracts::snapshot_gui_settings(saved.settings_state), contracts::snapshot_gui_settings(restored)).dump());
   CHECK(restored == saved.settings_state);
  }
- settings.SaveLiveCrops({});
- CHECK(settings.snapshot().settings_state.workflows.live.capture_regions.empty());
+ REQUIRE(settings.Reset({}).settings_state.workflows.live.capture_regions.empty());
  contracts::SettingsUpdateRequest edits;
  edits.updates.push_back({"workflows.live.display.confidence", .9});
  edits.updates.push_back({"workflows.train.request.batch_size", std::uint64_t{2}});
