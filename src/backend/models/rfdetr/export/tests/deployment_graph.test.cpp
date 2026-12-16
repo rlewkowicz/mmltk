@@ -3284,6 +3284,7 @@ TEST_CASE("Compiled calibration proves the requested GPU before reusing logical 
   REQUIRE(reader.deployment_fact().calibration_sha256 == oracle.calibration_sha256);
   REQUIRE(reader.deployment_fact().calibration_rows == 3);
   if (choice == data::SourceTransfer::DmaRequired) {
+   // CLEANUP-IGNORE: Graph/input-shape access is fixture boilerplate; calibration and dynamic profiles set distinct dimensions and nodes.
    auto model = tiny_graph();
    auto& graph = *model.mutable_graph();
    auto* dims = graph.mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape();

@@ -2308,10 +2308,7 @@ TEST_CASE("Directory tensor compilation seals the requested logical split", "[dm
  const FixtureSpec spec{.root_dir = (root.path() / "source").string(), .split = "val"};
  create_keypoint_dataset(spec);
  const auto volume = root.path() / "volume";
- fs::create_directory(volume);
- auto config = compiler_config(spec);
- config.num_workers = 1;
- config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ auto config = tensor_compiler_config(spec, volume);
  auto plan = DatasetCompiler::prepare(config, {spec.split});
  const auto alternate = root.path() / "alternate";
  const auto original_output = plan.config.output_dir;
@@ -2346,10 +2343,7 @@ TEST_CASE("Directory materialization owns pixel observers, cancellation and sour
  FixtureSpec spec{.root_dir = (root.path() / "data").string(), .num_images = 4};
  create_synthetic_dataset(spec);
  const auto volume = root.path() / "shards";
- fs::create_directory(volume);
- auto config = compiler_config(spec);
- config.num_workers = 1;
- config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ auto config = tensor_compiler_config(spec, volume);
  struct Observer {
   std::atomic<bool> stop{};
   unsigned calls{};

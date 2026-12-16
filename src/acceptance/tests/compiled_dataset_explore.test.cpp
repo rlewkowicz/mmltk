@@ -399,6 +399,11 @@ void load_explore_transport(controller::SettingsSystem& settings, const std::fil
  loading.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(transfer)}});
  static_cast<void>(settings.Update(std::move(loading)));
 }
+void enable_explore_copy_paste(controller::SettingsSystem& settings) {
+ controller::contracts::SettingsUpdateRequest augmentation;
+ augmentation.updates.push_back({.path = "workflows.train.request.gpu_augmentation.copy_paste_probability", .value = mmltk::frameworks::serialization::wire::FlatValue{1.0}});
+ static_cast<void>(settings.Update(std::move(augmentation)));
+}
 void require_explore_transport(const bool h2d) {
  if (h2d) return;
  int dmabuf = 0;
@@ -447,9 +452,7 @@ static void check_explore_storage(std::optional<bool> backend, bool compare_gdr 
   const auto& counts = transfers.counts();
   controller::SettingsSystem settings;
   load_explore_transport(settings, root.path() / (name + ".json"), transfer);
-  controller::contracts::SettingsUpdateRequest augmentation;
-  augmentation.updates.push_back({.path = "workflows.train.request.gpu_augmentation.copy_paste_probability", .value = mmltk::frameworks::serialization::wire::FlatValue{1.0}});
-  static_cast<void>(settings.Update(std::move(augmentation)));
+  enable_explore_copy_paste(settings);
   NativeExploreFixture fixture(settings, transfer);
   auto& system = fixture.system;
   auto& audit = fixture.audit;
@@ -586,9 +589,7 @@ void test_compiled_explore_sparse_physical_slots() {
  CHECK(std::ranges::count(summaries, true, &explore::ExploreImageSummary::eligible) == 2);
  controller::SettingsSystem settings;
  load_explore_transport(settings, root.path() / "gui.json", data::SourceTransfer::H2d);
- controller::contracts::SettingsUpdateRequest augmentation;
- augmentation.updates.push_back({.path = "workflows.train.request.gpu_augmentation.copy_paste_probability", .value = mmltk::frameworks::serialization::wire::FlatValue{1.0}});
- static_cast<void>(settings.Update(std::move(augmentation)));
+ enable_explore_copy_paste(settings);
  NativeExploreFixture fixture(settings, data::SourceTransfer::H2d);
  auto& system = fixture.system;
  auto& audit = fixture.audit;

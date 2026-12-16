@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 namespace mmltk::common::io {
+class FileHandle;
 using Sha256Digest = std::array<std::uint8_t, 32>;
 class Sha256Hasher final {
 public:
@@ -33,6 +34,7 @@ struct FileSnapshot final {
  [[nodiscard]] static FileSnapshot ReadContents(const std::filesystem::path&, std::string& output, std::size_t maximum_bytes, const FileSnapshot* admitted = nullptr);
  [[nodiscard]] static FileSnapshot Read(int file_descriptor);
  [[nodiscard]] static FileSnapshot Read(int file_descriptor, const std::filesystem::path&);
+ void ReadContents(const FileHandle&, const std::filesystem::path&, std::span<char>) const;
  void RequireUnchanged(int file_descriptor, const std::filesystem::path&) const;
  [[nodiscard]] static std::optional<FileSnapshot> ReadSymbolicLink(const std::filesystem::path&);
  [[nodiscard]] static std::optional<FileSnapshot> ReadIfRegular(const std::filesystem::path&);

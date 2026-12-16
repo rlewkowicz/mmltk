@@ -1,4 +1,5 @@
 #include "src/frameworks/gpu/tests/vulkan_workspace_fixture.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include <vulkan/vulkan.h>
 #include <cuda.h>
 #include <algorithm>
@@ -203,5 +204,12 @@ mmltk::common::io::ScopedFd VulkanWorkspaceFixture::Export() const {
  int fd = -1;
  Check(get_fd(state_->device, &info, &fd));
  return mmltk::common::io::ScopedFd(fd);
+}
+std::shared_ptr<ImageWorkspace> VulkanWorkspaceFixture::Admit(const DeviceContext& context, const ImageWorkspaceLayout& layout) const {
+ auto workspace = ImageWorkspace::Create(context, layout);
+ if (!workspace->QueueAllocation(Export())) throw std::runtime_error("Vulkan fixture allocation rejected");
+ workspace->Admit(workspace->identity(), layout.device_incarnation);
+ context.Bind();
+ return workspace;
 }
 }  // namespace mmltk::frameworks::gpu::test_support

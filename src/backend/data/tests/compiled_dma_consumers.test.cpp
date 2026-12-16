@@ -1,3 +1,4 @@
+#include "src/frameworks/gpu/tests/dma_test_fixture.h"
 #include <optional>
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiled/compiled_migration.h"
@@ -41,6 +42,14 @@
 namespace mmltk::backend::data {
 namespace {
 namespace gpu = frameworks::gpu;
+auto occupy_all_slots(gpu::DeviceDmaPool& pool) {
+ std::array<gpu::DeviceDmaPool::Lease, gpu::kDmaSlots> leases;
+ for (auto& lease : leases) {
+  lease = pool.Reserve(CompiledSourceReader::legacy_request(gpu::kDmaSlotBytes));
+  REQUIRE(lease);
+ }
+ return leases;
+}
 TEST_CASE("Compiled slice integrity follows logical rows across partial SHA blocks", "[data][dma_consumers]") {
  const mmltk::testsupport::ScopedTempDir root("compiled-slice-integrity");
  const auto path = root.path() / "samples.bin";
@@ -58,9 +67,7 @@ TEST_CASE("Compiled slice integrity follows logical rows across partial SHA bloc
   file.pwrite_all(entries.data(), layout.index_size, layout.index_offset);
  }
  const auto source = CompiledDataset::open(path);
- auto* pool = gpu::DeviceDmaSession::Application().Find(0);
- REQUIRE(pool);
- pool->context().Bind();
+ auto* pool = &gpu::test_support::bound_dma_pool(gpu::DeviceDmaSession::Application());
  gpu::ImageStream stream(pool->context());
  const auto native = reinterpret_cast<cudaStream_t>(stream.native_handle());
  std::optional<CompiledTransferWindow> initial(std::in_place);
@@ -108,9 +115,7 @@ TEST_CASE("Discarded compact epochs return every unused writer and align followi
  const mmltk::testsupport::ScopedTempDir root("compact-epochs");
  const testsupport::FixtureSpec spec{.root_dir = (root.path() / "input").string(), .width = 11, .height = 7, .num_images = 4, .background_images = 2};
  testsupport::create_compiled_fixture(spec, false);
- auto* pool = gpu::DeviceDmaSession::Application().Find(0);
- REQUIRE(pool);
- pool->context().Bind();
+ auto* pool = &gpu::test_support::bound_dma_pool(gpu::DeviceDmaSession::Application());
  const auto odd = CompiledSourceReader::legacy_request(11 * 7 * 12);
  REQUIRE(odd.valid());
  REQUIRE(odd.key.useful_bytes == 924);
@@ -132,11 +137,7 @@ TEST_CASE("Discarded compact epochs return every unused writer and align followi
  loader.synchronize();
  Batch empty;
  REQUIRE_FALSE(loader.next_batch(empty));
- std::array<gpu::DeviceDmaPool::Lease, gpu::kDmaSlots> all;
- for (auto& lease : all) {
-  lease = pool->Reserve(CompiledSourceReader::legacy_request(gpu::kDmaSlotBytes));
-  REQUIRE(lease);
- }
+ auto all = occupy_all_slots(*pool);
 }
 TEST_CASE("Physical 2016-square donor pairs replan a displaced clean tail", "[data][dma_consumers][dma_slots]") {
  const mmltk::testsupport::ScopedTempDir root("physical-split-tail");
@@ -145,9 +146,7 @@ TEST_CASE("Physical 2016-square donor pairs replan a displaced clean tail", "[da
   const testsupport::FixtureSpec spec{.root_dir = (root.path() / "input").string(), .width = 2016, .height = 2016, .num_images = 4, .background_images = 2};
   testsupport::create_compiled_fixture(spec, false);
   const auto source = CompiledDataset::open(targets.publish(testsupport::compiled_bin_path(spec), root.path() / "physical"));
-  auto* pool = gpu::DeviceDmaSession::Application().Find(0);
-  REQUIRE(pool);
-  pool->context().Bind();
+  auto* pool = &gpu::test_support::bound_dma_pool(gpu::DeviceDmaSession::Application());
   CompiledSourceReader reader(source, *pool, data_loading_options(SourceTransfer::DmaRequired));
   auto reservation = pool->ReserveCapture(1);
   gpu::ImageStream stream(pool->context());
@@ -180,9 +179,7 @@ TEST_CASE("Independent 2048-square lanes shrink before a capture reservation", "
  const testsupport::FixtureSpec spec{.root_dir = (root.path() / "input").string(), .width = 2048, .height = 2048, .num_images = 2, .background_images = 1};
  testsupport::create_compiled_fixture(spec, false);
  const auto source = CompiledDataset::open(testsupport::compiled_bin_path(spec));
- auto* pool = gpu::DeviceDmaSession::Application().Find(0);
- REQUIRE(pool);
- pool->context().Bind();
+ auto* pool = &gpu::test_support::bound_dma_pool(gpu::DeviceDmaSession::Application());
  auto reservation = pool->ReserveCapture(1);
  CompiledSourceReader reader(source, *pool, data_loading_options(SourceTransfer::H2d));
  gpu::ImageStream stream(pool->context());
@@ -222,9 +219,7 @@ static void check_ranged_epochs(std::optional<bool> backend) {
  auto source = std::make_shared<CompiledDataset>(CompiledDataset::open(sources.select(output / "train.bin")));
  sources.require_unchanged();
  REQUIRE(source->header().image_stride > gpu::kDmaSlotBytes);
- auto* parent = gpu::DeviceDmaSession::Application().Find(0);
- REQUIRE(parent);
- parent->context().Bind();
+ auto* parent = &gpu::test_support::bound_dma_pool(gpu::DeviceDmaSession::Application());
  const auto backing = parent->backing();
  const auto stride = source->header().image_stride;
  const auto elements = stride / sizeof(float);
@@ -245,15 +240,12 @@ static void check_ranged_epochs(std::optional<bool> backend) {
    if (!issued.draws) static_cast<std::stop_source*>(state)->request_stop();
   };
   CompiledSourceReader strict(*source, *parent, data_loading_options(SourceTransfer::DmaRequired), queue);
+  // CLEANUP-IGNORE: This local stream and native-handle view own the strict cancellation attempt, independently of the donor stream.
   gpu::ImageStream trial(parent->context());
   const auto command = reinterpret_cast<cudaStream_t>(trial.native_handle());
   const std::array demand{TensorDraw{3}, TensorDraw{1}, TensorDraw{3}};
   {
-   std::array<gpu::DeviceDmaPool::Lease, gpu::kDmaSlots> blocked;
-   for (auto& lease : blocked) {
-    lease = parent->Reserve(CompiledSourceReader::legacy_request(gpu::kDmaSlotBytes));
-    REQUIRE(lease);
-   }
+   auto blocked = occupy_all_slots(*parent);
    const auto unadmitted_image = [](auto) { FAIL("unadmitted source exposed"); };
    REQUIRE_THROWS_AS(strict.together(demand, command, unadmitted_image, pressure.get_token()), ReadCancelled);
    pressure = std::stop_source{};

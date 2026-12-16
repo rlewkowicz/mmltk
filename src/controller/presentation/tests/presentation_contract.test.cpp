@@ -74,6 +74,11 @@ PresentationSnapshot select_completed_presentation(TestPresentation& test, Prese
  static_cast<void>(test.system.Select(source));
  return await_completed_presentation(test.system, test.events, revision);
 }
+void select_ready_source(PresentationSystem& presentation, TestPresentationWriterState& writer, EventGate& events, PresentationSourceIdentity source) {
+ static_cast<void>(presentation.Select(source));
+ writer.SignalReadiness();
+ REQUIRE(events.Wait([&] { return presentation.snapshot().completed.source == source; }));
+}
 void await_preserved_product(PresentationSystem& presentation, EventGate& events, TestPresentationWriterState& writer, const PresentationSnapshot& prior) {
  writer.SignalReadiness();
  REQUIRE(events.Wait([&] { return presentation.snapshot().presentation_revision > prior.presentation_revision; }));
@@ -237,6 +242,11 @@ private:
  std::atomic<std::uint64_t> input_revision_;
  std::array<VisualSourceReader, 1U> sources_;
 };
+struct DerivedPresentationFixture final {
+ PresentationSourceFixture source;
+ VisualFrame original = source.sources().front().observe().frame;
+ PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original, source.backend()};
+};
 class PresentationFailureProbe final {
 public:
  void Observe(PresentationSystem::event_type event) {
@@ -340,16 +350,12 @@ TEST_CASE("Presentation serializes consecutive growth through exact retirement a
  const auto source_a = sources[0].source;
  const auto source_b = sources[2].source;
  const auto source_c = sources[4].source;
- static_cast<void>(presentation.Select(source_a));
- writer_state->SignalReadiness();
- REQUIRE(events.Wait([&] { return presentation.snapshot().completed.source == source_a; }));
+ select_ready_source(presentation, *writer_state, events, source_a);
  const auto first = presentation.snapshot();
  const auto generation_a = first.capability.generation;
  REQUIRE(first.withdrawn.stop_possible());
  CHECK_FALSE(first.withdrawn.stop_requested());
- static_cast<void>(presentation.Select(source_b));
- writer_state->SignalReadiness();
- REQUIRE(events.Wait([&] { return presentation.snapshot().completed.source == source_b; }));
+ select_ready_source(presentation, *writer_state, events, source_b);
  const auto generation_b = presentation.snapshot().capability.generation;
  REQUIRE(generation_b > generation_a);
  CHECK(first.withdrawn.stop_requested());
@@ -1353,9 +1359,8 @@ TEST_CASE("Presentation republishes an unchanged completed product after scoped 
  CHECK(test.system.snapshot().selected == prior.selected);
 }
 TEST_CASE("An authoritative source withdrawal clears the retained view while its control peer is absent") {
- PresentationSourceFixture source;
- const auto original = source.sources().front().observe().frame;
- PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original, source.backend()};
+ DerivedPresentationFixture inputs;
+ auto& [source, original, derived] = inputs;
  const bool derived_view = GENERATE(false, true);
  const bool coalesced = GENERATE(false, true);
  // CLEANUP-IGNORE: This parent/derived source inventory differs from the unrelated Explore/Validation fixture; their lifetime owner is already shared.
@@ -1415,9 +1420,8 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
  const auto ordering = GENERATE(0U, 1U, 2U);
  const bool healthy_transfer = ordering == 1U;
  const bool unrelated_incumbent = ordering == 2U;
- PresentationSourceFixture source;
- const auto original = source.sources().front().observe().frame;
- PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original, source.backend()};
+ DerivedPresentationFixture inputs;
+ auto& [source, original, derived] = inputs;
  PresentationSourceFixture other{1U, PresentationSourceKind::Validation, {}, source.backend()};
  const std::array readers{source.sources().front(), derived.sources().front(), other.sources().front()};
  TestPresentation test{source.backend(), readers};

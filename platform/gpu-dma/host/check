@@ -16,6 +16,7 @@ import tempfile
 import uuid
 
 BASE = Path("/var/lib/mmltk-dma")
+MAINTENANCE = BASE / "maintenance"
 PREFIX = Path("/usr/local/lib/mmltk-dma")
 BOOT_ROOT = Path("/boot")
 MACHINE_ID = Path("/etc/machine-id")
@@ -170,9 +171,12 @@ def package(active=True):
     manifest = json.loads(path.read_text())
     require(manifest["schema"] == 1 and manifest["driver"]["abi"] == 1, "unsupported DMA package")
     names = (PREFIX / "package-files.txt").read_text().splitlines()
-    require(set(manifest["sources"]) == set(names) | {"builder", "development"} and
+    require(set(manifest["sources"]) == set(names) | {"builder", "development"} | ({"stock"} if "stock" in manifest else set()) and
             hashlib.sha256("".join(manifest["sources"][name] for name in names).encode()).hexdigest() == manifest["selection"],
             "changed source identity")
+    if "stock" in manifest:
+        require(digest(PREFIX / "stock.json") == manifest["sources"]["stock"] and
+                json.loads((PREFIX / "stock.json").read_text()) == manifest["stock"], "changed stock source provenance")
     for name, expected in manifest["files"].items():
         trusted(PREFIX / name)
         require(digest(PREFIX / name) == expected, "changed installed artifact: " + name)
@@ -184,18 +188,15 @@ def selection():
     return dict(line.split("=", 1) for line in run("grub2-editenv", "-", "list").splitlines() if "=" in line)
 
 
-def stock():
+def stock_entry(entry):
     fields = selection()
-    saved = fields.get("saved_entry", "")
-    if (BASE / "install-started.json").exists():
-        baseline = read_receipt("install-started")["stock"]["release"]
-    else:
-        baseline = next(name for name in json.loads((PREFIX / "sources.lock.json").read_text())["prerequisites"]
-                        if name.startswith("/boot/config-")).removeprefix("/boot/config-")
     machine = MACHINE_ID.read_text().strip()
-    require(re.fullmatch("[0-9a-f]{32}", machine) and saved == machine + "-" + baseline,
-            "saved entry is not the machine's stock kernel")
-    bls = BLS / (saved + ".conf")
+    require(re.fullmatch("[0-9a-f]{32}", machine) and entry.startswith(machine + "-"),
+            "entry is not the machine's stock kernel")
+    baseline = entry[len(machine) + 1:]
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+-[0-9]+\.fc[0-9]+\.(?:x86_64|aarch64)", baseline),
+            "not an ordinary Fedora stock release")
+    bls = BLS / (entry + ".conf")
     require(trusted(bls).st_size <= 16384, "oversized stock BLS entry")
     lines = [line.split() for line in bls.read_text().splitlines() if line.strip()]
     require(not any(line[0] in ("efi", "devicetree", "linuxefi", "initrdefi") for line in lines),
@@ -215,7 +216,7 @@ def stock():
     kernel = tokens("linux")
     image = tokens("initrd", "tuned_initrd")
     require(tokens("version") == [baseline] and kernel == ["/vmlinuz-" + baseline] and
-            image == ["/initramfs-" + baseline + ".img"], "saved entry is not the pinned stock image")
+            image == ["/initramfs-" + baseline + ".img"], "entry is not the matching stock image")
     files = {str(bls): digest(bls)}
     for name in (kernel[0], image[0]):
         path = BOOT_ROOT / name.lstrip("/")
@@ -226,7 +227,62 @@ def stock():
     require(all(word not in options.replace("-", "_") for word in
                 ("mmltk_dma", "peer_vidmem", "gpu_unlock", "optimize_", "systemd.run", "systemd.unit=",
                  "initrd=", "BOOT_IMAGE=", "init=")), "experimental or recovery stock arguments")
-    return {"release": baseline, "entry": saved, "options": options, "files": files}
+    return {"release": baseline, "entry": entry, "options": options, "files": files}
+
+
+def stock_package(state):
+    release = state["release"]
+    kernel = BOOT_ROOT / ("vmlinuz-" + release)
+    fields = run("rpm", "-qf", str(kernel), "--qf", "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}").split("\t")
+    require(len(fields) == 5 and fields[0] == "kernel-core" and
+            fields[2] + "-" + fields[3] + "." + fields[4] == release, "kernel is not owned by the matching Fedora stock package")
+    os_release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+    require(os_release.get("ID", "").strip('"') == "fedora" and
+            fields[3].endswith(".fc" + os_release["VERSION_ID"].strip('"')) and fields[4] == os.uname().machine,
+            "stock kernel belongs to a different Fedora release or architecture")
+    modules = Path("/usr/lib/modules") / release
+    for path in (modules / "modules.dep", BOOT_ROOT / ("config-" + release)):
+        require(path.is_file(), "stock kernel is incomplete: " + str(path))
+    words = state["options"].split()
+    roots = [word.removeprefix("root=") for word in words if word.startswith("root=")]
+    require(roots == ["UUID=" + run("findmnt", "-n", "-o", "UUID", "/")], "stock entry targets a different root filesystem")
+    if run("findmnt", "-n", "-o", "FSTYPE", "/") == "btrfs":
+        flags = [value for word in words if word.startswith("rootflags=")
+                 for value in word.removeprefix("rootflags=").split(",")]
+        actual = run("findmnt", "-n", "-o", "FS-OPTIONS", "/").split(",")
+        selected = [value for value in flags if value.startswith(("subvol=", "subvolid="))]
+        require(selected and all(value in actual or
+                (value.startswith("subvol=") and "subvol=/" + value.removeprefix("subvol=").lstrip("/") in actual)
+                for value in selected), "stock entry targets a recovery root instead of the current system")
+    return fields[1:4]
+
+
+def latest_stock():
+    candidates, rejected = [], []
+    machine = MACHINE_ID.read_text().strip()
+    for path in sorted(BLS.glob(machine + "-*.conf")):
+        try:
+            state = stock_entry(path.stem)
+            evr = stock_package(state)
+            candidates.append((state, evr))
+        except (OSError, RuntimeError) as error:
+            rejected.append({"entry": path.stem, "reason": str(error)})
+    require(candidates, "no complete ordinary Fedora stock boot entry: " + json.dumps(rejected))
+    # Eligible Fedora stable releases contain only numeric version components.
+    # The package epoch precedes the numeric upstream and Fedora release fields.
+    def order(candidate):
+        epoch, version, release = candidate[1]
+        return (int(epoch), tuple(map(int, version.split("."))), tuple(map(int, re.findall(r"[0-9]+", release))))
+    return max(candidates, key=order)[0], rejected
+
+
+def stock():
+    if (BASE / "install-started.json").exists():
+        baseline = read_receipt("install-started")["stock"]
+        current = stock_entry(baseline["entry"])
+        require(current == baseline, "recorded stock recovery artifacts changed")
+        return current
+    return latest_stock()[0]
 
 
 def recovery_selection(fields, trial):
@@ -239,6 +295,21 @@ def recovery_selection(fields, trial):
 
 
 def restore_selection():
+    default_path = BASE / "default.json"
+    if default_path.exists() or (BASE / "default-pending.json").exists():
+        default = read_receipt("default" if default_path.exists() else "default-pending")
+        state = default["recovery"]
+        require(stock_entry(state["entry"]) == state, "persistent recovery artifacts changed")
+        fields = selection()
+        require(fields.get("saved_entry") in (TRIAL, state["entry"], default["stock"]["entry"]) and
+                fields.get("next_entry", "") in ("", TRIAL), "another tool owns boot selection")
+        if fields.get("next_entry"):
+            require(fingerprint(TRIAL_ENTRY) == default["entry"], "changed owned boot entry")
+            run("grub2-editenv", "-", "unset", "next_entry")
+        run("grub2-set-default", state["entry"])
+        require(selection().get("saved_entry") == state["entry"] and not selection().get("next_entry"),
+                "could not restore persistent recovery boot")
+        return state
     selected, disarm = recovery_selection(selection(), TRIAL)
     started = read_receipt("install-started")
     require(stock() == started["stock"], "saved stock identity changed")
@@ -264,9 +335,8 @@ def running_stock(state, release, args):
             state["options"].split(), "not running saved stock boot")
 
 
-def preflight(armed=False):
-    current = stock()
-    running_stock(current, os.uname().release, Path("/proc/cmdline").read_text().split())
+def preflight(armed=False, current=None):
+    current = stock() if current is None else current
     require(selection().get("next_entry", "") == (TRIAL if armed else ""), "another one-shot entry is armed")
     require(Path("/var/log/journal").is_dir(), "persistent journal unavailable")
     require(run("systemctl", "is-active", "display-manager") == "active", "desktop unavailable")

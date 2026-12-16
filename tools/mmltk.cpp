@@ -356,6 +356,7 @@ class Wrapper {
  Args original, passthrough, rewritten, test_args, test_environment, debugger_commands, declaration_args, nvidia_args, nvidia_configuration;
  Args mounts, groups, execution_args, container_command, active_container_names;
  std::string runtime_program;
+ bool runtime_no_gpu = false;
  std::string gui_platform, gui_runtime = "/tmp/mmltk-gui-runtime", wayland_host, wayland_container, dbus_host, dbus_container, runtime_label;
  std::string trace_file, ccache_stats, sccache_stats, container_trace, container_ccache_stats, container_sccache_stats, firefox_trace, container_firefox_trace;
  std::string operation_log, test_registration, runtime_registration;
@@ -1163,7 +1164,6 @@ class Wrapper {
  }
  void prepare_producers() {
   nvidia_inputs();
-  ensure_builder();
   ensure_builder(true);
   ensure_ubuntu();
   traced("gcc16", [&] { ensure_gcc(); });
@@ -1179,7 +1179,7 @@ class Wrapper {
   });
   wait_tasks();
  }
- void ensure_build_image() {
+ void ensure_build_image(bool refresh_tools = true) {
   nvidia_inputs();
   if (!producers_prepared) {
    prepare_producers();
@@ -1191,6 +1191,13 @@ class Wrapper {
   verify_ort();
   const auto da = image_alias("dependencies", dependency), pa = image_alias("nvidia-payload", payload), oa = image_alias("onnxruntime", ort);
   const auto compilation = "sha256:" + fingerprint({"compilation", dependency, payload, ort}, {"docker/Dockerfile.toolchain", "docker/patches/gcc16-nvcc-string-substr.patch"});
+  const std::map<std::string, std::string> identities{
+   {"toolchain-base-identity", base}, {"compilation-identity", compilation}, {"dependencies-identity", dependency}, {"onnxruntime-identity", ort}, {"nvidia-payload-identity", payload}
+  };
+  if (!refresh_tools && docker_ok({"image", "inspect", build_image}) && std::ranges::all_of(identities, [&](const auto& item) { return image_label(build_image, item.first) == item.second; })) {
+   verify_nvidia(build_image, "development");
+   return;
+  }
   Args args{
    "--build-context", "mmltk_dependencies=docker-image://" + da, "--build-context", "mmltk_nvidia_payload=docker-image://" + pa, "--build-context", "mmltk_onnxruntime=docker-image://" + oa,
    "--build-arg", "MMLTK_COMPILATION_IDENTITY=" + compilation, "--build-arg", "MMLTK_TOOLCHAIN_BASE_IDENTITY=" + base, "--build-arg", "MMLTK_DEPENDENCIES_IDENTITY=" + dependency, "--build-arg",
@@ -1205,13 +1212,17 @@ class Wrapper {
   verify_alias(da, dependency);
   verify_alias(pa, payload);
   verify_alias(oa, ort);
-  for (const auto& [key, id] : std::map<std::string, std::string>{
-        {"toolchain-base-identity", base}, {"compilation-identity", compilation}, {"dependencies-identity", dependency}, {"onnxruntime-identity", ort}, {"nvidia-payload-identity", payload}
-       })
-   verify_label(build_image, key, id);
+  for (const auto& [key, id] : identities) verify_label(build_image, key, id);
   verify_nvidia(build_image, "development");
  }
- void build_dma_package() {
+ void build_dma_package(std::string maintenance = {}) {
+  if (maintenance.empty() && fs::is_regular_file(repo + "/build/gpu-dma/current")) {
+   const auto selected = trim(read_text(repo + "/build/gpu-dma/current"));
+   require(matches(selected, "[a-f0-9]{64}"), "invalid selected DMA package");
+   const auto prior = support::read_json(fs::path(repo) / "build/gpu-dma" / selected / "manifest.json");
+   if (prior.contains("stock")) maintenance = prior.at("stock").at("directory").get<std::string>();
+  }
+  if (!maintenance.empty()) require(starts(maintenance, "/var/lib/mmltk-dma/maintenance/inputs/") && fs::canonical(maintenance) == maintenance, "invalid stock build inputs");
   const auto lock = support::dma::sources(repo);
   const auto base = image_id(build_image);
   const auto alias = image_alias("dma-development", base);
@@ -1227,14 +1238,71 @@ class Wrapper {
    "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source/platform/gpu-dma:ro", "--volume", repo + "/docker:/source/docker:ro"
   };
   for (const auto& [path, expected] : lock.at("prerequisites").items()) {
+   if (!maintenance.empty()) continue;
    require(fs::is_regular_file(path) && fs::canonical(path) == path, "missing DMA build input " + path);
    append(args, {"--volume", path + ":" + path + ":ro"});
   }
+  if (!maintenance.empty()) append(args, {"--volume", maintenance + ":/maintenance:ro"});
   labels(args, "gpu-dma-build");
   const auto id = image_id(builder_image);
   append(args, {id, std::to_string(jobs), id});
+  if (!maintenance.empty()) args.push_back("/maintenance/request.json");
   const auto status = owned_docker(name, args).status;
   if (status) throw Exit{status};
+ }
+ int kernel_maintenance(const Args& arguments) {
+  if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
+   std::cout << "Usage: ./mmltk kernel --upgrade|--status|--restore|--reboot\n"
+                "Upgrade stable Fedora packages, build the matching DMA kernel and NVIDIA modules in containers,\n"
+                "install a verified initramfs and select the persistent default. The running boot need not be stock.\n"
+                "--restore selects the retained recovery deployment. --reboot requires a verified prepared boot.\n";
+   return arguments.empty() ? 2 : 0;
+  }
+  require(arguments.size() == 1 && geteuid() == 0, "kernel maintenance requires root and one operation");
+  const auto operation = first(arguments);
+  require(operation == "--upgrade" || operation == "--status" || operation == "--restore" || operation == "--reboot", "unknown kernel maintenance operation");
+  if (operation != "--status") prepare_logging(env("MMLTK_KERNEL_LOG_FILE"));
+  const Args helper{"/usr/bin/python3", "-I", repo + "/platform/gpu-dma/host/upgrade"};
+  auto invoke = [&](const Args& values) {
+   auto command = helper;
+   append(command, values);
+   const auto result = run(command);
+   if (result.status) throw Exit{result.status};
+  };
+  if (operation != "--upgrade") {
+   invoke({operation.substr(2)});
+   return 0;
+  }
+  acquire_mutation();
+  invoke({"prepare"});
+  const auto pending = support::read_json("/var/lib/mmltk-dma/maintenance/pending.json");
+  const auto directory = pending.at("directory").get<std::string>();
+  const auto request = support::read_json(fs::path(directory) / "request.json");
+  require(fs::canonical(directory) == directory && starts(directory, "/var/lib/mmltk-dma/maintenance/inputs/"), "invalid kernel maintenance input directory");
+  const auto fedora = request.at("fedora").get<std::string>();
+  require(matches(fedora, "[0-9]+"), "invalid Fedora release");
+  ensure_docker();
+  cache_layout();
+  const auto source_image = build_image + "-stock-" + fedora;
+  cached_image("default", "-", source_image, repo + "/platform/gpu-dma/Dockerfile.stock", "stock-kernel-source",
+   fingerprint({"stock-kernel-source", fedora, pending.at("request_sha256").get<std::string>()}, {"platform/gpu-dma/Dockerfile.stock", "platform/gpu-dma/prepare-stock"}), repo,
+   {"--build-arg", "FEDORA_RELEASE=" + fedora, "--build-context", "kernel_inputs=" + directory});
+  const auto output = repo + "/build/gpu-dma";
+  owned_dirs({output});
+  const auto name = release_container + "-stock";
+  Args prepare{
+   "run", "--rm", "--init", "--name", name, "--user", user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:exec,nosuid,nodev", "--env", "HOME=/tmp",
+   "--volume", directory + ":/maintenance:ro", "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source:ro"
+  };
+  labels(prepare, "kernel-source");
+  prepare.push_back(image_id(source_image));
+  const auto prepared = owned_docker(name, prepare).status;
+  if (prepared) throw Exit{prepared};
+  ensure_build_image(false);
+  build_dma_package(directory);
+  invoke({"activate", repo, release_stage, pending.at("request_sha256").get<std::string>()});
+  release_mutation();
+  return 0;
  }
  int gpu_dma(const Args& arguments) {
   using support::dma::Action;
@@ -1651,9 +1719,13 @@ class Wrapper {
  }
  Args runtime_args() {
   Args args{
-   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--gpus", "all", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home", "--env",
+   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home", "--env",
    "NVIDIA_DRIVER_CAPABILITIES=all", "--label", "com.mmltk.runtime=" + runtime_label, "--volume", "/:/host:rw", "--workdir", "/host" + repo
   };
+  if (runtime_no_gpu)
+   append(args, {"--env", "NVIDIA_VISIBLE_DEVICES=void"});
+  else
+   append(args, {"--gpus", "all"});
   if (compilation_container || gui)
    compiler_devices(args, gui);
   else
@@ -1674,6 +1746,7 @@ class Wrapper {
   ensure_image();
   prepare_mounts();
   Args specs{"image=" + image_id(image_name), (compilation_container || gui) ? "privileged=0,scoped-compiler=2" : "privileged=1", "user=" + user(), "home=/tmp/mmltk-home"};
+  specs.push_back(runtime_no_gpu ? "gpu=0" : "gpu=1");
   if (gui)
    append(specs, {"gui=1", "gui_platform=" + gui_platform, "tmpfs=" + tmpfs()});
   else
@@ -1979,7 +2052,6 @@ class Wrapper {
    });
    prepare_producers();
    producers_prepared = true;
-   builder_ready = true;
    default_builder_ready = true;
    active_container_names = {release_container};
    remove_selected(release_container);
@@ -4469,6 +4541,10 @@ public:
  int execute() {
   const auto initial = first(original);
   const auto arguments = tail(original);
+  if (initial == "kernel") {
+   mode = "kernel";
+   return kernel_maintenance(arguments);
+  }
   if (initial == "--gpu-dma") {
    mode = "gpu-dma";
    return gpu_dma(arguments);
@@ -4511,13 +4587,16 @@ public:
   }
   if (initial == "--exec") {
    if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
-    std::cout << "Usage: ./mmltk --exec PROGRAM [ARGS...]\nRun a program from the runtime container, with normal mounts, user, runtime admission, and cleanup.\n"
+    std::cout << "Usage: ./mmltk --exec [--no-gpu] PROGRAM [ARGS...]\nRun a program from the runtime container, with normal mounts, user, runtime admission, and cleanup.\n"
+                 "--no-gpu omits NVIDIA injection for diagnostics during driver maintenance.\n"
                  "PROGRAM is a container executable or PATH name; host path arguments use normal wrapper translation.\n";
     return arguments.empty() ? 2 : 0;
    }
-   runtime_program = first(arguments);
+   runtime_no_gpu = first(arguments) == "--no-gpu";
+   const auto execution = runtime_no_gpu ? tail(arguments) : arguments;
+   runtime_program = first(execution);
    require(!runtime_program.empty(), "--exec requires a container program");
-   passthrough = tail(arguments);
+   passthrough = tail(execution);
   } else
    parse();
   if (export_shiftlut) {

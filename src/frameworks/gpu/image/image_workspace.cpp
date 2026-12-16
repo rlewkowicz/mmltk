@@ -740,8 +740,7 @@ ImageStreamSettlement ImageWorkspace::Settle() noexcept {
  auto settled = state_->stream ? state_->stream->Settle() : ImageStreamSettlement{.completion_reached = true};
  if (state_->producer_stream) {
   const auto producer = state_->producer_stream->Settle();
-  settled.completion_reached = settled.completion_reached && producer.completion_reached;
-  settled.failure = combine_image_failures(settled.failure, producer.failure);
+  settled.Join(producer);
  }
  state_->FinishPending(settled, true);
  if (const auto failure = state_->owner->failure()) {

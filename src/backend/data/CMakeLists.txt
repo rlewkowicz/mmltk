@@ -331,6 +331,7 @@ function(mmltk_add_backend_data_tests)
         mmltk::common::system
         mmltk::frameworks::gpu
         mmltk_backend_data_test_support
+        mmltk_frameworks_gpu_test_support
         mmltk::frameworks::serialization
         CUDA::cudart
         CUDA::cuda_driver

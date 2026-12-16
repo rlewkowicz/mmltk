@@ -315,8 +315,7 @@ private:
   const auto snapshot = common::io::FileSnapshot::Read(file.get(), path);
   if (!snapshot.bytes) return {};
   std::vector<char> bytes(snapshot.bytes);
-  file.pread_all(bytes.data(), bytes.size(), 0);
-  snapshot.RequireUnchanged(file.get(), path);
+  snapshot.ReadContents(file, path, bytes);
   auto cache = std::unique_ptr<nvinfer1::ITimingCache>(config.createTimingCache(bytes.data(), bytes.size()));
   if (!cache) DiscardIncompatible(errors);
   return cache;

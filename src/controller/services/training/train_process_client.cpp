@@ -348,10 +348,13 @@ TrainProcessClient TrainProcessClient::launch(
 }
 bool TrainProcessClient::active() const noexcept { return state_ && !state_->terminal_consumed; }
 std::int32_t TrainProcessClient::process_group_id() const noexcept { return state_ ? state_->group : -1; }
+// CLEANUP-IGNORE: Adjacent getters expose different descriptor members, without a shared execution sequence.
 int TrainProcessClient::stdout_fd() const noexcept { return state_ ? state_->stdout_fd.get() : -1; }
 int TrainProcessClient::pid_fd() const noexcept { return state_ ? state_->pidfd.get() : -1; }
+// CLEANUP-IGNORE: Adjacent getters expose different descriptor members, without a shared execution sequence.
 int TrainProcessClient::setup_error_fd() const noexcept { return state_ ? state_->setup_fd.get() : -1; }
 int TrainProcessClient::progress_fd() const noexcept { return state_ ? state_->progress_fd.get() : -1; }
+// CLEANUP-IGNORE: Adjacent getters expose different descriptor members, without a shared execution sequence.
 int TrainProcessClient::control_fd() const noexcept { return state_ ? state_->control_fd.get() : -1; }
 int TrainProcessClient::escalation_fd() const noexcept { return state_ ? state_->lifecycle_fd.get() : -1; }
 bool TrainProcessClient::request_stop(const bool force) noexcept {

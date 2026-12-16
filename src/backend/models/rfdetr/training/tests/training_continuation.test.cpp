@@ -993,11 +993,9 @@ TEST_CASE("Continuation signatures identify immutable members and membership ind
  data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string(), .num_images = 4, .background_images = 1};
  data::testsupport::create_compiled_fixture(spec, false);
  const auto output = root.path() / "output", volume = root.path() / "volume", validation = root.path() / "copy.bin";
- fs::create_directory(volume);
  const fs::path original = data::testsupport::compiled_bin_path(spec);
- fs::copy_file(original, validation);
- const std::array inputs{data::CompiledSplitSource{"train", original}, data::CompiledSplitSource{"val", validation}};
- const data::CompileOutputOptions config{.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ const auto inputs = data::testsupport::copied_train_val(original, validation);
+ const auto config = data::testsupport::single_tensor_volume(volume);
  (void)data::migrate_compiled_dataset(inputs, output, config);
  const auto retained_identity = [](const data::CompiledDataset& dataset) {
   return r::training_dataset_identity(dataset.source_header(), dataset.object()->snapshot(), "ordinary", dataset.source_metadata_bytes());

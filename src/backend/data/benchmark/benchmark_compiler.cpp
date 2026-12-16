@@ -492,8 +492,10 @@ SourceCompileCount append_source_plan(BenchmarkCompilePipeline& execution, const
  return common_math::checked_add(common_math::checked_add(pixels, labels, "benchmark occupied estimate overflow"),
   common_math::checked_add(padding, static_cast<std::uint64_t>(layout.index_size + sizeof(FileHeader) + PAGE_SIZE), "benchmark metadata estimate overflow"), "benchmark output estimate overflow");
 }
-void sync_directory(const CompiledPublicationDirectory& staging) {
+void sync_directory(const CompiledPublicationDirectory& staging, const BenchmarkTraceSink& trace) {
+ trace_benchmark_event(trace, "benchmark.directory_sync.started", [&] { return nlohmann::json{{"path", staging.path().string()}}; });
  if (::fsync(staging.check_staging()) != 0) throw common_io::errno_error("cannot sync benchmark directory", staging.path().string());
+ trace_benchmark_event(trace, "benchmark.directory_sync.completed", [&] { return nlohmann::json{{"path", staging.path().string()}}; });
 }
 void check_cache_paths(const std::filesystem::path& cache, const std::filesystem::path& physical, const std::filesystem::path& publication) {
  detail::protect_compilation_paths(cache, physical);
@@ -1023,9 +1025,7 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
  manifest["projected_output_bytes"] = manifest["compiled_bytes"];
  const auto published = publish_benchmark_outputs(config, stage, cache.root, std::move(manifest), cancellation, pipeline, progress, trace, sealed_splits, targets);
  progress.phase(DatasetCompilePhase::Syncing, 2, 3);
- trace_benchmark_event(trace, "benchmark.directory_sync.started", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
- sync_directory(stage);
- trace_benchmark_event(trace, "benchmark.directory_sync.completed", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
+ sync_directory(stage, trace);
  progress.phase(DatasetCompilePhase::Syncing, 3, 3);
  progress.phase(DatasetCompilePhase::Publishing, 0, 1);
  progress.flush();
@@ -2031,9 +2031,7 @@ std::optional<common_io::FileSnapshot> benchmark_internal::compile_benchmark_rec
   const auto published = publish_benchmark_outputs(config, stage, cache.root, std::move(manifest), cancel_requested, pipeline, progress, trace, sealed_splits, targets);
   progress.phase(DatasetCompilePhase::Syncing, 3U, kSyncStepCount);
   progress.activity("Syncing staged benchmark dataset");
-  trace_benchmark_event(trace, "benchmark.directory_sync.started", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
-  sync_directory(stage);
-  trace_benchmark_event(trace, "benchmark.directory_sync.completed", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
+  sync_directory(stage, trace);
   progress.phase(DatasetCompilePhase::Syncing, kSyncStepCount, kSyncStepCount);
   progress.phase(DatasetCompilePhase::Publishing, 0U, 1U);
   progress.activity("Atomically publishing benchmark dataset");

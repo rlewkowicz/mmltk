@@ -1034,64 +1034,55 @@ TEST_CASE("Each Explore runtime binds the same retained demand before ingress", 
  }
  CHECK_FALSE(retained(committed_generation));
 }
+struct CancellableExploreFixture final {
+ LoadedSettings settings;
+ std::shared_ptr<CancellationProbe> probe = std::make_shared<CancellationProbe>();
+ std::shared_ptr<ExploreDemandCheck> retained = std::make_shared<ExploreDemandCheck>();
+ std::future<void> entered = probe->entered.get_future();
+ ExploreScenario scenario{settings, std::make_shared<FakeImageBackend>(), [probe = probe, retained = retained] { return std::make_unique<CancellableExploreAlgorithm>(probe, retained); }};
+ ExploreSnapshot Open(const ExploreViewport& viewport) {
+  auto& explore = scenario.system();
+  static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/incumbent"}));
+  REQUIRE(scenario.Wait([&] { return explore.snapshot().ready; }));
+  return explore.snapshot();
+ }
+};
 TEST_CASE("Explore supersedes final source capacity waits and publishes the replacement", "[explore][demand][gpu]") {
  namespace gpu = mmltk::frameworks::gpu;
  auto* pool = gpu::DeviceDmaSession::Application().Find(0);
  if (!pool) SKIP("CUDA source storage unavailable");
- LoadedSettings settings;
- auto backend = std::make_shared<FakeImageBackend>();
- auto probe = std::make_shared<CancellationProbe>();
- auto retained = std::make_shared<ExploreDemandCheck>();
- auto entered = probe->entered.get_future();
- auto cancelled = probe->cancelled.get_future();
- EventGate events;
- ExploreSystem explore{
-  settings.system(), kDevice, 2U,
-  RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic, [probe, retained] { return std::make_unique<CancellableExploreAlgorithm>(probe, retained); }, 3U),
-  [&events](ExploreSystem::event_type) { events.Advance(); }
- };
+ CancellableExploreFixture fixture;
+ auto& explore = fixture.scenario.system();
+ auto cancelled = fixture.probe->cancelled.get_future();
  ExploreViewport viewport{.extent = {32U, 32U}};
- static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/incumbent"}));
- REQUIRE(events.Wait([&] { return explore.snapshot().ready; }));
- const auto incumbent = explore.snapshot();
+ const auto incumbent = fixture.Open(viewport);
  auto capture = pool->ReserveCapture(gpu::kDmaSlots);
- probe->capacity = pool;
- probe->block_render = true;
+ fixture.probe->capacity = pool;
+ fixture.probe->block_render = true;
  viewport.extent = {40U, 40U};
  explore.UpdateViewport({.viewport = viewport});
- mmltk::testsupport::await_test_future(entered, "final capacity wait", 2s);
+ mmltk::testsupport::await_test_future(fixture.entered, "final capacity wait", 2s);
  CHECK(explore.snapshot().frame == incumbent.frame);
  viewport.extent = {48U, 48U};
  explore.UpdateViewport({.viewport = viewport});
  mmltk::testsupport::await_test_future(cancelled, "superseded source read", 2s);
- REQUIRE(events.Wait([&] { return explore.snapshot().viewport.extent == viewport.extent && !explore.snapshot().render_pending; }));
+ REQUIRE(fixture.scenario.Wait([&] { return explore.snapshot().viewport.extent == viewport.extent && !explore.snapshot().render_pending; }));
  CHECK(explore.snapshot().failure.empty());
  CHECK(explore.snapshot().frame.revision != incumbent.frame.revision);
 }
 TEST_CASE("Explore shutdown invalidates retained demand after cancelled replacement rollback", "[explore][demand]") {
- LoadedSettings settings;
- auto backend = std::make_shared<FakeImageBackend>();
- auto probe = std::make_shared<CancellationProbe>();
- auto retained = std::make_shared<ExploreDemandCheck>();
- auto entered = probe->entered.get_future();
- EventGate events;
- ExploreSystem explore{
-  settings.system(), kDevice, 2U,
-  RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [probe, retained] { return std::make_unique<CancellableExploreAlgorithm>(probe, retained); }, 3U),
-  [&events](ExploreSystem::event_type) { events.Advance(); }
- };
- const ExploreViewport viewport{.extent = {32U, 32U}};
- static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/incumbent"}));
- REQUIRE(events.Wait([&] { return explore.snapshot().ready; }));
- const auto incumbent = explore.snapshot();
+ CancellableExploreFixture fixture;
+ auto& explore = fixture.scenario.system();
+ ExploreViewport viewport{.extent = {32U, 32U}};
+ const auto incumbent = fixture.Open(viewport);
  static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/replacement"}));
- mmltk::testsupport::await_test_future(entered, "entered", 2s);
+ mmltk::testsupport::await_test_future(fixture.entered, "entered", 2s);
  const auto replacement = explore.LastInteractionGeneration();
- CHECK((*retained)(replacement));
+ CHECK((*fixture.retained)(replacement));
  explore.Shutdown();
  CHECK(explore.snapshot().frame == incumbent.frame);
- CHECK_FALSE((*retained)(incumbent.gallery.generation));
- CHECK_FALSE((*retained)(replacement));
+ CHECK_FALSE((*fixture.retained)(incumbent.gallery.generation));
+ CHECK_FALSE((*fixture.retained)(replacement));
 }
 TEST_CASE("Explore publishes placeholders before loaders and patches released lanes incrementally") {
  LoadedSettings settings;

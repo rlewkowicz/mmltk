@@ -28,6 +28,10 @@
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/execution_policy.h"
 namespace mmltk::frameworks::gpu {
+void ImageStreamSettlement::Join(const ImageStreamSettlement& other) noexcept {
+ completion_reached = completion_reached && other.completion_reached;
+ failure = combine_image_failures(failure, other.failure);
+}
 [[nodiscard]] std::uint64_t next_image_allocation_identity() {
  static std::atomic<std::uint64_t> next{1U};
  auto value = next.load(std::memory_order_relaxed);
@@ -888,8 +892,7 @@ struct ImageProductBuffer::State final {
     if (workspaces[next] == workspace) workspaces[next].reset();
    observations[index] = workspace->ObserveRetirement();
    const auto result = workspace->Settle();
-   settled.completion_reached = settled.completion_reached && result.completion_reached;
-   settled.failure = combine_image_failures(settled.failure, result.failure);
+   settled.Join(result);
    workspace->Detach(owner);
   }
   for (auto& workspace : workspaces)
@@ -903,8 +906,7 @@ struct ImageProductBuffer::State final {
   for (const auto& observation : observations) {
    const auto result = observation.TakeResult();
    if (!result.complete || !result.claimed) continue;
-   settled.completion_reached = settled.completion_reached && result.settlement.completion_reached;
-   settled.failure = combine_image_failures(settled.failure, result.settlement.failure);
+   settled.Join(result.settlement);
   }
   if (retirement_) retirement_->Released(settled);
  }

@@ -90,8 +90,7 @@ FileSnapshot read_recovery_file(const fs::path& path, std::string& bytes, std::s
  const auto snapshot = FileSnapshot::Read(file.get(), path);
  if (!snapshot.bytes || snapshot.bytes > limit) throw std::runtime_error("invalid recovery record length");
  bytes.resize(snapshot.bytes);
- file.pread_all(bytes.data(), bytes.size(), 0);
- snapshot.RequireUnchanged(file.get(), path);
+ snapshot.ReadContents(file, path, bytes);
  return snapshot;
 }
 struct Exchange {

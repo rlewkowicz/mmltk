@@ -2,6 +2,7 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include <chrono>
+#include <drm_fourcc.h>
 #include <format>
 #include "src/test_support/async_test_utils.hpp"
 #include <stdexcept>
@@ -38,5 +39,9 @@ public:
   wait([this] { return source.terminal().has_value(); });
   return *source.terminal();
  }
+};
+struct NegotiatingScreen final {
+ ScreenCaptureFixture fixture{{.pattern = {.width = 16, .height = 12, .offers = FixtureFormats::NegotiationOnly, .select_modifier = true}}};
+ ObservedScreen source{fixture, {{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID}, {DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_INVALID}}};
 };
 }  // namespace mmltk::backend::media::capture::test_support

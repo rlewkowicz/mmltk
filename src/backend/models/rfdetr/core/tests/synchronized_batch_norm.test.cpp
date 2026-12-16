@@ -91,6 +91,12 @@ TEST_CASE("BatchNorm merges ordered unequal feature counts including empty cards
  rows[2][0].fill_((int64_t{1} << 35) + 3);
  CHECK(core::merge_batch_moments(rows, 2).count.item<int64_t>() == (int64_t{3} << 34) + 4);
 }
+void check_batch_norm_state(const core::SynchronizedBatchNorm& actual, const torch::nn::BatchNorm2d& expected) {
+ CHECK(torch::allclose(actual->weight.grad(), expected->weight.grad(), 2e-5, 2e-6));
+ CHECK(torch::allclose(actual->bias.grad(), expected->bias.grad(), 2e-5, 2e-6));
+ CHECK(torch::allclose(actual->running_mean, expected->running_mean, 2e-5, 2e-6));
+ CHECK(torch::allclose(actual->running_var, expected->running_var, 2e-5, 2e-6));
+}
 TEST_CASE("Mixed precision BatchNorm retains float master statistics and affine gradients", "[dma_bn][rfdetr][training]") {
  Local local;
  for (const auto& [dtype, bound] : {std::pair{at::kHalf, 2.e-3}, std::pair{at::kBFloat16, 2.e-2}}) {
@@ -107,10 +113,7 @@ TEST_CASE("Mixed precision BatchNorm retains float master statistics and affine 
   CHECK(y.scalar_type() == dtype);
   CHECK(torch::allclose(y.to(torch::kFloat), oracle, bound, bound));
   CHECK(torch::allclose(input.grad().to(torch::kFloat), reference.grad(), bound, bound));
-  CHECK(torch::allclose(actual->weight.grad(), expected->weight.grad(), 2e-5, 2e-6));
-  CHECK(torch::allclose(actual->bias.grad(), expected->bias.grad(), 2e-5, 2e-6));
-  CHECK(torch::allclose(actual->running_mean, expected->running_mean, 2e-5, 2e-6));
-  CHECK(torch::allclose(actual->running_var, expected->running_var, 2e-5, 2e-6));
+  check_batch_norm_state(actual, expected);
  }
 }
 TEST_CASE("Native synchronized BatchNorm preserves donor state keys, gradients and running correction", "[rfdetr][training][normalization][dma_bn]") {
@@ -134,10 +137,7 @@ TEST_CASE("Native synchronized BatchNorm preserves donor state keys, gradients a
    expected.backward(gradient);
    CHECK(torch::allclose(output, expected, 2e-5, 2e-6));
    CHECK(torch::allclose(x.grad(), y.grad(), 2e-5, 2e-6));
-   CHECK(torch::allclose(actual->weight.grad(), oracle->weight.grad(), 2e-5, 2e-6));
-   CHECK(torch::allclose(actual->bias.grad(), oracle->bias.grad(), 2e-5, 2e-6));
-   CHECK(torch::allclose(actual->running_var, oracle->running_var, 2e-5, 2e-6));
-   CHECK(torch::allclose(actual->running_mean, oracle->running_mean, 2e-5, 2e-6));
+   check_batch_norm_state(actual, oracle);
    CHECK(torch::equal(actual->num_batches_tracked, oracle->num_batches_tracked));
   }
   const auto before = actual->running_var.clone();

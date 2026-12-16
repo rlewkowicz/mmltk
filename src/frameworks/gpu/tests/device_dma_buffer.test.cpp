@@ -1,3 +1,4 @@
+#include "src/frameworks/gpu/tests/dma_test_fixture.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/frameworks/gpu/image/image_buffer.h"
@@ -48,6 +49,24 @@ DmaRequest image(std::uint32_t width, std::uint32_t height, bool planar = false)
   .producer = DmaProducer::File,
   .cache = true
  };
+}
+DmaRequest capture_image() {
+ auto frame = image(432, 432);
+ frame.producer = DmaProducer::Capture;
+ frame.cache = false;
+ return frame;
+}
+CUdeviceptr zeroed_reader_scratch() {
+ CUdeviceptr scratch{};
+ REQUIRE(cuMemAlloc(&scratch, 8) == CUDA_SUCCESS);
+ try {
+  REQUIRE(cuMemsetD32(scratch, 0, 2) == CUDA_SUCCESS);
+  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ } catch (...) {
+  static_cast<void>(cuMemFree(scratch));
+  throw;
+ }
+ return scratch;
 }
 TEST_CASE("device source views include pitch, plane spacing, nested origins and alignment in a single grant", "[dma_slots]") {
  auto full = image(2560, 1440);
@@ -348,12 +367,9 @@ TEST_CASE("ten persistent windows per UUID survive load, context imports, edit a
  }
 }
 TEST_CASE("publication follows capture order across edits, withdrawal and replacement", "[dma_slots][dma_memory]") {
- DeviceDmaSession session;
- auto* pool = session.Find(0);
- REQUIRE(pool);
- auto frame = image(432, 432);
- frame.producer = DmaProducer::Capture;
- frame.cache = false;
+ test_support::DmaPoolFixture source;
+ auto* pool = &source.pool;
+ auto frame = capture_image();
  frame.producer_epoch = pool->BeginProducer();
  auto a = write(*pool, frame, 1);
  auto pending = pool->Reserve(frame);
@@ -642,10 +658,7 @@ TEST_CASE("A displaced cached tail can be replaced only after its final reader",
    ImageStream delayed(pool->context()), signal(pool->context());
    const auto stream = reinterpret_cast<CUstream>(delayed.native_handle());
    const auto wake = reinterpret_cast<CUstream>(signal.native_handle());
-   CUdeviceptr scratch{};
-   REQUIRE(cuMemAlloc(&scratch, 8) == CUDA_SUCCESS);
-   REQUIRE(cuMemsetD32(scratch, 0, 2) == CUDA_SUCCESS);
-   REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+   const auto scratch = zeroed_reader_scratch();
    if (desktop) origin = {};
    const auto access = deferred(alias);
    bool signalled = false;
@@ -884,18 +897,21 @@ TEST_CASE("group pressure waits for external capacity without publishing a parti
   REQUIRE(pool->WaitProgress(observed));
   REQUIRE(pool->AcquireGroup(requests, output) == Admission::Write);
  }
- SECTION("stop while full") {
-  std::stop_source stop;
+ const auto pressured_generation = [&] {
   const auto observed = pool->progress();
   REQUIRE(pool->AcquireGroup(requests, output) == Admission::Pressure);
+  return observed;
+ };
+ SECTION("stop while full") {
+  std::stop_source stop;
+  const auto observed = pressured_generation();
   auto waiter = std::async(std::launch::async, [&] { return pool->WaitProgress(observed, stop.get_token()); });
   stop.request_stop();
   REQUIRE_FALSE(waiter.get());
   REQUIRE(pool->available());
  }
  SECTION("backing loss while full") {
-  const auto observed = pool->progress();
-  REQUIRE(pool->AcquireGroup(requests, output) == Admission::Pressure);
+  const auto observed = pressured_generation();
   auto waiter = std::async(std::launch::async, [&] { return pool->WaitProgress(observed); });
   pool->Quarantine(cudaErrorInvalidDevice);
   REQUIRE_FALSE(waiter.get());
@@ -1008,6 +1024,7 @@ TEST_CASE("CUDA retirement requires pre-admission and separate physical completi
  REQUIRE(pool);
  auto writer = pool->Reserve(image(432, 432));
  REQUIRE(writer);
+ // CLEANUP-IGNORE: This writer ticket and local stream are independent of the published-reader custody case.
  const auto ticket = writer.grant().ticket;
  ImageStream stream(pool->context());
  const auto native = reinterpret_cast<CUstream>(stream.native_handle());
@@ -1033,9 +1050,8 @@ TEST_CASE("CUDA retirement requires pre-admission and separate physical completi
 TEST_CASE("External DMA mappings survive every uncertain reader retirement", "[dma_slots][dma_memory][dma_fault]") {
  std::weak_ptr<int> retained;
  {
-  DeviceDmaSession session;
-  auto* pool = session.Find(0);
-  REQUIRE(pool);
+  test_support::DmaPoolFixture source;
+  auto* pool = &source.pool;
   auto lease = write(*pool, image(432, 432), 21);
   auto mapping = std::make_shared<int>(1);
   retained = mapping;
@@ -1084,9 +1100,8 @@ TEST_CASE("External DMA mappings survive every uncertain reader retirement", "[d
  REQUIRE_FALSE(retained.expired());
 }
 TEST_CASE("a delayed CUDA reader blocks only its editor until its own final operation", "[dma_slots][dma_memory][dma_fault]") {
- DeviceDmaSession session;
- auto* pool = session.Find(0);
- REQUIRE(pool);
+ test_support::DmaPoolFixture source;
+ auto* pool = &source.pool;
  auto first = write(*pool, image(432, 432), 21);
  auto second = write(*pool, image(432, 432), 22);
  auto blocked = pool->BeginEdit(first.grant().ticket);
@@ -1094,10 +1109,7 @@ TEST_CASE("a delayed CUDA reader blocks only its editor until its own final oper
  ImageStream slow(pool->context()), fast(pool->context());
  auto delayed = reinterpret_cast<CUstream>(slow.native_handle());
  auto independent = reinterpret_cast<CUstream>(fast.native_handle());
- CUdeviceptr scratch{};
- REQUIRE(cuMemAlloc(&scratch, 8) == CUDA_SUCCESS);
- REQUIRE(cuMemsetD32(scratch, 0, 2) == CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ const auto scratch = zeroed_reader_scratch();
  const auto delayed_access = deferred(first);
  const auto independent_access = deferred(second);
  REQUIRE(cuStreamWaitValue32(delayed, scratch, 1, CU_STREAM_WAIT_VALUE_EQ) == CUDA_SUCCESS);
@@ -1176,12 +1188,10 @@ TEST_CASE("an authenticated fresh worker imports the same generation and loss cl
   latest.Complete(visible);
   return;
  }
- DeviceDmaSession parent;
- auto* pool = parent.Find(0);
- REQUIRE(pool);
- auto frame = image(432, 432);
- frame.producer = DmaProducer::Capture;
- frame.cache = false;
+ test_support::DmaPoolFixture source;
+ auto& parent = source.session;
+ auto* pool = &source.pool;
+ auto frame = capture_image();
  if (pool->backing().kind == SourceBacking::CudaAllocation) {
   REQUIRE_THROWS(pool->registration_fd());
   REQUIRE_THROWS(pool->Reserve(frame));

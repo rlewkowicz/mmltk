@@ -37,7 +37,9 @@
       "status": "requires complete pinned source and independent boot verification",
       "tree": "d21159a38820cf2334b628d097a63b7970d25288",
       "release": "7.3.0-rc3-mmltk",
-      "empty_patch": false
+      "empty_patch": false,
+      "base_url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+      "base_commit": "fd73f4a6659897191fa0d40695fe370925dd3780"
     },
     "exporter": {
       "version": "620.73.04",
@@ -46,7 +48,7 @@
       "frozen_drm_sha256": "d4e0872b2c6be015e5374c4ee36c277530ea8f324d0014699e8da293ef185d1a",
       "pci": [
         "0000:01:00.0",
-        "0000:09:00.0"
+        "0000:08:00.0"
       ],
       "abi": 1
     }

@@ -143,6 +143,16 @@ gpu::DeviceDmaPool::Lease hold_guard(gpu::DeviceDmaPool& pool) {
  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
  return writer.PublishAndRead(guard_complete);
 }
+struct GuardedDataset final {
+ PhysicalDataset dataset;
+ const std::shared_ptr<const tensor::Object> object;
+ gpu::DeviceDmaPool& pool;
+ gpu::DeviceDmaPool::Lease guard;
+ explicit GuardedDataset(bool raw = false, int side = 432) : dataset(raw, side, 4), object(dataset.publish(0, 1)), pool(dataset.pool(0)) {
+  pool.context().Bind();
+  guard = hold_guard(pool);
+ }
+};
 void check_guard(gpu::DeviceDmaPool::Lease held) {
  const auto read = held.Submit();
  std::array<unsigned char, 4096> bytes{};
@@ -203,11 +213,8 @@ TEST_CASE("Verified files register actual file objects, grant bounds and indepen
  }
 }
 TEST_CASE("Partial file registration unwinds its own ring without losing an active grant", "[dma_file][dma_fault]") {
- PhysicalDataset fixture(false, 432, 4);
- const auto object = fixture.publish(0, 1);
- auto& pool = fixture.pool(0);
- pool.context().Bind();
- auto guard = hold_guard(pool);
+ GuardedDataset source;
+ auto& [fixture, object, pool, guard] = source;
  const auto ticket = guard.grant().ticket;
  FileDmaReader active(object, pool, "registration-custody");
  const std::array draw{TensorDraw{1}};
@@ -237,11 +244,8 @@ TEST_CASE("Partial file registration unwinds its own ring without losing an acti
 // The independent consumer executes another padded SHA on the exact grants
 // after the original producer and verification stream have retired.
 void physical_consumer(bool raw, int side) {
- PhysicalDataset fixture(raw, side, 4);
- const auto object = fixture.publish(0, 1);
- auto& pool = fixture.pool(0);
- pool.context().Bind();
- auto guard = hold_guard(pool);
+ GuardedDataset source(raw, side);
+ auto& [fixture, object, pool, guard] = source;
  const auto guard_ticket = guard.grant().ticket;
  REQUIRE(object->shard(0).file.raw() == raw);
  if (raw) {

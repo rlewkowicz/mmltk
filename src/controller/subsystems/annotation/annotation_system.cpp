@@ -698,9 +698,9 @@ private:
   }
   Publish(AnnotationChanged{std::move(next.event)});
  }
- void BindClean(Runtime::OutputCandidate& candidate, const gpu::BorrowedImageReadView& input, VisualExtent target) const {
+ gpu::ImageWorkspaceObservation BindClean(Runtime::OutputCandidate& candidate, const gpu::BorrowedImageReadView& input, VisualExtent target) const {
   const auto* binding = input.source();
-  if (!binding || target.width != input_crop_.width || target.height != input_crop_.height) return;
+  if (!binding || target.width != input_crop_.width || target.height != input_crop_.height) return candidate.ObserveWorkspace();
   auto retained = *binding;
   // The input remains independently readable for picking and export.
   retained.transparent = false;
@@ -708,6 +708,7 @@ private:
   if (!region) throw std::runtime_error("Annotation clean view exceeds its source grant");
   retained.view = *region;
   candidate.BindSource(std::move(retained));
+  return candidate.ObserveWorkspace();
  }
  detail::VisualRuntimeOwner::Notification StageRefinement(Runtime& runtime, VisualTrainingDocumentRead source, AnnotationOpen request, std::unique_ptr<document::AnnotationDocument> prepared,
   std::shared_ptr<const VisualTrainingMeaning> training, std::optional<VisualTrainingSource> source_facts, std::stop_token stop) {
@@ -731,8 +732,7 @@ private:
    input_crop_ = request.crop;
    auto out = runtime.AcquireOutput(stop);
    if (!out.valid()) throw contracts::InvalidIntentError("First refined image could not be reserved");
-   BindClean(out, input.plane(0), target);
-   const auto baseline = out.ObserveWorkspace();
+   const auto baseline = BindClean(out, input.plane(0), target);
    runtime.PublishRetained(out, target.width, target.height, [&](auto pixels, auto overlay, auto stream) { algorithm.Render(first, clean, pixels, overlay, stream); });
    runtime.FinalizeWorkspace(out, algorithm.WorkspaceCoverage(baseline));
    auto next = std::make_shared<Refinement>();
@@ -1055,8 +1055,7 @@ private:
   const VisualExtent extent{description.scene->frame_width, description.scene->frame_height};
   const bool fresh_source = clean_epoch_ != description.document_epoch;
   const auto input = runtime.BorrowInput();
-  BindClean(output, input.plane(0), extent);
-  const auto baseline = output.ObserveWorkspace();
+  const auto baseline = BindClean(output, input.plane(0), extent);
   runtime.PublishRetained(output, extent.width, extent.height, [&](auto clean, auto semantic, auto stream) {
    annotation_algorithm(runtime).Render(description, input.plane(0U).plane(), clean, semantic, stream);
   }, mmltk::frameworks::gpu::ImageSubmission::Enqueue);

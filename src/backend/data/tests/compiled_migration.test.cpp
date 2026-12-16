@@ -58,6 +58,26 @@ struct CopyFixture {
   return migrate_compiled_dataset(inputs, output, layout);
  }
 };
+struct StagedCopy {
+ CompiledPublicationDirectory outer;
+ const std::array<CompiledSplitSource, 1> inputs;
+ const TensorPublication product;
+ const std::shared_ptr<const tensor::Object> object;
+ explicit StagedCopy(const CopyFixture& fixture)
+     : outer(fixture.output, fixture.layout, fixture.source, true),
+       inputs{CompiledSplitSource{"train", fixture.source}},
+       product(migrate_compiled_dataset(inputs, outer.path(), fixture.layout)),
+       object(tensor::Object::open(outer.path() / "train.bin")) {}
+};
+void check_retained_image(const tensor::Object& object, const auto& held) {
+ CHECK(object.select(0).image == held.image);
+ CHECK(common::io::sha256_bytes(object.cpu_bytes(held.image.shard, held.image.offset, held.image.padded)) == held.image.digest);
+}
+auto inspect_published_generation(const fs::path& path) {
+ auto reports = inspect_tensor_generations(path);
+ REQUIRE(std::ranges::count(reports, GenerationState::Published, &GenerationInspection::state) == 1);
+ return reports;
+}
 std::string denied_publication(const CopyFixture& fixture, unsigned operation, unsigned reason) {
  std::string failure;
  std::jthread constrained([&] {
@@ -301,8 +321,7 @@ TEST_CASE("Interleaved split admission binds each root and rejects coordinator a
  REQUIRE_THROWS(sources.require_unchanged());
  REQUIRE_THROWS(train.object()->view(val));
  REQUIRE_NOTHROW(other.require_unchanged());
- CHECK(train.object()->select(0).image == held.image);
- CHECK(common::io::sha256_bytes(train.object()->cpu_bytes(held.image.shard, held.image.offset, held.image.padded)) == held.image.digest);
+ check_retained_image(*train.object(), held);
 }
 TEST_CASE("Secondary tensor directory names stay bound after temporary selections retire", "[dma_format]") {
  const bool admit_second = GENERATE(false, true);
@@ -337,8 +356,7 @@ TEST_CASE("Secondary tensor directory names stay bound after temporary selection
  CHECK_THROWS(sources.select(train));
  CompiledSources fresh;
  REQUIRE(fresh.select(train).snapshot() == replacement.coordinator);
- CHECK(original.object()->select(0).image == held.image);
- CHECK(common::io::sha256_bytes(original.object()->cpu_bytes(held.image.shard, held.image.offset, held.image.padded)) == held.image.digest);
+ check_retained_image(*original.object(), held);
 }
 TEST_CASE("Split admission preserves cancellation, caller limits and effect-only observation", "[dma_format]") {
  CopyFixture fixture;
@@ -501,17 +519,14 @@ TEST_CASE("Outer publication admits only the original ordered tensor destination
 }
 TEST_CASE("Exchanging a sealed tree rechecks the physical member directory", "[dma_format]") {
  CopyFixture fixture;
- CompiledPublicationDirectory outer(fixture.output, fixture.layout, fixture.source, true);
- const std::array inputs{CompiledSplitSource{"train", fixture.source}};
- const auto product = migrate_compiled_dataset(inputs, outer.path(), fixture.layout);
- const auto inspected = tensor::Object::open(outer.path() / "train.bin");
- outer.seal(inspected, product.coordinator);
+ StagedCopy stage(fixture);
+ stage.outer.seal(stage.object, stage.product.coordinator);
  const auto moved = fixture.root.path() / "original";
- const auto& member = inspected->manifest().paths.front();
+ const auto& member = stage.object->manifest().paths.front();
  fs::rename(fixture.volume, moved);
  fs::create_directory(fixture.volume);
  fs::rename(moved / member.filename(), member);
- REQUIRE_THROWS(outer.publish(true));
+ REQUIRE_THROWS(stage.outer.publish(true));
  REQUIRE_FALSE(fs::exists(fixture.output));
 }
 TEST_CASE("Direct copy keeps interrupted intent in its original directory", "[dma_format][dma_fault]") {
@@ -541,13 +556,10 @@ TEST_CASE("An exchanged outer tree survives interruption before optional archiva
   fs::copy_file(fixture.source, fixture.train);
  } else
   (void)fixture.publish();
- CompiledPublicationDirectory outer(fixture.output, fixture.layout, fixture.source, true);
- const std::array inputs{CompiledSplitSource{"train", fixture.source}};
- const auto product = migrate_compiled_dataset(inputs, outer.path(), fixture.layout);
- outer.seal(tensor::Object::open(outer.path() / "train.bin"), product.coordinator);
- REQUIRE(common::io::commit_staged_path_atomically(outer.path(), fixture.output, true));
- const auto reports = inspect_tensor_generations(fixture.output);
- REQUIRE(std::ranges::count(reports, GenerationState::Published, &GenerationInspection::state) == 1);
+ StagedCopy stage(fixture);
+ stage.outer.seal(stage.object, stage.product.coordinator);
+ REQUIRE(common::io::commit_staged_path_atomically(stage.outer.path(), fixture.output, true));
+ const auto reports = inspect_published_generation(fixture.output);
  REQUIRE(std::ranges::count(reports, GenerationState::Previous, &GenerationInspection::state) == 1);
  REQUIRE(pending_tensor_generations(fixture.output).empty());
 }
@@ -583,11 +595,9 @@ TEST_CASE("Direct and whole-tree recovery follows only exchanged predecessors", 
   }
  }
  {
-  CompiledPublicationDirectory outer(fixture.output, fixture.layout, fixture.source, true);
-  const std::array inputs{CompiledSplitSource{"train", fixture.source}};
-  const auto product = migrate_compiled_dataset(inputs, outer.path(), fixture.layout);
-  outer.seal(tensor::Object::open(outer.path() / "train.bin"), product.coordinator);
-  (void)outer.publish(true);
+  StagedCopy stage(fixture);
+  stage.outer.seal(stage.object, stage.product.coordinator);
+  (void)stage.outer.publish(true);
  }
  for (unsigned i = 0; i < 2; ++i) {
   remember();
@@ -640,18 +650,15 @@ TEST_CASE("Unexchanged outer roots retain inner attempts without proving a publi
  const auto live = tensor::Object::open(fixture.train);
  fs::path staged;
  {
-  CompiledPublicationDirectory outer(fixture.output, fixture.layout, fixture.source, true);
-  const std::array inputs{CompiledSplitSource{"train", fixture.source}};
-  const auto product = migrate_compiled_dataset(inputs, outer.path(), fixture.layout);
-  const auto next = tensor::Object::open(outer.path() / "train.bin");
-  staged = next->manifest().paths.front();
+  StagedCopy stage(fixture);
+  staged = stage.object->manifest().paths.front();
   std::atomic<bool> stop{};
-  REQUIRE_THROWS(migrate_compiled_dataset(inputs, outer.path(), fixture.layout, common::concurrency::CancellationObservation::Atomic(stop), {.copied = [&](auto done, auto) { stop = done == 1; }}));
-  outer.seal(next, product.coordinator);
-  REQUIRE_THROWS(outer.publish(true, common::concurrency::CancellationObservation::Atomic(stop)));
+  REQUIRE_THROWS(
+   migrate_compiled_dataset(stage.inputs, stage.outer.path(), fixture.layout, common::concurrency::CancellationObservation::Atomic(stop), {.copied = [&](auto done, auto) { stop = done == 1; }}));
+  stage.outer.seal(stage.object, stage.product.coordinator);
+  REQUIRE_THROWS(stage.outer.publish(true, common::concurrency::CancellationObservation::Atomic(stop)));
  }
- const auto reports = inspect_tensor_generations(fixture.output);
- REQUIRE(std::ranges::count(reports, GenerationState::Published, &GenerationInspection::state) == 1);
+ const auto reports = inspect_published_generation(fixture.output);
  REQUIRE(std::ranges::count(reports, GenerationState::Previous, &GenerationInspection::state) == 0);
  REQUIRE(std::ranges::count(reports, GenerationState::Pending, &GenerationInspection::state) == 2);
  REQUIRE(std::ranges::any_of(reports, [&](const auto& report) { return report.state == GenerationState::Pending && report.members.size() == 1 && report.members.front() == staged; }));

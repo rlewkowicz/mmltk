@@ -52,30 +52,18 @@ T number(std::string_view value) {
 void send_packet(int fd, const Header& header) { require(::send(fd, &header, sizeof(header), MSG_NOSIGNAL) == sizeof(header), "DMA child packet failed"); }
 template <class Record, std::size_t N>
 void offer(int socket, Record backing, std::array<int, N> descriptors) {
- alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(descriptors))> ancillary{};
- iovec vector{&backing, sizeof(backing)};
- msghdr message{};
- message.msg_iov = &vector;
- message.msg_iovlen = 1;
- message.msg_control = ancillary.data();
- message.msg_controllen = ancillary.size();
- common::io::write_socket_descriptors(*CMSG_FIRSTHDR(&message), descriptors);
- require(::sendmsg(socket, &message, MSG_NOSIGNAL) == sizeof(backing), "DMA backing exchange failed");
+ common::io::SocketMessage<CMSG_SPACE(sizeof(descriptors))> message(backing);
+ common::io::write_socket_descriptors(*CMSG_FIRSTHDR(&message.header), descriptors);
+ require(::sendmsg(socket, &message.header, MSG_NOSIGNAL) == sizeof(backing), "DMA backing exchange failed");
 }
 template <std::size_t N, class Record>
 std::array<ScopedFd, N> receive(int socket, Record& backing) {
  std::array<ScopedFd, N> result;
- alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(N * sizeof(int))> ancillary{};
- iovec vector{&backing, sizeof(backing)};
- msghdr message{};
- message.msg_iov = &vector;
- message.msg_iovlen = 1;
- message.msg_control = ancillary.data();
- message.msg_controllen = ancillary.size();
- const auto received = ::recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+ common::io::SocketMessage<CMSG_SPACE(N * sizeof(int))> message(backing);
+ const auto received = message.Receive(socket);
  std::size_t size = 0;
  if (received >= 0) {
-  for (auto* header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
+  for (auto* header = CMSG_FIRSTHDR(&message.header); header; header = CMSG_NXTHDR(&message.header, header)) {
    if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;
    const auto count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
    for (std::size_t i = 0; i < count; ++i) {
@@ -87,21 +75,15 @@ std::array<ScopedFd, N> receive(int socket, Record& backing) {
    }
   }
  }
- require(received == sizeof(backing) && !(message.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) && size == result.size(), "DMA child descriptor count mismatch");
+ require(received == sizeof(backing) && !(message.header.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) && size == result.size(), "DMA child descriptor count mismatch");
  return result;
 }
 void authenticate(int socket, int pid, std::uint64_t incarnation) {
  Header request{};
- alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(ucred))> ancillary{};
- iovec vector{&request, sizeof(request)};
- msghdr message{};
- message.msg_iov = &vector;
- message.msg_iovlen = 1;
- message.msg_control = ancillary.data();
- message.msg_controllen = ancillary.size();
- const auto count = ::recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
- auto* header = CMSG_FIRSTHDR(&message);
- require(count == sizeof(request) && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && header && header->cmsg_type == SCM_CREDENTIALS && header->cmsg_level == SOL_SOCKET &&
+ common::io::SocketMessage<CMSG_SPACE(sizeof(ucred))> message(request);
+ const auto count = message.Receive(socket);
+ auto* header = CMSG_FIRSTHDR(&message.header);
+ require(count == sizeof(request) && !(message.header.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && header && header->cmsg_type == SCM_CREDENTIALS && header->cmsg_level == SOL_SOCKET &&
           header->cmsg_len == CMSG_LEN(sizeof(ucred)) && request == Header{incarnation},
   "invalid DMA child challenge");
  ucred peer{};
@@ -169,6 +151,7 @@ DeviceDmaChild::DeviceDmaChild() noexcept = default;
 DeviceDmaChild::DeviceDmaChild(DeviceDmaChild&&) noexcept = default;
 DeviceDmaChild& DeviceDmaChild::operator=(DeviceDmaChild&&) noexcept = default;
 DeviceDmaChild::~DeviceDmaChild() = default;
+// CLEANUP-IGNORE: Independent nullable descriptor accessors; handshake and failure descriptors have distinct ownership.
 int DeviceDmaChild::descriptor() const noexcept { return state_ ? state_->child.get() : -1; }
 int DeviceDmaChild::failure_fd() const noexcept { return state_ ? state_->failed.get() : -1; }
 void DeviceDmaChild::Attach(int pid) {

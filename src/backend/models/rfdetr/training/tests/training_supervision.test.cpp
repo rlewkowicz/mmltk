@@ -149,6 +149,12 @@ struct GpuBatchAugmenterTestAccess final {
 }  // namespace mmltk::backend::models::rfdetr::test_support
 namespace {
 namespace rfdetr = mmltk::backend::models::rfdetr;
+auto perceptual_augmentation_config() {
+ auto config = rfdetr::test_support::isolated_augmentation_config();
+ config.resize = {.probability = 1.F, .min_strength = 1.F, .max_strength = 1.F};
+ config.perceptual_downscale = true;
+ return config;
+}
 rfdetr::TrainingProgressDocument read_training_progress(const std::filesystem::path& directory) {
  std::ifstream input(directory / "progress.json");
  return mmltk::frameworks::serialization::decode_reflected_json<rfdetr::TrainingProgressDocument>(
@@ -2151,9 +2157,7 @@ TEST_CASE("Fragmented physical image reduction matches the original contiguous p
   REQUIRE(pool);
   auto reader = std::make_shared<data::CompiledSourceReader>(source, *pool, data::data_loading_options(data::SourceTransfer::DmaRequired));
   rfdetr::test_support::AugmentationExecution execution;
-  auto config = rfdetr::test_support::isolated_augmentation_config();
-  config.resize = {.probability = 1.F, .min_strength = 1.F, .max_strength = 1.F};
-  config.perceptual_downscale = true;
+  auto config = perceptual_augmentation_config();
   const std::array<std::uint32_t, 1> indices{2};
   const auto pixels = std::make_shared<torch::Tensor>(torch::from_blob(const_cast<float*>(original.image_pixels(2)), {1, 3, 1024, 1024}, torch::kFloat32).to(torch::kCUDA));
   const auto run = [&](bool direct) {
@@ -2196,9 +2200,7 @@ TEST_CASE("perceptual augmentation admits actual Torch suballocations and reject
  auto images = std::make_shared<TensorImages>(TensorImages{
   execution.context, stream, torch::full({20, 3, 9, 9}, .25F, torch::TensorOptions().device(torch::kCUDA)), torch::full({20, 3, 9, 9}, -.75F, torch::TensorOptions().device(torch::kCUDA))
  });
- auto config = rfdetr::test_support::isolated_augmentation_config();
- config.resize = {.probability = 1.F, .min_strength = 1.F, .max_strength = 1.F};
- config.perceptual_downscale = true;
+ auto config = perceptual_augmentation_config();
  rfdetr::GpuAugmentationExecutor executor(config, 20, 9, 9, execution.context, execution.retirement);
  std::array<std::uint32_t, 20> indices{};
  std::array<std::uint64_t, 20> keys{};

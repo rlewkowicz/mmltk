@@ -1,4 +1,5 @@
 Dockerfile
+Dockerfile.stock
 README.md
 build-package
 host/admit-raw-target
@@ -7,6 +8,7 @@ host/helper
 host/install
 host/org.mmltk.dma.policy
 host/restore
+host/upgrade
 host/verify
 licenses/Linux
 licenses/NCCL
@@ -16,14 +18,16 @@ nccl_publication_check.cpp
 nccl_source.py
 nvme/Makefile
 nvme/nvme_vram.c
-nvme/nvme_vram_uapi.h
 nvme/nvme_vram_records.h
+nvme/nvme_vram_uapi.h
 package-files.txt
 patches/linux-file-dmabuf.patch
+patches/linux-stock-dmabuf.patch
 patches/nccl-distributed.patch
 patches/nccl-write-publication.patch
 patches/nvidia-build-compat.patch
 patches/nvidia-peer-dmabuf.patch
+prepare-stock
 provenance/nccl-source.sha256
 provenance/nvidia-payload-26.08.json
 sources.lock.json

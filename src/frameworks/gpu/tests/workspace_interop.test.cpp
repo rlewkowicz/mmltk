@@ -1,3 +1,4 @@
+#include "src/frameworks/gpu/tests/dma_test_fixture.h"
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/frameworks/gpu/image/image_product_pool.h"
 #include "src/frameworks/gpu/image/image_pixel_history.h"
@@ -1537,20 +1538,15 @@ TEST_CASE("Workspace layout rejects overflow and inconsistent subresource bounds
 }
 TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edits and final physical release", "[gpu][workspace][dma_edits][hardware]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable");
- DeviceDmaSession session;
- auto* pool = session.Find(0);
- REQUIRE(pool);
+ test_support::DmaPoolFixture dma;
+ auto* pool = &dma.pool;
  const auto& context = pool->context();
- context.Bind();
  const auto epoch = pool->BeginProducer();
  mmltk::testsupport::ScopedTestCleanup stop([&] { static_cast<void>(pool->WithdrawProducer(epoch)); });
  test_support::VulkanWorkspaceFixture allocation(0, 4U, 3U);
  auto layout = allocation.layout();
  layout.direct_sampling = true;
- auto workspace = ImageWorkspace::Create(context, layout);
- REQUIRE(workspace->QueueAllocation(allocation.Export()));
- workspace->Admit(workspace->identity(), layout.device_incarnation);
- context.Bind();
+ auto workspace = allocation.Admit(context, layout);
  const DmaRequest request{
   .key = {.generation = 17, .useful_bytes = 128},
   .view = {{SourceLayout::Packed, SourceChannels::Bgr, SourceElement::U8, 8, 4, 32}, 0, 128},

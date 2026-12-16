@@ -1105,6 +1105,7 @@ TEST_CASE("Compiled profiling preserves half-pixel bilinear BGR samples", "[mode
 }
 TEST_CASE("Live preprocessing matches prediction RGB tensors for pitched cropped images", "[model][rfdetr][prediction][gpu]") {
  namespace raster = mmltk::backend::imaging::raster;
+ // CLEANUP-IGNORE: The stream and Torch guard retain this test-local scope; the neighboring bilinear oracle has its own lifetime.
  const mmltk::testsupport::ScopedTestStream stream(0);
  const c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
  const auto command = reinterpret_cast<std::uintptr_t>(stream.get());
@@ -5306,6 +5307,12 @@ static void check_provider_inputs(std::optional<bool> backend) {
     REQUIRE(first_count);
     std::set<const std::int64_t*> counts{first_count};
     frame.output.count.Reset();
+    const auto check_reused_input = [](const runtime::AnalysisActivity& activity) {
+     CHECK(activity.input_allocations == 0);
+     CHECK(activity.input_binding_changes == 0);
+     CHECK(activity.control_allocations == 0);
+     CHECK(activity.control_registrations == 0);
+    };
     for (std::size_t slot = 1; slot <= additional.size(); ++slot) {
      CAPTURE(slot);
      auto& slot_output = additional[slot - 1].output;
@@ -5317,10 +5324,7 @@ static void check_provider_inputs(std::optional<bool> backend) {
      }
      REQUIRE(pipeline.CanPublish(image));
      REQUIRE(pipeline.Destination(0) == input.tensor.device_data);
-     CHECK(installed_slot.input_allocations == 0);
-     CHECK(installed_slot.input_binding_changes == 0);
-     CHECK(installed_slot.control_allocations == 0);
-     CHECK(installed_slot.control_registrations == 0);
+     check_reused_input(installed_slot);
      CHECK(installed_slot.selection_pools == 1);
      CHECK(installed_slot.count_registrations == 1);
      runtime::AnalysisActivity submitted;
@@ -5364,10 +5368,7 @@ static void check_provider_inputs(std::optional<bool> backend) {
      pipeline.SourceReady(image);
      REQUIRE(pipeline.Finish(output).valid());
     }
-    CHECK(replay.input_allocations == 0);
-    CHECK(replay.input_binding_changes == 0);
-    CHECK(replay.control_allocations == 0);
-    CHECK(replay.control_registrations == 0);
+    check_reused_input(replay);
     CHECK(replay.count_registrations == 0);
     CHECK(replay.selection_pools == 0);
     CHECK(replay.output_allocations == 0);

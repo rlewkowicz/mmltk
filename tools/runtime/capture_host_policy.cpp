@@ -24,6 +24,13 @@ namespace fs = std::filesystem;
 namespace sys = common::system;
 using sys::read_kernel_value;
 namespace {
+template <class Visit>
+void for_each_process(const fs::path& proc, Visit visit) {
+ for (const auto& process : fs::directory_iterator(proc)) {
+  const auto pid = process.path().filename().string();
+  if (!pid.empty() && pid.find_first_not_of("0123456789") == std::string::npos) visit(process, pid);
+ }
+}
 bool supported_card(const fs::path& usb) { return read_kernel_value(usb / "idVendor") == "0fd9" && read_kernel_value(usb / "idProduct") == "009b"; }
 std::vector<int> policy_cpus(const fs::path& control) {
  auto text = read_kernel_value(control);
@@ -115,9 +122,7 @@ public:
  static void check_open_nodes(const fs::path& proc, std::span<const dev_t> nodes) {
   // Admission preflight after both owners dropped their selection/queue
   // files. The kernel claim remains authoritative for raced or hidden fds.
-  for (const auto& process : fs::directory_iterator(proc)) {
-   const auto pid = process.path().filename().string();
-   if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
+  for_each_process(proc, [&](const fs::directory_entry& process, const std::string& pid) {
    std::error_code error;
    fs::directory_iterator fd(process.path() / "fd", error), end;
    while (!error && fd != end) {
@@ -126,7 +131,7 @@ public:
      throw std::system_error(EBUSY, std::generic_category(), "selected UVC video or metadata node still open by process " + pid);
     fd.increment(error);
    }
-  }
+  });
  }
  template <class Control, class Stream, class StillRegistered>
  void detach(Control control, Stream stream, StillRegistered old_video_still_registered) {
@@ -245,18 +250,16 @@ public:
   } catch (const std::exception& error) { std::cerr << "capture host policy restoration: " << error.what() << '\n'; }
  }
  static void check_irq_manager(const fs::path& proc) {
-  for (const auto& process : fs::directory_iterator(proc)) {
-   const auto pid = process.path().filename().string();
-   if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
+  for_each_process(proc, [&](const fs::directory_entry& process, const std::string& pid) {
    std::string name;
    try {
     name = read_kernel_value(process.path() / "comm");
    } catch (const std::system_error& error) {
-    if (error.code().value() == ENOENT || error.code().value() == ESRCH) continue;
+    if (error.code().value() == ENOENT || error.code().value() == ESRCH) return;
     throw;
    }
    if (name == "irqbalance") throw ToolError("host irqbalance process " + pid + " owns IRQ affinity; exclusive capture IRQ policy unavailable");
-  }
+  });
  }
  bool publish(auto write) noexcept { return controls.publish(write); }
  void apply(bool observe) {

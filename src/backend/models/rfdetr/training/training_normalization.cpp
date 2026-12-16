@@ -312,8 +312,7 @@ void TrainingNormalizationOwner::recalibrate(std::function_ref<void()> forward) 
   // Keep the originating exception. A failed window is terminal and its
   // collective owner retains physical custody through destruction.
   if (calibrating_) {
-   for (std::size_t i = 0; i < layers_.size(); ++i) layers_[i].module->options.momentum(momentum_[i]);
-   calibrating_ = false;
+   restore_momentum();
    if (!open_ && !windows_) try {
      install();
     } catch (...) {}
@@ -336,6 +335,9 @@ void TrainingNormalizationOwner::begin_recalibration() {
 void TrainingNormalizationOwner::finish_recalibration() {
  require_drained();
  if (!calibrating_) throw std::logic_error("missing BatchNorm recalibration");
+ restore_momentum();
+}
+void TrainingNormalizationOwner::restore_momentum() {
  for (std::size_t i = 0; i < layers_.size(); ++i) layers_[i].module->options.momentum(momentum_[i]);
  calibrating_ = false;
 }

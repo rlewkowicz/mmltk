@@ -8,6 +8,7 @@ namespace mmltk::frameworks::gpu {
 struct ImageStreamSettlement final {
  bool completion_reached = false;
  std::exception_ptr failure{};
+ void Join(const ImageStreamSettlement&) noexcept;
 };
 struct ImageStorageFootprint final {
  std::size_t device_bytes = 0U;

@@ -8,6 +8,7 @@
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/common/io/file_memory.h"
 #include <filesystem>
+#include <array>
 #include <memory>
 #include <span>
 #include <cstdint>
@@ -123,6 +124,9 @@ std::string compiled_bin_path(const FixtureSpec& spec);
 void create_keypoint_dataset(const FixtureSpec& spec);
 void create_synthetic_dataset(const FixtureSpec& spec);
 [[nodiscard]] CompilerConfig compiler_config(const FixtureSpec& spec);
+[[nodiscard]] CompileOutputOptions single_tensor_volume(const std::filesystem::path&);
+[[nodiscard]] std::array<CompiledSplitSource, 2> copied_train_val(const std::filesystem::path& train, const std::filesystem::path& validation);
+[[nodiscard]] CompilerConfig tensor_compiler_config(const FixtureSpec&, const std::filesystem::path& volume);
 void compile_existing_fixture(const FixtureSpec& spec);
 struct CocoFixtureImage {
  std::uint64_t id;

@@ -1,3 +1,4 @@
+#include "src/frameworks/gpu/tests/dma_test_fixture.h"
 #include "src/test_support/async_test_utils.hpp"
 #include <algorithm>
 #include <iostream>
@@ -101,14 +102,26 @@ void present_and_wait(PresentationSystem& presentation, TestPresentationWriterSt
  writer.SignalReadiness();
  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.revision == revision; }));
 }
+frameworks::gpu::DmaImageRead filled_image(frameworks::gpu::DeviceDmaPool& pool, const frameworks::gpu::DmaRequest& request, unsigned char value, std::size_t bytes) {
+ auto writer = pool.Reserve(request);
+ REQUIRE(writer);
+ const auto access = writer.Submit();
+ REQUIRE(cuMemsetD8(access.address, value, bytes) == CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ return {&pool, writer.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), access.address};
+}
+template <std::size_t N>
+void check_uniform_bytes(CUdeviceptr address, unsigned char value) {
+ std::array<unsigned char, N> bytes{};
+ REQUIRE(cuMemcpyDtoH(bytes.data(), address, bytes.size()) == CUDA_SUCCESS);
+ CHECK(std::ranges::all_of(bytes, [=](auto byte) { return byte == value; }));
+}
 TEST_CASE("Pixel history snapshots and restores exact overlapping capture generations", "[dma_edits][dma_fault][cuda]") {
  namespace gpu = frameworks::gpu;
  if (!has_cuda_device()) SKIP("CUDA unavailable");
- gpu::DeviceDmaSession session;
- auto* pool = session.Find(0);
- REQUIRE(pool);
+ gpu::test_support::DmaPoolFixture source;
+ auto* pool = &source.pool;
  const auto& context = pool->context();
- context.Bind();
  const auto epoch = pool->BeginProducer();
  testsupport::ScopedTestCleanup stop([&] { static_cast<void>(pool->WithdrawProducer(epoch)); });
  const gpu::DmaRequest request{
@@ -118,12 +131,7 @@ TEST_CASE("Pixel history snapshots and restores exact overlapping capture genera
   .producer = gpu::DmaProducer::Cuda,
   .producer_epoch = epoch
  };
- auto writer = pool->Reserve(request);
- REQUIRE(writer);
- const auto access = writer.Submit();
- REQUIRE(cuMemsetD8(access.address, 19, 4096) == CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
- gpu::DmaImageRead image{pool, writer.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), access.address};
+ auto image = filled_image(*pool, request, 19, 4096);
  auto original = image.lease.grant().ticket;
  const gpu::ImageRegion left{1, 1, 5, 4}, right{3, 2, 6, 3};
  using History = gpu::ImagePixelHistory;
@@ -206,9 +214,7 @@ TEST_CASE("Pixel history snapshots and restores exact overlapping capture genera
   CHECK(clean.grant().ticket != original);
   CHECK_FALSE(pool->Acquire(image.lease.grant().ticket));
   auto read = clean.Submit();
-  std::array<std::uint8_t, 384> pixels{};
-  REQUIRE(cuMemcpyDtoH(pixels.data(), read.address, pixels.size()) == CUDA_SUCCESS);
-  CHECK(std::ranges::all_of(pixels, [](auto byte) { return byte == 19; }));
+  check_uniform_bytes<384>(read.address, 19);
   clean.Complete({.original = true, .visible = true, .valid_payload = true});
  }
  CHECK_FALSE(pool->Acquire(original));
@@ -246,9 +252,7 @@ TEST_CASE("Pixel history snapshots and restores exact overlapping capture genera
  REQUIRE(restored);
  CHECK(restored.grant().ticket == image.lease.grant().ticket);
  CHECK(restored.grant().ticket != original);
- std::array<unsigned char, 4096> clean{};
- REQUIRE(cuMemcpyDtoH(clean.data(), image.address, clean.size()) == CUDA_SUCCESS);
- CHECK(std::ranges::all_of(clean, [](auto byte) { return byte == 19; }));
+ check_uniform_bytes<4096>(image.address, 19);
  CHECK_FALSE(history.Reset());
  CHECK(history.reserved_bytes() == 4096);
  patch.reset();
@@ -259,12 +263,7 @@ TEST_CASE("Pixel history snapshots and restores exact overlapping capture genera
  larger.key.useful_bytes = 512U * 1024U;
  larger.padded_bytes = larger.key.useful_bytes;
  larger.view = {{gpu::SourceLayout::Packed, gpu::SourceChannels::Bgr, gpu::SourceElement::U8, 512, 340, 1536}, 0, 512U * 1024U};
- auto next = pool->Reserve(larger);
- REQUIRE(next);
- const auto target = next.Submit();
- REQUIRE(cuMemsetD8(target.address, 31, larger.padded_bytes) == CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
- gpu::DmaImageRead large{pool, next.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), target.address};
+ auto large = filled_image(*pool, larger, 31, larger.padded_bytes);
  REQUIRE(history.Begin(large, left));
  REQUIRE(history.Finish(large, paint(73)));
  CHECK(history.reserved_bytes() == 512U * 1024U);
@@ -322,12 +321,7 @@ TEST_CASE("Independent raster and history parity across repeated source edits", 
   .producer = gpu::DmaProducer::Cuda,
   .producer_epoch = epoch
  };
- auto writer = pool->Reserve(request);
- REQUIRE(writer);
- const auto access = writer.Submit();
- REQUIRE(cuMemsetD8(access.address, 19, bytes) == CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
- gpu::DmaImageRead image{pool.get(), writer.PublishAndRead({.original = true, .visible = true, .valid_payload = true}), access.address};
+ auto image = filled_image(*pool, request, 19, bytes);
  using Surface = std::array<std::uint8_t, output_bytes>;
  auto overlay = testsupport::allocate_cuda_test_object<Surface>();
  auto output = testsupport::allocate_cuda_test_object<Surface>();

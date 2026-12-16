@@ -23,37 +23,48 @@ json sources(const fs::path& root) {
  return lock;
 }
 json candidate(const fs::path& root, bool preflight) {
- const auto lock = sources(root);
+ const nlohmann::json lock = sources(root);
  json result{{"qualified", false}, {"raw_admitted", false}, {"prerequisites", json::array()}, {"enrolled", false}};
- if (preflight) {
+ const auto current = root / "build/gpu-dma/current";
+ fs::path path;
+ nlohmann::json record;
+ if (fs::is_regular_file(current)) {
+  const auto directory = trim(read_text(current));
+  if (!std::regex_match(directory, std::regex("[0-9a-f]{64}"))) throw ToolError("invalid GPU DMA package directory");
+  path = current.parent_path() / directory / "manifest.json";
+  record = read_json(path);
+ }
+ const bool stock_build = record.contains("stock");
+ if (preflight && !stock_build) {
   FileHasher hash;
   for (const auto& [name, digest] : lock.at("prerequisites").items()) {
    if (!fs::is_regular_file(name) || digest != hash(name)) throw ToolError("missing or different GPU DMA prerequisite: " + name);
    result["prerequisites"].push_back(name);
   }
  }
- const auto current = root / "build/gpu-dma/current";
- if (fs::is_regular_file(current)) {
-  const auto directory = trim(read_text(current));
-  if (!std::regex_match(directory, std::regex("[0-9a-f]{64}"))) throw ToolError("invalid GPU DMA package directory");
-  const auto path = current.parent_path() / directory / "manifest.json";
-  const auto record = read_json(path);
+ if (!path.empty()) {
   FileHasher hash;
   for (const auto& [name, expected] : record.at("sources").items()) {
    if (name == "development" || name == "builder") continue;
+   if (name == "stock") {
+    if (!stock_build || expected != hash(path.parent_path() / "stock.json")) throw ToolError("changed Fedora stock build inputs");
+    continue;
+   }
    const fs::path relative(name);
    if (relative.is_absolute() || std::find(relative.begin(), relative.end(), fs::path("..")) != relative.end() || expected != hash(root / "platform/gpu-dma" / relative))
     throw ToolError("stale GPU DMA package source: " + name);
   }
   std::istringstream inventory(read_text(root / "platform/gpu-dma/package-files.txt"));
-  std::size_t count = 2;
+  std::size_t count = stock_build ? 3 : 2;
   for (std::string file; std::getline(inventory, file); ++count)
    if (!record.at("sources").contains(file)) throw ToolError("missing DMA source " + file);
   if (count != record.at("sources").size() || !record.at("sources").contains("builder") || !record.at("sources").contains("development")) throw ToolError("incomplete DMA source inventory");
   const auto& nccl = record.at("nccl");
-  if (nccl.at("patch") != lock.at("input_sha256").at("platform/gpu-dma/patches/nccl-distributed.patch") || nccl.at("sources") != lock.at("distributed_sha256") ||
-      nccl.at("sha256") == nccl.at("donor").at("sha256") || nccl != read_json(path.parent_path() / "development.json").at("nccl"))
-   throw ToolError("stale distributed NCCL selection");
+  if (nccl.at("patch") != lock.at("input_sha256").at("platform/gpu-dma/patches/nccl-distributed.patch")) throw ToolError("stale distributed NCCL patch identity");
+  if (nccl.at("sources") != lock.at("distributed_sha256")) throw ToolError("stale distributed NCCL source identities");
+  if (nccl.at("sha256") == nccl.at("donor").at("sha256")) throw ToolError("distributed NCCL still selects the donor library");
+  const nlohmann::json development = read_json(path.parent_path() / "development.json");
+  if (nccl != development.at("nccl")) throw ToolError("distributed NCCL differs from the development payload");
   result["nccl"] = nccl;
   result["manifest_sha256"] = hash(path);
  }
@@ -68,13 +79,14 @@ bool usb_supervision_available() {
   if (::lstat(path.c_str(), &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0022) || fs::canonical(path) != path) return false;
  }
  if (!fs::is_character_file(USB_VRAM_NODE)) return false;
- const auto receipt = read_json(live);
+ const nlohmann::json receipt = read_json(live);
  const auto enrolled = trim(read_text(marker));
  if (receipt.at("action") != "verify" || receipt.at("boot") != trim(read_text("/proc/sys/kernel/random/boot_id")) || receipt.at("package") != enrolled || FileHasher{}(manifest) != enrolled ||
      !receipt.at("producers").contains("usb_vram"))
   return false;
  const auto& producer = receipt.at("producers").at("usb_vram");
- return producer.at("abi") == USB_VRAM_ABI && producer == read_json(manifest).at("producers").at("usb_vram") && producer.at("note") == FileHasher{}("/sys/module/usb_vram/notes/.note.gnu.build-id");
+ const nlohmann::json installed = read_json(manifest);
+ return producer.at("abi") == USB_VRAM_ABI && producer == installed.at("producers").at("usb_vram") && producer.at("note") == FileHasher{}("/sys/module/usb_vram/notes/.note.gnu.build-id");
 }
 json request(Action action, const fs::path& root, std::function<int()> fixture = {}) {
  const auto base = fs::path("/var/lib/mmltk-dma");

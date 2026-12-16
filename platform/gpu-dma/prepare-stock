@@ -1,0 +1,119 @@
+#!/usr/bin/python3 -I
+"""Prepare the signed Fedora source RPM inside the wrapper's build container."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+INPUT = Path("/maintenance")
+OUTPUT = Path("/output")
+request = json.loads((INPUT / "request.json").read_text())
+lock = json.loads(Path("/source/sources.lock.json").read_text())
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run(*args, cwd=None, capture=False):
+    result = subprocess.run(args, cwd=cwd, check=True, text=True,
+                            stdout=subprocess.PIPE if capture else None, timeout=1800)
+    return result.stdout.strip() if capture else None
+
+
+def unpack(rpm, destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.Popen(["rpm2cpio", str(rpm)], stdout=subprocess.PIPE)
+    try:
+        subprocess.run(["cpio", "-idm", "--quiet", "--no-absolute-filenames"], cwd=destination,
+                       stdin=archive.stdout, check=True, timeout=300)
+    finally:
+        archive.stdout.close()
+    if archive.wait(timeout=30):
+        raise RuntimeError("RPM extraction failed")
+
+
+identity = digest(INPUT / "request.json")
+target = OUTPUT / ("stock-" + identity)
+if not target.exists():
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as temporary:
+        work = Path(temporary)
+        for name, expected in request["inputs"].items():
+            if digest(INPUT / name) != expected:
+                raise RuntimeError("changed signed stock input: " + name)
+        top = work / "rpmbuild"
+        sources = top / "SOURCES"
+        unpack(INPUT / request["kernel"]["srpm_file"], sources)
+        for name in ("BUILD", "BUILDROOT", "RPMS", "SRPMS", "SPECS"):
+            (top / name).mkdir()
+        spec = sources / "kernel.spec"
+        shutil.move(spec, top / "SPECS/kernel.spec")
+        run("rpmbuild", "-bp", "--nodeps", "--define", "_tmppath /tmp", "--define", "_topdir " + str(top),
+            "--target", request["architecture"], str(top / "SPECS/kernel.spec"))
+        trees = [path.parent for path in (top / "BUILD").rglob("Makefile")
+                 if (path.parent / "init/Kconfig").is_file() and
+                 (path.parent / "include/linux/fs.h").is_file()]
+        if len(trees) != 1:
+            raise RuntimeError("Fedora source preparation did not produce exactly one Linux tree")
+        stage = work / "stage"
+        stage.mkdir()
+        dma = lock["sources"]["linux-dmabuf"]
+        checkout = OUTPUT / ("linux-dmabuf-" + dma["commit"])
+        if not (checkout / ".git").is_dir():
+            run("git", "init", "-q", checkout)
+            run("git", "-C", checkout, "fetch", "--depth=1", "--no-tags", dma["url"], dma["commit"])
+            run("git", "-C", checkout, "checkout", "--detach", dma["commit"])
+        run("git", "-C", checkout, "fetch", "--depth=1", "--no-tags", dma["base_url"], dma["base_commit"])
+        if run("git", "-C", checkout, "rev-parse", "HEAD", capture=True) != dma["commit"]:
+            raise RuntimeError("DMA source checkout changed")
+        delta = subprocess.run(["git", "-C", str(checkout), "diff", "--binary", dma["base_commit"], dma["commit"], "--"],
+                               check=True, stdout=subprocess.PIPE, timeout=120).stdout
+        if not delta:
+            raise RuntimeError("DMA source series is empty")
+        (stage / "dma.patch").write_bytes(delta)
+        run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf",
+            stage / "linux.tar.gz", "--exclude=.git", "-C", trees[0], ".")
+        unpack(INPUT / request["kernel"]["core_file"], work / "core")
+        configs = [path for path in (work / "core").rglob("config-" + request["kernel"]["release"])]
+        if not configs:
+            configs = [path for base in ("lib", "usr/lib")
+                       for path in (work / "core" / base).glob("modules/*/config")]
+        if len(configs) != 1:
+            raise RuntimeError("stock kernel package lacks its exact configuration")
+        shutil.copyfile(configs[0], stage / "config")
+        unpack(INPUT / request["driver"]["source_file"], work / "driver")
+        archives = list((work / "driver").rglob("*.tar.xz"))
+        if len(archives) != 1:
+            raise RuntimeError("NVIDIA source RPM payload is ambiguous")
+        shutil.copyfile(archives[0], stage / "nvidia.tar.xz")
+        unpack(INPUT / request["driver"]["userspace_file"], work / "userspace")
+        licenses = list((work / "userspace").rglob("LICENSE"))
+        if len(licenses) == 1:
+            shutil.copyfile(licenses[0], stage / "NVIDIA-LICENSE")
+        unpack(INPUT / request["driver"]["akmod_file"], work / "akmod")
+        source_rpms = list((work / "akmod").rglob("*.src.rpm"))
+        if len(source_rpms) != 1:
+            raise RuntimeError("NVIDIA akmod source is ambiguous")
+        kmod_top = work / "kmod"
+        kmod_top.mkdir()
+        releases = sorted({request["kernel"]["release"], request["recovery"]["release"]})
+        run("rpmbuild", "--rebuild", "--nodeps", "--define", "_tmppath /tmp", "--define", "_topdir " + str(kmod_top),
+            "--define", "kernels " + " ".join(releases),
+            "--define", "_smp_mflags -j" + str(os.cpu_count() or 1),
+            "--target", request["architecture"], source_rpms[0])
+        modules = [path for path in (kmod_top / "RPMS").rglob("kmod-nvidia-*.rpm")
+                   if "debuginfo" not in path.name and "debugsource" not in path.name]
+        if len(modules) != len(releases):
+            raise RuntimeError("stock NVIDIA module package is ambiguous")
+        (stage / "stock-kmods").mkdir()
+        for path in modules:
+            shutil.copyfile(path, stage / "stock-kmods" / path.name)
+        record = dict(request=request, request_sha256=identity, recipe_sha256=digest(Path(__file__)),
+                      files={str(path.relative_to(stage)): digest(path) for path in stage.rglob("*") if path.is_file()})
+        (stage / "prepared.json").write_text(json.dumps(record, sort_keys=True) + "\n")
+        stage.rename(target)
+print(json.dumps({"stock_source": str(target), "request_sha256": identity}))

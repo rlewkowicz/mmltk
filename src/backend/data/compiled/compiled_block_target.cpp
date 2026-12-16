@@ -243,6 +243,7 @@ BlockTarget BlockTarget::open(const fs::path& path, CompileBackend backend, cons
  return opened;
 }
 void BlockTarget::read(std::uint64_t offset, std::span<std::uint8_t> bytes, common::concurrency::CancellationObservation stop) const {
+ // CLEANUP-IGNORE: Read and write use different const-qualified transfer overloads and different file operations; only their boundary checks match.
  (void)extent_end(offset, bytes.size(), member_.bytes);
  if (raw())
   transfer(descriptor(), offset, bytes, stop);

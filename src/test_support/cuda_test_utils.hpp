@@ -14,6 +14,12 @@ template <class T>
  auto release = [](T* value) { static_cast<void>(cudaFree(value)); };
  return std::unique_ptr<T, decltype(release)>(device, release);
 }
+template <class T>
+[[nodiscard]] auto allocate_zeroed_cuda_test_object(cudaStream_t stream) {
+ auto object = allocate_cuda_test_object<T>();
+ REQUIRE(cudaMemsetAsync(object.get(), 0, sizeof(T), stream) == cudaSuccess);
+ return object;
+}
 class ScopedTestStream final {
 public:
  explicit ScopedTestStream(int device = -1) {

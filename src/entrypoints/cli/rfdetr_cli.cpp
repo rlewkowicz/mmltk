@@ -330,6 +330,7 @@ public:
    };
    while (remaining) {
     const auto timeout = deadline ? std::max(0, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count())) : -1;
+    // CLEANUP-IGNORE: EINTR returns to this worker-group deadline loop; the tool child loop owns different cancellation and reaping.
     const int ready = ::poll(events.data(), events.size(), timeout);
     if (ready < 0 && errno == EINTR) continue;
     if (ready < 0) throw std::system_error(errno, std::generic_category(), "observe training workers");

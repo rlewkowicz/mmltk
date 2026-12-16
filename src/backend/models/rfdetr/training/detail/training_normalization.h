@@ -48,6 +48,7 @@ private:
  [[nodiscard]] bool local_statistics() const noexcept { return banks_.card_scope && !calibrating_; }
  void require_drained() const;
  void refresh_active();
+ void restore_momentum();
  std::vector<BatchNormLayer> layers_;
  std::vector<std::size_t> active_;
  DistributedContext group_;

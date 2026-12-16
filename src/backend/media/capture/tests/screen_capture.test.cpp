@@ -223,8 +223,9 @@ TEST_CASE("Negotiation preserves the first rejected import across a second uncon
 TEST_CASE("Screen consumers wait for the producer to select its DMA modifier") {
  // This negotiation fixture supplies stand-in descriptors; GPU imports belong
  // to the transfer suite. Only the format-selection handshake is exercised.
- ScreenCaptureFixture fixture({.pattern = {.width = 16, .height = 12, .offers = FixtureFormats::NegotiationOnly, .select_modifier = true}});
- ObservedScreen source(fixture, {{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID}, {DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_INVALID}});
+ NegotiatingScreen screen;
+ auto& source = screen.source;
+ auto& fixture = screen.fixture;
  const auto first = source.frame();
  REQUIRE(first.frame().storage == ScreenStorage::DmaBuf);
  CHECK(first.frame().format.modifier == DRM_FORMAT_MOD_INVALID);

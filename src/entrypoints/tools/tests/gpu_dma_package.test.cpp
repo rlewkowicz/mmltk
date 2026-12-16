@@ -16,6 +16,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/utsname.h>
 namespace {
 namespace io = mmltk::common::io;
@@ -38,6 +39,18 @@ std::string scalar(const fs::path& file) {
  std::string result;
  REQUIRE(static_cast<bool>(input >> result));
  return result;
+}
+std::string isolated_host_script(std::string_view body) {
+ return std::string(R"(
+def isolate_host_paths(root):
+    from pathlib import Path
+    global BASE, LIVE, ARMING, CHECKING, IDENTITY
+    BASE = Path(root)
+    LIVE = BASE / "run"
+    ARMING = BASE / "arming.json"
+    CHECKING = BASE / "checking.json"
+    IDENTITY = "test"
+)") + std::string(body);
 }
 TEST_CASE("DMA package source, donor and setup inventory remain coherent", "[dma_package]") {
  auto directory = checkout() / "platform/gpu-dma";
@@ -92,9 +105,51 @@ for bad in ({}, dict(stock, next_entry='other'), {'saved_entry':'trial'}):
  REQUIRE(result.exit_code == 0);
  CHECK(Json::parse(result.stdout_text) == Json::parse(R"([["desktop",true],["desktop",false]])"));
 }
-TEST_CASE("DMA transactions recover only their own files, replies and boot", "[dma_package]") {
+TEST_CASE("DMA exporter targets match physical GPUs before boot selection", "[dma_package]") {
  auto result = mmltk::testsupport::run_subprocess_capture_output(
   {"python3", "-I", "-c", R"(
+import sys, tempfile
+from pathlib import Path
+for file in ("check", "verify"):
+    exec((Path(sys.argv[1]) / file).read_text())
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    pci, driver = root / "pci", root / "nvidia"
+    targets = ["0000:01:00.0", "0000:08:00.0"]
+    manifest = dict(driver=dict(pci=targets))
+    for index, target in enumerate(targets):
+        (pci / target).mkdir(parents=True)
+        (driver / target).mkdir(parents=True)
+        (pci / target / "vendor").write_text("0x10de\n")
+        (pci / target / "class").write_text("0x030000\n")
+        (driver / target / "information").write_text("GPU UUID: GPU-" + str(index) + "\n")
+    assert verify_gpu_targets(manifest, pci, driver) == dict(zip(targets, ["GPU-0", "GPU-1"]))
+    def refuses(candidate):
+        try:
+            verify_gpu_targets(candidate, pci, driver)
+        except RuntimeError:
+            return
+        raise AssertionError("unmatched GPU inventory was accepted")
+    refuses(dict(driver=dict(pci=targets + [targets[0]])))
+    refuses(dict(driver=dict(pci=["0000:09:00.0"])))
+    (pci / targets[1] / "vendor").write_text("0x144d\n")
+    (pci / targets[1] / "class").write_text("0x010802\n")
+    refuses(manifest)
+    (pci / targets[1] / "vendor").write_text("0x10de\n")
+    (pci / targets[1] / "class").write_text("0x030200\n")
+    information = driver / targets[1] / "information"
+    information.write_text("GPU UUID: GPU-0\n")
+    refuses(manifest)
+    information.unlink()
+    refuses(manifest)
+)",
+   (checkout() / "platform/gpu-dma/host").string()});
+ INFO(result.output_text);
+ REQUIRE(result.exit_code == 0);
+}
+TEST_CASE("DMA transactions recover only their own files, replies and boot", "[dma_package]") {
+ auto result = mmltk::testsupport::run_subprocess_capture_output(
+  {"python3", "-I", "-c", isolated_host_script(R"(
 import sys, socket
 from pathlib import Path
 for file in ("check", "verify", "restore"):
@@ -107,11 +162,7 @@ def refuses(fn, reason=None):
         return
     raise AssertionError("unexpected acceptance")
 with tempfile.TemporaryDirectory() as tmp:
-    BASE = Path(tmp)
-    LIVE = BASE / "run"
-    ARMING = BASE / "arming.json"
-    CHECKING = BASE / "checking.json"
-    IDENTITY = "test"
+    isolate_host_paths(tmp)
     TRIAL_ENTRY = BASE / "entry"
     # Isolated suite directory may belong to the container's non-root user.
     original = trusted
@@ -187,6 +238,7 @@ with tempfile.TemporaryDirectory() as tmp:
                   f"initrd /initramfs-{release}.img $tuned_initrd\n"
                   "options root=UUID=abc ro rootflags=subvol=root quiet $tuned_params\n")
     bls.write_text(stock_text)
+    stock_package = lambda value: ("0", value["release"].split("-")[0], "200.fc44")
     state = stock()
     assert state["options"] == "root=UUID=abc ro rootflags=subvol=root quiet"
     assert len(state["files"]) == 3 and state["files"][str(bls)] == digest(bls)
@@ -197,13 +249,14 @@ with tempfile.TemporaryDirectory() as tmp:
         refuses(stock, "unsupported nonempty")
         fields[key] = ""
     fields["saved_entry"] = saved + "-storage-recovery"
-    refuses(stock, "machine's stock kernel")
+    assert stock() == state
+    refuses(lambda: stock_entry(fields["saved_entry"]), "ordinary Fedora stock release")
     fields["saved_entry"] = saved
     for value in ("$unknown","optimize_storage_recovery=1","optimize_dma_test=1","gpu_unlock.targets=1"):
         bls.write_text(stock_text.replace("$tuned_params", value))
         refuses(stock)
     bls.write_text(stock_text.replace("$tuned_initrd","/second.img"))
-    refuses(stock,"pinned stock image")
+    refuses(stock,"matching stock image")
     bls.write_text(stock_text)
     assert stock() == state
     trial_boot = lambda: False
@@ -337,7 +390,7 @@ with tempfile.TemporaryDirectory() as tmp:
     refuses(lambda: application_identity(os.getpid(), staged))
     # Exercise the actual receipt, confirmation and recovery functions in
     # temporary custody. Only the physical host inventory is substituted.
-    verify_boot, identify = verify, application_identity
+    verify_operation, identify = verify, application_identity
     verify = lambda prior: prior
     application_identity = lambda pid, current: ("1"*64, "2"*64)
     staged.update(selection="selected",driver="driver",devices={"pci":dict(uuid="gpu",bar_start=1,bar_bytes=2,domain="none")},
@@ -402,7 +455,7 @@ with tempfile.TemporaryDirectory() as tmp:
         recover_capture()
         assert not marker.exists() and not proof.exists() and (LIVE/"desktop.json").read_bytes()==independent
         assert verified_trial()=="trial"
-    verify,application_identity = verify_boot,identify
+    verify,application_identity = verify_operation,identify
     for route in ("desktop", "usb"):
         publish(LIVE/(route+".json"), "{}")
     revoke()
@@ -424,6 +477,219 @@ with tempfile.TemporaryDirectory() as tmp:
     assert checked["restored"] and not checked["reboot_required"]
     trial_boot = lambda: True
     assert restore()["reboot_required"] and inspection(True)["reboot_required"]
+)"),
+   (checkout() / "platform/gpu-dma/host").string()});
+ INFO(result.output_text);
+ REQUIRE(result.exit_code == 0);
+}
+TEST_CASE("kernel maintenance selects complete stock entries and persists recoverable boot ownership", "[dma_package]") {
+ auto result = mmltk::testsupport::run_subprocess_capture_output(
+  {"python3", "-I", "-c", isolated_host_script(R"(
+import sys
+from pathlib import Path
+for file in ("check", "verify", "install", "restore"):
+    exec((Path(sys.argv[1]) / file).read_text())
+with tempfile.TemporaryDirectory() as tmp:
+    isolate_host_paths(tmp)
+    BOOT_ROOT = BASE / "boot"
+    BLS = BOOT_ROOT / "loader/entries"
+    BLS.mkdir(parents=True)
+    MACHINE_ID = BASE / "machine-id"
+    MACHINE_ID.write_text("b" * 32)
+    TRIAL_ENTRY = BLS / (TRIAL + ".conf")
+    trusted = lambda path: path.lstat()
+    stock_package = lambda value: ("0", value["release"].split("-")[0], "200.fc44")
+    fields = {"saved_entry":TRIAL}
+    selection = lambda: fields.copy()
+    def ordinary(version):
+        release = version + "-200.fc44.x86_64"
+        entry = MACHINE_ID.read_text() + "-" + release
+        (BLS / (entry + ".conf")).write_text(f"version {release}\nlinux /vmlinuz-{release}\ninitrd /initramfs-{release}.img\noptions root=UUID=test ro rootflags=subvol=root\n")
+        for name in ("vmlinuz-" + release, "initramfs-" + release + ".img"):
+            (BOOT_ROOT / name).write_text(name)
+        return stock_entry(entry)
+    older, newer = ordinary("7.3.9"), ordinary("7.3.10")
+    assert latest_stock()[0] == newer
+    broken = ordinary("7.3.11")
+    (BOOT_ROOT / ("initramfs-" + broken["release"] + ".img")).unlink()
+    (BLS / (newer["entry"] + "-dma-test.conf")).write_text("diagnostic")
+    selected, rejected = latest_stock()
+    assert selected == newer and len(rejected) == 2
+    TRIAL_ENTRY.write_text("candidate")
+    receipt("install-started",stock=newer,paths=[str(TRIAL_ENTRY)],owned={str(TRIAL_ENTRY):fingerprint(TRIAL_ENTRY)})
+    verify_files = lambda: {}
+    trial_boot = lambda: False
+    def command(*args, **kwargs):
+        assert args[0] == "grub2-set-default"
+        fields["saved_entry"] = args[1]
+        return ""
+    run = command
+    activate_default(older)
+    nonce = read_receipt("default")["nonce"]
+    assert fields["saved_entry"] == TRIAL and not (BASE / "default-pending.json").exists()
+    assert not (LIVE / "verified.json").exists()
+    trial_boot = lambda: True
+    BOOT = "first-custom-boot"
+    assert current_trial()["nonce"] == nonce and read_receipt("active")["boot"] == BOOT
+    publish(LIVE / "verified.json", "{}")
+    BOOT = "second-custom-boot"
+    assert current_trial()["nonce"] == nonce and read_receipt("active")["boot"] == BOOT
+    assert not (LIVE / "verified.json").exists()
+    verify_boot = lambda manifest: None
+    recover()
+    assert read_receipt("boot-health")["runtime_qualified"] is False
+    assert not (BASE / "verify.json").exists() and fields["saved_entry"] == TRIAL
+    fields["next_entry"] = "foreign"
+    try:
+        restore_selection()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("foreign one-shot was overwritten")
+    assert fields["next_entry"] == "foreign"
+    fields.pop("next_entry")
+    assert restore_selection() == older and fields["saved_entry"] == older["entry"]
+    (BASE / "default.json").unlink()
+    def fail_selection(*args, **kwargs):
+        if args == ("grub2-set-default", TRIAL):
+            raise RuntimeError("controlled default failure")
+        return command(*args, **kwargs)
+    run = fail_selection
+    try:
+        activate_default(older)
+    except RuntimeError as error:
+        assert "controlled default failure" in str(error)
+    else:
+        raise AssertionError("failed activation was accepted")
+    assert fields["saved_entry"] == older["entry"] and (BASE / "default-pending.json").exists()
+)"),
+   (checkout() / "platform/gpu-dma/host").string()});
+ INFO(result.output_text);
+ REQUIRE(result.exit_code == 0);
+}
+TEST_CASE("kernel maintenance retains two boot choices and recovers interrupted copies", "[dma_package]") {
+ auto result = mmltk::testsupport::run_subprocess_capture_output(
+  {"python3", "-I", "-c", R"(
+import hashlib, json, os, runpy, sys, tempfile
+from pathlib import Path
+scope = runpy.run_path(str(Path(sys.argv[1]) / "upgrade"))
+state = scope["prune_boot"].__globals__
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    boot = base / "boot"
+    bls = boot / "loader/entries"
+    bls.mkdir(parents=True)
+    machine = base / "machine-id"
+    machine.write_text("c" * 32)
+    state.update(BASE=base / "state", MAINTENANCE=base / "state/maintenance", BOOT_ROOT=boot,
+                 BLS=bls, MACHINE_ID=machine, TRIAL_ENTRY=bls / "mmltk-dma.conf")
+    state["trusted"] = lambda path: path.lstat()
+    stable = "7.3.9-200.fc44.x86_64"
+    candidate = "7.3.9-200.fc44.mmltk.test.x86_64"
+    entry = machine.read_text() + "-" + stable
+    state["selection"] = lambda: dict(saved_entry=entry)
+    (bls / (entry + ".conf")).write_text("stable")
+    (bls / "mmltk-dma.conf").write_text("version " + candidate + "\n")
+    obsolete = [boot / "vmlinuz-7.3.6-200.fc44.x86_64", boot / "initramfs-0-rescue-test.img",
+                boot / "tmpabcdefgh", bls / (machine.read_text() + "-0-rescue.conf")]
+    for path in obsolete:
+        path.write_bytes(path.name.encode())
+    for release in (stable, candidate):
+        (boot / ("vmlinuz-" + release)).write_text(release)
+    (boot / "notes.txt").write_text("retained")
+    archived = state["prune_boot"](dict(release=stable, entry=entry))
+    assert len(archived) == len(obsolete) and all(not path.exists() for path in obsolete)
+    assert {path.stem for path in bls.glob("*.conf")} == {entry, "mmltk-dma"}
+    assert (boot / "notes.txt").read_text() == "retained"
+    for record in archived:
+        assert hashlib.sha256(Path(record["backup"]).read_bytes()).hexdigest() == record["sha256"]
+    assert state["prune_boot"](dict(release=stable, entry=entry)) == []
+    source = boot / ("vmlinuz-" + stable)
+    copied = base / "copied"
+    checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+    state["copy_verified"](source, copied, checksum)
+    inode = copied.stat().st_ino
+    state["copy_verified"](source, copied, checksum)
+    assert copied.stat().st_ino == inode
+    before = set(base.iterdir())
+    original = state["shutil"].copyfileobj
+    def no_space(incoming, outgoing):
+        outgoing.write(b"partial")
+        raise OSError(28, "controlled full filesystem")
+    state["shutil"].copyfileobj = no_space
+    try:
+        state["copy_verified"](source, base / "failed", checksum)
+    except OSError as error:
+        assert error.errno == 28
+    else:
+        raise AssertionError("incomplete copy was accepted")
+    finally:
+        state["shutil"].copyfileobj = original
+    assert set(base.iterdir()) == before
+    def consuming_transaction(*args, **kwargs):
+        assert args[0] == "dnf5" and "--setopt=keepcache=1" in args
+        for name in args[args.index("install") + 1:]:
+            Path(name).unlink()
+    state["maintenance_command"] = consuming_transaction
+    state["install_updates"]([source])
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == checksum
+    kmods = base / "stock-kmods"
+    kmods.mkdir()
+    older = "7.3.6-200.fc44.x86_64"
+    for release in (older, stable):
+        (kmods / ("kmod-nvidia-" + release + ".rpm")).touch()
+    installed = [older]
+    original_run = state["run"]
+    state["run"] = lambda *args, **kwargs: "\n".join(installed) if args[-1] == "kernel-core" else Path(args[-1]).stem
+    request = dict(kernel=dict(release=stable))
+    assert len(state["stock_kmods"](base, request)) == 2
+    installed[:] = [stable]
+    assert state["stock_kmods"](base, request) == [kmods / ("kmod-nvidia-" + stable + ".rpm")]
+    state["run"] = original_run
+    downloaded = base / "same-version.rpm"
+    downloaded.write_bytes(b"another repository signature")
+    state["stable_options"] = lambda: []
+    locations = []
+    def repository_download(*args, **kwargs):
+        if args[0] == "dnf5":
+            return "http://insecure/package\nhttps://first/package\nhttps://original/package\n"
+        assert args[0] == "curl" and "=https" in args
+        locations.append(args[-1])
+        downloaded.write_bytes(source.read_bytes() if args[-1] == "https://original/package" else b"other bytes")
+        return ""
+    state["maintenance_command"] = repository_download
+    state["recover_rpm_identity"](downloaded, checksum)
+    assert downloaded.read_bytes() == source.read_bytes()
+    assert locations == ["https://first/package", "https://original/package"]
+    locations.clear()
+    state["recover_rpm_identity"](downloaded, checksum)
+    assert not locations
+    try:
+        state["recover_rpm_identity"](downloaded, "0" * 64)
+    except RuntimeError as error:
+        assert "original package bytes unavailable" in str(error)
+    else:
+        raise AssertionError("different package bytes were accepted")
+    backup = base / "original-entry"
+    backup.write_text("title Fedora\noptions root=UUID=test ro rootflags=subvol=root\n")
+    expected_entry = "title Fedora (mmltk recovery)\noptions root=UUID=test ro rootflags=subvolid=123\n"
+    recovery_entry = bls / "recovered.conf"
+    recovery_entry.write_text("replaced during package update")
+    original_image = base / "original-image"
+    original_image.write_text("verified image")
+    restored_image = boot / "restore-image"
+    restored_image.write_text("partial")
+    record = dict(entry="recovered", original=dict(options="root=UUID=test ro rootflags=subvol=root"), subvolume="123",
+                  entry_sha256=hashlib.sha256(expected_entry.encode()).hexdigest(), boot_files={
+                    str(recovery_entry):dict(path=str(backup), sha256=hashlib.sha256(backup.read_bytes()).hexdigest()),
+                    str(restored_image):dict(path=str(original_image), sha256=hashlib.sha256(original_image.read_bytes()).hexdigest())})
+    state["check_recovery"] = lambda value: None
+    state["run"] = lambda *args, **kwargs: ""
+    state["restore_recovery_images"](record)
+    assert recovery_entry.read_text() == expected_entry and restored_image.read_bytes() == original_image.read_bytes()
+    ready = state["MAINTENANCE"] / "ready.json"
+    ready.write_text(json.dumps(dict(kernel=os.uname().release, reboot_required=True)))
+    assert state["read_ready"]()["reboot_required"] is False
 )",
    (checkout() / "platform/gpu-dma/host").string()});
  INFO(result.output_text);
@@ -438,14 +704,22 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
  const auto manifest = read(installed / "manifest.json");
  const auto lock = read(installed / "sources.lock.json");
  REQUIRE(manifest.at("schema") == 1);
- REQUIRE(manifest.at("driver") == lock.at("sources").at("exporter"));
+ if (manifest.contains("stock")) {
+  CHECK(manifest.at("driver").at("version") == manifest.at("stock").at("driver").at("version"));
+  CHECK(manifest.at("driver").at("pci") == lock.at("sources").at("exporter").at("pci"));
+ } else {
+  REQUIRE(manifest.at("driver") == lock.at("sources").at("exporter"));
+ }
  REQUIRE(manifest.at("driver").at("abi") == 1);
  for (const auto& [file, expected] : manifest.at("files").items()) {
   INFO(file);
   REQUIRE(expected == digest(installed / file));
  }
  for (const auto& [name, expected] : manifest.at("sources").items()) {
-  if (name != "development" && name != "builder") CHECK(expected == digest(checkout() / "platform/gpu-dma" / name));
+  if (name == "stock")
+   CHECK(expected == digest(installed / "stock.json"));
+  else if (name != "development" && name != "builder")
+   CHECK(expected == digest(checkout() / "platform/gpu-dma" / name));
  }
  const auto live = read("/host/run/mmltk-dma/verified.json");
  REQUIRE(live == read(state / "verify.json"));

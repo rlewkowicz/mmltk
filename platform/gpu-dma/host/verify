@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 def verify_files():
     manifest = package()
+    verify_gpu_targets(manifest)
     installed = read_receipt("install")
     require(installed["stock"] == stock(), "stock selection or boot artifacts changed")
     started = read_receipt("install-started")
@@ -19,6 +20,24 @@ def verify_files():
         verify_installed_module(manifest["release"], name, module)
         require(module["uapi"] == manifest["files"][producers[name]["uapi"]] and module["abi"] == producers[name]["abi"], "producer UAPI changed")
     return manifest
+
+
+def verify_gpu_targets(manifest, pci_root=Path("/sys/bus/pci/devices"), gpu_root=Path("/proc/driver/nvidia/gpus")):
+    targets = manifest["driver"]["pci"]
+    require(targets and len(set(targets)) == len(targets), "invalid GPU target inventory")
+    devices = {}
+    for target in targets:
+        require(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", target), "invalid GPU PCI address")
+        pci = pci_root / target
+        require(pci.is_dir() and (pci / "vendor").read_text().strip() == "0x10de" and
+                int((pci / "class").read_text().strip(), 16) >> 16 == 3,
+                "GPU topology changed; package target is not an NVIDIA GPU: " + target)
+        information = gpu_root / target / "information"
+        require(information.is_file(), "NVIDIA driver does not own package GPU target: " + target)
+        match = re.search(r"GPU UUID:\s+(GPU-[0-9a-f-]+)", information.read_text())
+        require(match and match[1] not in devices.values(), "ambiguous physical GPU identity: " + target)
+        devices[target] = match[1]
+    return devices
 
 
 def verify_installed_module(release, name, module):
@@ -49,9 +68,14 @@ def direct_resume():
     require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077, "unsafe resume config")
     config = json.loads(config_path.read_text())
     require(config["launch_mode"] == "direct-root", "indirect review session")
-    require(config["directory"] == "/optimize-drivers" and all(Path(config[key]).is_absolute() and Path(config[key]).exists()
+    directory = Path(config["directory"])
+    require(directory.is_absolute() and directory.is_dir() and directory.resolve() == directory and all(Path(config[key]).is_absolute() and Path(config[key]).exists()
             for key in ("codex", "node_directory", "rollout")), "incomplete direct resume configuration")
     session = str(uuid.UUID(config["session_id"]))
+    with Path(config["rollout"]).open() as stream:
+        metadata = json.loads(stream.readline(65536))
+    require(metadata["type"] == "session_meta" and metadata["payload"]["id"] == session,
+            "resume transcript belongs to another conversation")
     for directory in Path("/proc").iterdir():
         if not directory.name.isdigit():
             continue
@@ -76,17 +100,25 @@ def health():
 
 def current_trial():
     trial = read_receipt("trial")
-    require(trial_boot() and trial["boot"] != BOOT and trial["stock"] == stock() and
+    persistent = (BASE / "default.json").exists()
+    require(trial_boot() and (persistent or trial["boot"] != BOOT) and trial["stock"] == stock() and
             trial["nonce"] == read_receipt("trial-pending")["nonce"] and not ARMING.exists(), "unacknowledged trial")
     if (BASE / "closed.json").exists():
         require(read_receipt("closed")["nonce"] != trial["nonce"], "closed trial")
+    if persistent:
+        default = read_receipt("default")
+        require(default["nonce"] == trial["nonce"] and default["entry"] == fingerprint(TRIAL_ENTRY) and
+                selection().get("saved_entry") == TRIAL, "persistent boot selection changed")
     if (BASE / "active.json").exists():
         active = read_receipt("active")
         if active["nonce"] == trial["nonce"]:
-            require(active["boot"] == BOOT, "stale trial")
-            return trial
-    require(run("journalctl", "--list-boots", "--no-pager", "-n", "2").splitlines()[-2].split()[1] ==
-            trial["boot"].replace("-", ""), "not the next boot")
+            if active["boot"] == BOOT:
+                return trial
+            require(persistent, "stale trial")
+            revoke()
+    if not persistent:
+        require(run("journalctl", "--list-boots", "--no-pager", "-n", "2").splitlines()[-2].split()[1] ==
+                trial["boot"].replace("-", ""), "not the next boot")
     receipt("active", nonce=trial["nonce"])
     return trial
 
@@ -96,22 +128,35 @@ def baseline(manifest, notes, unlock):
     require(not unlock, "optional GPU unlock requires separate boot qualification")
 
 
-def verify(previous=None):
-    if previous is None:
-        revoke()
-    manifest = verify_files()
+def verify_boot(manifest):
     require(trial_boot() and os.uname().release == manifest["release"], "reboot into the reviewed trial first")
     require(not selection().get("next_entry"), "nonstock next entry")
-    trial = current_trial()
     notes = digest(Path("/sys/kernel/notes"))
     unlock = Path("/sys/module/gpu_unlock").exists() or any(
         word.startswith(("gpu_unlock.", "gpu-unlock.")) for word in Path("/proc/cmdline").read_text().split())
     baseline(manifest, notes, unlock)
     for name, module in manifest["modules"].items():
         directory = Path("/sys/module") / name
+        if name == "nvidia_uvm" and not directory.is_dir():
+            # CUDA loads UVM on demand; the desktop can boot successfully
+            # before any CUDA client has started. Runtime proof still needs it.
+            continue
         require(digest(directory / "notes/.note.gnu.build-id") == module["note"], "loaded module mismatch: " + name)
         require((directory / "version").read_text().strip() == manifest["driver"]["version"], "wrong live driver")
         require("E" not in (directory / "taint").read_text(), "unsigned module " + name)
+    require(run("systemctl", "is-active", "display-manager") == "active", "desktop failed to return")
+    require(not int(Path("/proc/sys/kernel/tainted").read_text()) & ((1 << 7) | (1 << 9)), "kernel Oops or warning")
+    return notes
+
+
+def verify(previous=None):
+    if previous is None:
+        revoke()
+    manifest = verify_files()
+    notes = verify_boot(manifest)
+    require(Path("/sys/module/nvidia_uvm").is_dir(), "CUDA UVM module is not loaded")
+    trial = current_trial()
+    unlock = False
     parameters = Path("/sys/module/nvidia_drm/parameters")
     require((parameters / "peer_vidmem_dmabuf").read_text().strip() == "Y", "exporter inactive")
     targets = manifest["driver"]["pci"]

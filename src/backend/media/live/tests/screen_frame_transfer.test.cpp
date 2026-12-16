@@ -147,7 +147,8 @@ MonitorLayoutCase monitor_layout_case() {
   MonitorLayoutCase{true, FourthChannel::Alpha, SPA_VIDEO_FORMAT_RGBA, DRM_FORMAT_ABGR8888, 4}, MonitorLayoutCase{false, FourthChannel::Absent, SPA_VIDEO_FORMAT_BGR, DRM_FORMAT_RGB888, 3},
   MonitorLayoutCase{true, FourthChannel::Absent, SPA_VIDEO_FORMAT_RGB, DRM_FORMAT_BGR888, 3});
 }
-void verify_negotiation(const ScreenFixtureObservations& facts, const capture::ScreenFrame& frame, const MonitorLayoutCase& expected, capture::SourceRate rate) {
+void verify_negotiation(const ScreenFixtureObservations& facts, const capture::ScreenFrame& frame, const MonitorLayoutCase& expected, capture::SourceRate rate, capture::ScreenStorage storage) {
+ REQUIRE(frame.storage == storage);
  REQUIRE(facts.active_mode());
  const auto& mode = *facts.active_mode();
  CHECK(mode.format.spa_format == expected.spa_format);
@@ -279,8 +280,7 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture, transfer.dma_formats());
  auto first = source.frame();
- REQUIRE(first.frame().storage == capture::ScreenStorage::SharedMemory);
- verify_negotiation(fixture.observations(), first.frame(), layout, pattern.rate);
+ verify_negotiation(fixture.observations(), first.frame(), layout, pattern.rate, capture::ScreenStorage::SharedMemory);
  const auto& plane = first.frame().planes[0];
  REQUIRE(plane.first_row);
  REQUIRE((plane.stride < 0) == bottom_up);
@@ -581,8 +581,8 @@ TEST_CASE("Strict desktop uses one local grant and refuses host remapping", "[li
  }
  SECTION("non-DMA backing and an unnegotiated modifier are independently refused") {
   auto transfer = open();
-  ScreenCaptureFixture fixture({.pattern = {.width = 16, .height = 12, .offers = FixtureFormats::NegotiationOnly, .select_modifier = true}});
-  ObservedScreen source(fixture, {{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID}, {DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_INVALID}});
+  NegotiatingScreen screen;
+  auto& source = screen.source;
   auto frame = source.frame();
   REQUIRE(frame.frame().format.modifier == DRM_FORMAT_MOD_INVALID);
   REQUIRE_THROWS(gpu::require_local_dma_buffer(pool->capability().identity.pci, frame.frame().planes[0].fd));
@@ -623,8 +623,7 @@ TEST_CASE("Strict desktop uses one local grant and refuses host remapping", "[li
     input = source.acquire();
     return bool(input);
    }, std::chrono::seconds(8)));
-   REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
-   verify_negotiation(fixture->observations(), input.frame(), layout, pattern.rate);
+   verify_negotiation(fixture->observations(), input.frame(), layout, pattern.rate, capture::ScreenStorage::DmaBuf);
    if (run >= 2) {
     const auto retained = input.frame().proof;
     if (proof) REQUIRE(retained);
@@ -850,8 +849,7 @@ TEST_CASE("DMA packing preserves oriented source channels and the last partial t
   }
   auto input = source.frame(generation);
   if (!transform && input.frame().storage != capture::ScreenStorage::DmaBuf) SKIP("No common DMA-BUF modifier for this channel layout");
-  REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
-  verify_negotiation(fixture->observations(), input.frame(), layout, pattern.rate);
+  verify_negotiation(fixture->observations(), input.frame(), layout, pattern.rate, capture::ScreenStorage::DmaBuf);
   if (non_linear) REQUIRE((input.frame().format.modifier != DRM_FORMAT_MOD_LINEAR && input.frame().format.modifier != DRM_FORMAT_MOD_INVALID));
   REQUIRE(input.frame().geometry.transform == transform);
   generation = input.frame().geometry.identity.generation;

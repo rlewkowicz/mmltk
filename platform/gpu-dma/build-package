@@ -17,6 +17,16 @@ LOCK = json.loads((PACKAGE / "sources.lock.json").read_text())
 KERNEL = LOCK["sources"]["linux-dmabuf"]
 DRIVER = LOCK["sources"]["exporter"]
 JOBS = int(sys.argv[1])
+REQUEST_PATH = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+REQUEST = json.loads(REQUEST_PATH.read_text()) if REQUEST_PATH else None
+STOCK = None
+if REQUEST:
+    request_digest = hashlib.sha256(REQUEST_PATH.read_bytes()).hexdigest()
+    STOCK = CACHE / ("stock-" + request_digest)
+    prepared = json.loads((STOCK / "prepared.json").read_text())
+    if prepared["request_sha256"] != request_digest or prepared["request"] != REQUEST:
+        raise RuntimeError("stock source preparation belongs to another request")
+    DRIVER = dict(DRIVER, version=REQUEST["driver"]["version"], source="signed RPM Fusion kmod source " + REQUEST["driver"]["nevra"])
 
 
 def digest(path):
@@ -56,7 +66,7 @@ def pinned_checkout(name):
 
 
 def check_inputs():
-    for name, expected in (LOCK["input_sha256"] | LOCK["prerequisites"]).items():
+    for name, expected in (LOCK["input_sha256"] | ({} if REQUEST else LOCK["prerequisites"])).items():
         require(digest(ROOT / name) == expected, "source identity mismatch: " + name)
     vendor = Path("/usr/share/mmltk/nvidia-payload.json")
     selected = json.loads(vendor.read_text())
@@ -68,28 +78,77 @@ def check_inputs():
     inputs = {name: digest(PACKAGE / name) for name in inventory}
     inputs["development"] = digest(vendor)
     inputs["builder"] = sys.argv[2]
+    if STOCK:
+        require(prepared["recipe_sha256"] == digest(PACKAGE / "prepare-stock"), "stale stock source preparation recipe")
+        require(all(digest(STOCK / name) == expected for name, expected in prepared["files"].items()), "stock source preparation changed")
+        inputs["stock"] = digest(REQUEST_PATH)
     return inputs
 
 
+def stock_dma_series(destination, linux):
+    def changes(path):
+        sections = path.read_text().split("diff --git ")
+        require(not sections[0], "unexpected kernel patch preamble")
+        result = {}
+        for section in sections[1:]:
+            before, after = section.splitlines()[0].split()
+            require(before.startswith("a/") and after == "b/" + before[2:] and before not in result,
+                    "ambiguous kernel patch path")
+            result[before] = "diff --git " + section
+        return result
+    upstream = changes(STOCK / "dma.patch")
+    stable = changes(PACKAGE / "patches/linux-stock-dmabuf.patch")
+    require(stable.keys() <= upstream.keys(), "stable integration patch is outside the pinned DMA series")
+    # Preserve stable NOWAIT/atomic-write flushing and filesystem-block
+    # alignment fixes while retaining the device-only iterator restrictions.
+    selected = []
+    for name, original in upstream.items():
+        patch = stable.get(name, original)
+        existing = subprocess.run(["git", "apply", "--reverse", "--check", "-"], cwd=linux, input=patch,
+                                  text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        require(existing.returncode in (0, 1), "invalid DMA patch: " + existing.stderr)
+        if existing.returncode:
+            selected.append(patch)
+    destination.write_text("".join(selected))
+    return destination
+
+
 def build(work, stage, sources):
-    pristine = pinned_checkout("linux-dmabuf")
+    pristine = None if STOCK else pinned_checkout("linux-dmabuf")
     delta = PACKAGE / "patches/linux-file-dmabuf.patch"
     require((delta.stat().st_size == 0) == KERNEL["empty_patch"], "kernel delta state changed")
     linux = pristine
-    if delta.stat().st_size:
+    if STOCK:
+        linux = work / "linux"
+        linux.mkdir()
+        run("tar", "-xzf", STOCK / "linux.tar.gz", "-C", linux)
+        # Fedora's %prep runs Kconfig and leaves host objects in the source
+        # tree. The kernel requires those removed before an O= build.
+        run("make", "-s", "-C", linux, "mrproper")
+        series = stock_dma_series(stage / "linux-dmabuf-series.patch", linux)
+        if series.stat().st_size:
+            run("git", "apply", "--check", series, cwd=linux)
+            run("git", "apply", series, cwd=linux)
+    elif delta.stat().st_size:
         linux = work / "linux"
         shutil.copytree(pristine, linux, ignore=shutil.ignore_patterns(".git"), symlinks=True)
-        run("git", "apply", "--check", delta, cwd=linux)
-        run("git", "apply", delta, cwd=linux)
+    if delta.stat().st_size:
+        # Stable Fedora may already include this independent compatibility fix.
+        reversed_delta = subprocess.run(["git", "apply", "--reverse", "--check", str(delta)], cwd=linux,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if reversed_delta.returncode != 0:
+            run("git", "apply", "--check", delta, cwd=linux)
+            run("git", "apply", delta, cwd=linux)
     for uapi in ("linux/io_uring.h", "linux/io_uring/zcrx.h"):
         require(digest(linux / "include/uapi" / uapi) == digest(PACKAGE / "uapi" / uapi),
                 "pinned DMA-BUF UAPI changed")
     out = work / "kernel"
     out.mkdir()
     config = out / ".config"
-    shutil.copyfile(next(Path(name) for name in LOCK["prerequisites"] if name.startswith("/boot/config-")), config)
+    shutil.copyfile(STOCK / "config" if STOCK else next(Path(name) for name in LOCK["prerequisites"] if name.startswith("/boot/config-")), config)
+    suffix = "-" + REQUEST["kernel"]["rpm_release"] + ".mmltk." + binary_identity[:8] + "." + REQUEST["architecture"] if REQUEST else "-mmltk"
     run(linux / "scripts/config", "--file", config, "--disable", "LOCALVERSION_AUTO",
-        "--set-str", "LOCALVERSION", "-mmltk", "--enable", "MODULE_SIG_KEY_TYPE_RSA",
+        "--set-str", "LOCALVERSION", suffix, "--enable", "MODULE_SIG_KEY_TYPE_RSA",
         "--disable", "MODULE_SIG_KEY_TYPE_MLDSA_87", "--disable", "DEBUG_INFO_BTF",
         "--enable", "CRYPTO_LIB_SHA256", "--disable", "RUST", "--disable", "DEBUG_INFO_DWARF5", "--disable", "MODULE_COMPRESS",
         "--enable", "DEBUG_INFO_NONE", "--enable", "MODULE_COMPRESS_NONE",
@@ -99,7 +158,8 @@ def build(work, stage, sources):
         return run("make", "-s", "-C", linux, f"O={out}", f"-j{JOBS}", "CC=gcc", "LOCALVERSION=", *args, **kwargs)
     make("olddefconfig")
     release = make("kernelrelease", capture=True)
-    require(release == KERNEL["release"], "unexpected kernel release " + release)
+    expected_release = REQUEST["kernel"]["version"] + suffix if REQUEST else KERNEL["release"]
+    require(release == expected_release, "unexpected kernel release " + release)
     for option in ("DMA_SHARED_BUFFER", "IO_URING", "PCI_P2PDMA", "MODULE_SIG", "CRYPTO_LIB_SHA256"):
         require(f"CONFIG_{option}=y" in config.read_text().splitlines(), "missing kernel prerequisite " + option)
     make("bzImage", "modules")
@@ -115,13 +175,14 @@ def build(work, stage, sources):
                            (linux / "include/uapi/linux/io_uring.h", "io_uring.h")):
         shutil.copyfile(source, stage / target)
     shutil.copytree(linux / "LICENSES", stage / "licenses/Linux-kernel")
-    archive = next(Path(name) for name in LOCK["prerequisites"] if name.endswith(".tar.xz"))
+    archive = STOCK / "nvidia.tar.xz" if STOCK else next(Path(name) for name in LOCK["prerequisites"] if name.endswith(".tar.xz"))
     run("tar", "-xJf", archive, "-C", work, "kernel-open")
     nv = work / "kernel-open"
     for patch in ("nvidia-peer-dmabuf.patch", "nvidia-build-compat.patch"):
         run("patch", "--batch", "--fuzz=0", "-p1", "-i", PACKAGE / "patches" / patch, cwd=work)
-    for name, expected in LOCK["patched_sha256"].items():
-        require(digest(nv / name) == expected, "exporter source differs from reviewed build: " + name)
+    if DRIVER["version"] == LOCK["sources"]["exporter"]["version"]:
+        for name, expected in LOCK["patched_sha256"].items():
+            require(digest(nv / name) == expected, "exporter source differs from reviewed build: " + name)
     require(digest(nv / "nvidia-drm/nv_drm_common_ioctl.h") == digest(PACKAGE / "uapi/nv_drm_common_ioctl.h"),
             "NVIDIA DRM UAPI drift")
     modules = ("nvidia", "nvidia-modeset", "nvidia-uvm", "nvidia-drm")
@@ -132,7 +193,9 @@ def build(work, stage, sources):
     symbols = {line.split()[1] for file in (out / "Module.symvers", nv / "Module.symvers")
                for line in file.read_text().splitlines()}
     def stage_module(source, name, version, license_name):
-        module = directory / (name + ".ko")
+        destination = directory / "nvidia" if source == nv else directory
+        destination.mkdir(exist_ok=True)
+        module = destination / (name + ".ko")
         shutil.copyfile(source / module.name, module)
         def info(key):
             return run("modinfo", "-F", key, module, capture=True)
@@ -173,27 +236,60 @@ def build(work, stage, sources):
     require(selection["probe_sha256"] == digest(Path(selection["probe"])), "wrong publication probe")
     for source_name in ("nccl_source.py", "nccl_publication_check.cpp"):
         shutil.copyfile(PACKAGE / source_name, stage / source_name)
-    shutil.copyfile("/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
+    shutil.copyfile(STOCK / "NVIDIA-LICENSE" if STOCK and (STOCK / "NVIDIA-LICENSE").exists() else
+                    "/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
+    return dict(release=release, driver=DRIVER, nccl=selection, modules=identities, producers=producers)
+
+
+def publish_package(stage, sources, metadata):
     for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", *(producer["source"] for producer in LOCK["producers"].values())):
         shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
     for name in ("sources.lock.json", "storage-layout.json", "storage-format.md", "package-files.txt"):
         shutil.copyfile(PACKAGE / name, stage / name)
     shutil.copyfile("/usr/share/mmltk/nvidia-payload.json", stage / "development.json")
+    if REQUEST:
+        shutil.copyfile(REQUEST_PATH, stage / "stock.json")
+        shutil.copyfile(STOCK / "dma.patch", stage / "linux-dmabuf-upstream.patch")
+        shutil.copytree(STOCK / "stock-kmods", stage / "stock-kmods")
+        metadata = dict(metadata, stock=REQUEST)
     files = {str(path.relative_to(stage)): digest(path) for path in sorted(stage.rglob("*")) if path.is_file()}
     require(not any(path.is_symlink() for path in stage.rglob("*")), "symlink in package")
-    (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, release=release,
+    (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, binary_selection=binary_identity,
         selection=hashlib.sha256("".join(sources[name] for name in (PACKAGE / "package-files.txt").read_text().splitlines()).encode()).hexdigest(),
-        driver=DRIVER, nccl=selection, modules=identities, producers=producers, files=files), sort_keys=True) + "\n")
+        **metadata, files=files), sort_keys=True) + "\n")
 
 
 inputs = check_inputs()
+binary_inputs = {name: value for name, value in inputs.items()
+                 if not name.startswith(("host/", "systemd/")) and
+                 name not in ("README.md", "storage-layout.json", "storage-format.md", "package-files.txt")}
+if STOCK:
+    binary_inputs["stock"] = hashlib.sha256(json.dumps(dict(
+        kernel=REQUEST["kernel"], driver=DRIVER, architecture=REQUEST["architecture"],
+        sources={name: prepared["files"][name] for name in ("linux.tar.gz", "config", "dma.patch", "nvidia.tar.xz", "NVIDIA-LICENSE")}),
+        sort_keys=True).encode()).hexdigest()
+binary_identity = hashlib.sha256(json.dumps(binary_inputs, sort_keys=True).encode()).hexdigest()
+binary = CACHE / ("binary-" + binary_identity)
+if not binary.exists():
+    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+        workspace = Path(temporary)
+        destination = workspace / "binary"
+        destination.mkdir()
+        metadata = build(workspace, destination, inputs)
+        record = dict(inputs=binary_inputs, metadata=metadata,
+                      files={str(path.relative_to(destination)): digest(path) for path in destination.rglob("*") if path.is_file()})
+        (destination / "binary.json").write_text(json.dumps(record, sort_keys=True) + "\n")
+        destination.rename(binary)
+binary_record = json.loads((binary / "binary.json").read_text())
+require(binary_record["inputs"] == binary_inputs and all(digest(binary / name) == expected for name, expected in binary_record["files"].items()),
+        "cached kernel/module artifacts changed")
 target = CACHE / hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 if not target.exists():
     with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
         workspace = Path(temporary)
         destination = workspace / "package"
-        destination.mkdir()
-        build(workspace, destination, inputs)
+        shutil.copytree(binary, destination, ignore=shutil.ignore_patterns("binary.json"))
+        publish_package(destination, inputs, binary_record["metadata"])
         destination.rename(target)
 record = json.loads((target / "manifest.json").read_text())
 require(record["sources"] == inputs and all(digest(target / f) == h for f, h in record["files"].items()),

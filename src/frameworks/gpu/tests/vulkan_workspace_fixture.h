@@ -12,6 +12,7 @@ public:
  VulkanWorkspaceFixture& operator=(const VulkanWorkspaceFixture&) = delete;
  [[nodiscard]] const ImageWorkspaceLayout& layout() const noexcept;
  [[nodiscard]] mmltk::common::io::ScopedFd Export() const;
+ [[nodiscard]] std::shared_ptr<ImageWorkspace> Admit(const DeviceContext& context, const ImageWorkspaceLayout& layout) const;
 
 private:
  struct State;

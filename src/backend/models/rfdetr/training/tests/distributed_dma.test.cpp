@@ -67,6 +67,15 @@ std::array<int, 2> devices() {
  }
  return selected;
 }
+void four_workers(r::TrainRequest& request, const std::array<int, 2>& selected) {
+ request.device_ids.assign_range(selected);
+ request.worker_devices = {selected[0], selected[0], selected[1], selected[1]};
+}
+auto inspect_zero_bn_run(const std::filesystem::path& output) {
+ auto telemetry = r::decode_training_run_json(support::read_text_file(output / "run.json"));
+ CHECK(telemetry.execution.active_batch_norm == 0);
+ return telemetry;
+}
 gpu::DmaRequest frame(unsigned width, unsigned height, std::uint64_t generation = 1) {
  const auto bytes = width * height * 3;
  return {
@@ -112,8 +121,7 @@ TEST_CASE("Hierarchical SyncBatchNorm matches each concatenated oracle across dr
  const auto policy = GENERATE(r::TrainingNormalization::Global, r::TrainingNormalization::AlternateCardGlobal);
  const auto transport = GENERATE(TrainingTransport::CudaStore, TrainingTransport::VulkanTransfer);
  r::TrainRequest request;
- request.device_ids.assign_range(selected);
- request.worker_devices = {selected[0], selected[0], selected[1], selected[1]};
+ four_workers(request, selected);
  request.train_compiled_path = request.val_compiled_path = request.weights_path = root.path() / "fixture";
  request.output_dir = root.path();
  request.normalization = policy;
@@ -198,8 +206,7 @@ TEST_CASE("Real file DMA training keeps the same draws, suffix and grant across 
  const support::ScopedTempDir root("four-worker-draws");
  const data::testsupport::PhysicalTargets targets(false, root.path());
  auto base = fixture::prepare_training_family(root.path() / "source", "rf-detr-seg-nano", 131, 39).second;
- base.device_ids.assign_range(selected);
- base.worker_devices = {selected[0], selected[0], selected[1], selected[1]};
+ four_workers(base, selected);
  base.train_compiled_path = targets.publish(base.train_compiled_path, root.path() / "compiled");
  base.val_compiled_path = base.train_compiled_path;
  base.test_compiled_path = base.train_compiled_path;
@@ -236,8 +243,7 @@ TEST_CASE("Real file DMA training keeps the same draws, suffix and grant across 
   const r::TrainingSessionAdmission session(request.output_dir / "session.json");
   const auto& stored = session.continuation(0);
   const auto& saved = stored.values;
-  const auto telemetry = r::decode_training_run_json(support::read_text_file(request.output_dir / "run.json"));
-  CHECK(telemetry.execution.active_batch_norm == 0);
+  const auto telemetry = inspect_zero_bn_run(request.output_dir);
   CHECK(telemetry.execution.rank_batches == stored.configuration.rank_batches);
   CHECK(static_cast<const r::TrainingBatchGrant&>(telemetry.execution) == saved.batch_grant);
   CHECK(saved.batch_grant.rank_workers.size() == placement.size());
@@ -335,8 +341,7 @@ TEST_CASE("Real file DMA training keeps the same draws, suffix and grant across 
   const auto& grant = session.continuation(0).values.batch_grant;
   REQUIRE(grant.rank_workers.size() == 2);
   CHECK(grant.test_identity == session.manifest().validation);
-  const auto telemetry = r::decode_training_run_json(support::read_text_file(periodic.output_dir / "run.json"));
-  CHECK(telemetry.execution.active_batch_norm == 0);
+  const auto telemetry = inspect_zero_bn_run(periodic.output_dir);
   CHECK(telemetry.execution.validation.admitted_capacity > 0);
   CHECK(telemetry.execution.rank_batches == periodic.rank_batches);
   CHECK(static_cast<const r::TrainingBatchGrant&>(telemetry.execution) == grant);
@@ -551,6 +556,7 @@ TEST_CASE("Each loaded one-way path sustains the publication target", "[dma_dist
   REQUIRE(WEXITSTATUS(result.status) == 0);
   REQUIRE(result.pid > 0);
   REQUIRE(result.retired);
+  // CLEANUP-IGNORE: The parent independently derives expected direction; sharing the worker calculation would couple the oracle to its subject.
   const bool sending = simultaneous || (rank == 0) == (traffic == "peer-forward");
   const bool receiving = simultaneous || !sending;
   auto& session = gpu::DeviceDmaSession::Application();

@@ -9,6 +9,7 @@
 namespace mmltk::backend::models::rfdetr {
 namespace torch_cuda = mmltk::backend::ml::cuda;
 TrainingWindowSampler::Counters TrainingWindowSampler::counters() const {
+ // CLEANUP-IGNORE: Allocation deltas and memory peaks sample distinct times and fields through the same allocator query.
  const auto stats = c10::cuda::CUDACachingAllocator::getDeviceStats(torch_cuda::checked_device_index(device_));
  const auto index = static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
  const auto pinned = at::getHostAllocator(at::kCUDA)->get_stats();

@@ -1301,11 +1301,9 @@ TEST_CASE("Artifact inspection accepts interleaved roots and retains each reques
  data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string()};
  data::testsupport::create_compiled_fixture(spec, false);
  const auto first = root.path() / "first", second = root.path() / "second", volume = root.path() / "volume";
- fs::create_directory(volume);
  const fs::path train = data::testsupport::compiled_bin_path(spec), validation = root.path() / "copy.bin";
- fs::copy_file(train, validation);
- const std::array inputs{data::CompiledSplitSource{"train", train}, data::CompiledSplitSource{"val", validation}};
- const data::CompileOutputOptions layout{.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ const auto inputs = data::testsupport::copied_train_val(train, validation);
+ const auto layout = data::testsupport::single_tensor_volume(volume);
  for (const auto& path : {first, second}) (void)data::migrate_compiled_dataset(inputs, path, layout);
  ArtifactStore store(root.path() / "cache");
  auto cancel = ArtifactCancellationSource::Mint();

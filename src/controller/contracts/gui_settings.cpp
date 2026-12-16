@@ -402,6 +402,11 @@ constexpr auto output_selection_fields = [](auto& state, const auto& visit) { vi
 constexpr auto prediction_output_fields = [](auto& state, const auto& visit) { visit_record_fields<PredictionOutputSettings>(state, visit); };
 constexpr auto validation_display_fields = [](auto& state, const auto& visit) { visit_record_fields<ValidationDisplaySettings>(state, visit); };
 constexpr auto source_fields = [](auto& state, const auto& visit) { visit_record_fields<SourceSelectionState>(state, visit); };
+constexpr auto compile_selection_fields = [](auto& state, const auto& visit) {
+ visit("compile_benchmark_dataset_override", state.compile_benchmark_dataset_override);
+ visit.nested("benchmark_selection", state.benchmark_selection, benchmark_selection_fields);
+ visit.nested("compile_output", state.compile_output, compile_output_fields);
+};
 constexpr auto train_dataset_fields = [](auto& state, const auto& visit) {
  visit("source_dir", state.dataset_source_dir);
  visit("compiled_directory", state.compiled_dataset_dir);
@@ -414,9 +419,7 @@ constexpr auto train_dataset_fields = [](auto& state, const auto& visit) {
  visit("resize_mode", state.compile_resize_mode);
  visit("resize_method", state.compile_resize_method);
  visit("perceptual_downscale", state.compile_perceptual_downscale);
- visit("compile_benchmark_dataset_override", state.compile_benchmark_dataset_override);
- visit.nested("benchmark_selection", state.benchmark_selection, benchmark_selection_fields);
- visit.nested("compile_output", state.compile_output, compile_output_fields);
+ compile_selection_fields(state, visit);
 };
 constexpr auto validate_dataset_fields = [](auto& request, const auto& visit) {
  visit("compiled_path", request.compiled_path);
@@ -570,9 +573,7 @@ constexpr auto train_flat_fields = [](auto& state, auto& artifact_state, const a
  visit("train_compiled_path", state.request.train_compiled_path);
  visit("val_compiled_path", state.request.val_compiled_path);
  visit("test_compiled_path", state.request.test_compiled_path);
- visit("compile_benchmark_dataset_override", state.compile_benchmark_dataset_override);
- visit.nested("benchmark_selection", state.benchmark_selection, benchmark_selection_fields);
- visit.nested("compile_output", state.compile_output, compile_output_fields);
+ compile_selection_fields(state, visit);
  visit("weights_path", artifact_state.weights_path);
  visit("class_layout_path", artifact_state.class_layout_path);
  visit_record_fields<mmltk::backend::data::DataLoadingOptions>(state.request, visit);

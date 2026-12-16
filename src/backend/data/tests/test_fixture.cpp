@@ -530,6 +530,21 @@ void write_synthetic_sample(const fs::path& split_dir, const int image_index, co
 std::string dataset_dir(const FixtureSpec& spec) { return spec.root_dir + "/dataset"; }
 std::string compiled_dir(const FixtureSpec& spec) { return spec.root_dir + "/compiled"; }
 std::string compiled_bin_path(const FixtureSpec& spec) { return compiled_dir(spec) + "/" + spec.split + ".bin"; }
+CompileOutputOptions single_tensor_volume(const fs::path& volume) {
+ fs::create_directory(volume);
+ return {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+}
+std::array<CompiledSplitSource, 2> copied_train_val(const fs::path& train, const fs::path& validation) {
+ fs::copy_file(train, validation);
+ return {CompiledSplitSource{"train", train}, CompiledSplitSource{"val", validation}};
+}
+CompilerConfig tensor_compiler_config(const FixtureSpec& spec, const fs::path& volume) {
+ auto layout = single_tensor_volume(volume);
+ auto config = compiler_config(spec);
+ config.num_workers = 1;
+ config.layout = std::move(layout);
+ return config;
+}
 CompilerConfig compiler_config(const FixtureSpec& spec) {
  CompilerConfig config;
  config.source_dir = dataset_dir(spec);

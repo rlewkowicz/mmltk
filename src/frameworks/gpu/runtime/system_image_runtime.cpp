@@ -175,8 +175,7 @@ SystemImageRuntime::Retirement SystemImageRuntime::Retire(std::exception_ptr unp
  if (state_->output) {
   state_->output->CancelEdits();
   const auto display = state_->output->SettleWorkspaces();
-  settled.completion_reached = settled.completion_reached && display.completion_reached;
-  settled.failure = combine_image_failures(settled.failure, display.failure);
+  settled.Join(display);
  }
  if (const auto display_failure = retention_->products->failure()) { settled.failure = combine_image_failures(settled.failure, display_failure); }
  settled.completion_reached = settled.completion_reached && !retention_->products->unsafe();

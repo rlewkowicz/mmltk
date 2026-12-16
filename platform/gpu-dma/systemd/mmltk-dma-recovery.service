@@ -1,5 +1,5 @@
 [Unit]
-Description=Check the one-shot DMA trial and retain the saved stock boot
+Description=Check the DMA boot and retain its verified recovery entry
 ConditionPathExists=/var/lib/mmltk-dma/enrolled
 After=local-fs.target
 

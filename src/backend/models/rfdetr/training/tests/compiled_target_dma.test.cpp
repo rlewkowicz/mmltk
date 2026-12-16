@@ -70,6 +70,11 @@ TEST_CASE("Compiled reducer targets project exact numeric rows, empty masks and 
   REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
  }
  Results result{};
+ const auto project_and_read = [&](bool clear = false) {
+  if (clear) REQUIRE(cudaMemset(output, 0, sizeof(Results)) == cudaSuccess);
+  REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
+  REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+ };
  REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
  CHECK(result.labels[0] == 2);
  CHECK(result.labels[1] == 1);
@@ -98,8 +103,7 @@ TEST_CASE("Compiled reducer targets project exact numeric rows, empty masks and 
  ++p.inputs.donor.data.generation;
  REQUIRE(project_compiled_target(p, destination, nullptr) == cudaErrorInvalidValue);
  p.inputs.donor = source;
- REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
- REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+ project_and_read();
  CHECK(result.area[0] == 0.F);
  CHECK(result.joints[2] == 1.F);
  CHECK(result.occluder[0] == 1);
@@ -126,9 +130,7 @@ TEST_CASE("Compiled reducer targets project exact numeric rows, empty masks and 
   const auto offset = semantic.layout.class_offset(0) + position;
   const std::uint32_t corrupt = UINT32_MAX;
   REQUIRE(cudaMemcpy(semantics + offset, &corrupt, sizeof(corrupt), cudaMemcpyHostToDevice) == cudaSuccess);
-  REQUIRE(cudaMemset(output, 0, sizeof(Results)) == cudaSuccess);
-  REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
-  REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+  project_and_read(true);
   CHECK(result.joints[14] == 0.F);
   CHECK(result.joints[17] == 0.F);
   REQUIRE(cudaMemcpy(semantics, table.data(), table.size(), cudaMemcpyHostToDevice) == cudaSuccess);
@@ -151,9 +153,7 @@ TEST_CASE("Compiled reducer targets project exact numeric rows, empty masks and 
   source.data.fragments[1] = tail;
   REQUIRE(cudaMemcpy(bytes + shift, encoded.data(), split, cudaMemcpyHostToDevice) == cudaSuccess);
   REQUIRE(cudaMemcpy(tail, encoded.data() + split, encoded.size() - split, cudaMemcpyHostToDevice) == cudaSuccess);
-  REQUIRE(cudaMemset(output, 0, sizeof(Results)) == cudaSuccess);
-  REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
-  REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+  project_and_read(true);
   CHECK(result.area[2] == 24.F);
   CHECK(result.counts[2] == 2);
   CHECK(result.joints[12] == .25F);
@@ -167,16 +167,14 @@ TEST_CASE("Compiled reducer targets project exact numeric rows, empty masks and 
  p.inputs.donor = original;
  p.paste_ordinal = 2;
  p.use_donor();
- REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
- REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+ project_and_read();
  CHECK(result.joints[12] == .25F);
  CHECK(result.joints[13] == .375F);
  CHECK(result.joints[14] == 2.F);
  CHECK(result.joints[17] == 1.F);
  const PackedJointSpan invalid{UINT32_MAX, 2};
  REQUIRE(cudaMemcpy(bytes + source.spans + 2 * sizeof(PackedJointSpan), &invalid, sizeof(invalid), cudaMemcpyHostToDevice) == cudaSuccess);
- REQUIRE(project_compiled_target(p, destination, nullptr) == cudaSuccess);
- REQUIRE(cudaMemcpy(&result, output, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+ project_and_read();
  CHECK(result.counts[2] == 0);
 }
 }  // namespace

@@ -713,10 +713,7 @@ TEST_CASE("Live manual output retains pristine pixels through direct, shared and
  gpu::test_support::VulkanWorkspaceFixture allocation(0, width, height);
  auto layout = allocation.layout();
  layout.direct_sampling = true;
- auto workspace = gpu::ImageWorkspace::Create(context, layout);
- REQUIRE(workspace->QueueAllocation(allocation.Export()));
- workspace->Admit(workspace->identity(), layout.device_incarnation);
- context.Bind();
+ auto workspace = allocation.Admit(context, layout);
  gpu::ImageProductPool products(context, gpu::ImageProductLayout::CleanAndSemantic, 2);
  gpu::ImageStream stream(context);
  auto event = context.CreateEvent();
@@ -1143,6 +1140,12 @@ struct ControllerModel final {
  explicit ControllerModel(ControlledLiveCapture& state, std::shared_ptr<const backend::data::catalog::ClassCatalog> catalog) {
   REQUIRE(settings.Load(controlled_model_settings(directory.path(), state, std::move(catalog))).applied());
  }
+};
+struct ControlledAnalysisFixture final {
+ std::shared_ptr<FakeImageBackend> backend = std::make_shared<FakeImageBackend>();
+ std::shared_ptr<ControlledLiveCapture> state = std::make_shared<ControlledLiveCapture>();
+ std::shared_ptr<LiveAnalysisFixture> analysis = std::make_shared<LiveAnalysisFixture>();
+ ControllerModel context{*state, analysis->catalog};
 };
 void start_camera_frame(LiveSystem& live, ControlledLiveCapture& state, VisualExtent extent) {
  static_cast<void>(live.Start({.source = LiveSource::VideoDevice, .extent = extent, .rate_cap = {240, 1}}));
@@ -1615,9 +1618,7 @@ void exercise_live_selection(SelectionCase selection_case) {
      display(admission.policy);
     return;
    }
-   LiveAnalysisFixture::RuntimeAnnotation region{.source_region = {0, 0, 4, 3}};
-   region.count.SetKnown(0, 0);
-   LiveAnalysisFixture::DeliverAnnotations(product, {1, value}, std::span{&region, 1});
+   LiveAnalysisFixture::DeliverEmpty(product, {1, value}, {0, 0, 4, 3});
    const media::LiveFrameGeometry geometry{LiveSource::VideoDevice, {1, 1}, {7, 3}, {0, 0, 7, 3}};
    LiveAnalysisFixture::BindControllerDecisions(product, geometry, capture->paired_arrival, capture->ready_generation, admission.compiler, admission.policy, capture->catalog);
   }
@@ -3026,9 +3027,7 @@ TEST_CASE("Following Live output reports capacity recovery and continues native 
  ControllerModel context(*state, LiveAnalysisFixture::MakeCatalog());
  state->fill_analysis = [](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
   if (sequence == 2) throw std::length_error("Live candidate storage occupied");
-  LiveAnalysisFixture::RuntimeAnnotation empty{.source_region = {0, 0, 4, 4}};
-  empty.count.SetKnown(0, 0);
-  LiveAnalysisFixture::DeliverAnnotations(product, {1, sequence}, std::span{&empty, 1});
+  LiveAnalysisFixture::DeliverEmpty(product, {1, sequence}, {0, 0, 4, 4});
  };
  EventGate events;
  std::promise<LiveSnapshot> refused, recovered;
@@ -3110,10 +3109,8 @@ TEST_CASE("Live receiver publication failure does not commit a captured candidat
  CHECK_FALSE(live.BorrowFrame().valid());
 }
 TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse Stop and extent changes") {
- auto backend = std::make_shared<FakeImageBackend>();
- auto state = std::make_shared<ControlledLiveCapture>();
- auto fixture = std::make_shared<LiveAnalysisFixture>();
- ControllerModel context(*state, fixture->catalog);
+ ControlledAnalysisFixture inputs;
+ auto& [backend, state, fixture, context] = inputs;
  const auto catalog = fixture->catalog;
  state->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) {
   if (sequence >= 4) return;  // Capture's Reset supplies an explicit no-analysis frame.
@@ -3193,10 +3190,8 @@ TEST_CASE("Live exact-frame analysis reads retain image and schema across reuse 
 }
 TEST_CASE("Live failed and cancelled replacements preserve a retained completed semantic read") {
  const int outcome = GENERATE(0, 1, 2);
- auto backend = std::make_shared<FakeImageBackend>();
- auto state = std::make_shared<ControlledLiveCapture>();
- auto fixture = std::make_shared<LiveAnalysisFixture>();
- ControllerModel context(*state, fixture->catalog);
+ ControlledAnalysisFixture inputs;
+ auto& [backend, state, fixture, context] = inputs;
  state->fill_analysis = [fixture](media::LiveAnalysisProduct& product, std::uint64_t sequence) { fixture->Deliver(product, {1, sequence}); };
  EventGate events;
  std::atomic_bool failed{false};
@@ -3235,10 +3230,8 @@ TEST_CASE("Live failed and cancelled replacements preserve a retained completed 
 }
 TEST_CASE("Live metadata refusal isolates its generation, resumes raw capture and preserves held paired reads") {
  const bool cleanup_failure = GENERATE(false, true);
- auto backend = std::make_shared<FakeImageBackend>();
- auto state = std::make_shared<ControlledLiveCapture>();
- auto fixture = std::make_shared<LiveAnalysisFixture>();
- ControllerModel context(*state, fixture->catalog);
+ ControlledAnalysisFixture inputs;
+ auto& [backend, state, fixture, context] = inputs;
  auto& generation = state->ready_generation;
  auto& refused = state->model_failed;
  class Model final : public ControlledLiveAlgorithm {

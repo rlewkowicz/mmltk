@@ -69,6 +69,11 @@ FileSnapshot FileSnapshot::Read(int fd, const std::filesystem::path& path) {
 void FileSnapshot::RequireUnchanged(int fd, const std::filesystem::path& path) const {
  if (Read(fd, path) != *this) throw std::runtime_error("opened file changed: " + path.string());
 }
+void FileSnapshot::ReadContents(const FileHandle& file, const std::filesystem::path& path, std::span<char> output) const {
+ if (output.size() != bytes) throw std::invalid_argument("snapshot read requires its complete byte extent: " + path.string());
+ file.pread_all(output.data(), output.size(), 0);
+ RequireUnchanged(file.get(), path);
+}
 FileSnapshot FileSnapshot::Read(const std::filesystem::path& path) {
  const auto file = FileHandle::open_nonblocking(path);
  return Read(file.get(), path);

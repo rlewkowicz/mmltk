@@ -1802,8 +1802,7 @@ TEST_CASE("COCONut split publication retains recipe, source identities and task 
  const auto train = benchmark_semantics(config.output_dir / "train.bin");
  const auto validation = benchmark_semantics(config.output_dir / "val.bin");
  const auto volume = root.path() / "volume";
- std::filesystem::create_directory(volume);
- config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ config.layout = testsupport::single_tensor_volume(volume);
  for (unsigned i = 0; i < 2; ++i) {
   CHECK(compile_recipe_manifest(config, catalog) == recipe);
   const auto published = read_json_file(config.output_dir / "benchmark_manifest.json");
@@ -2332,8 +2331,7 @@ TEST_CASE("Both benchmark recipes hand the inspected producer back to the staged
  const auto coconut = local.selected(CoconutValidation::Stock);
  const auto custom = enhanced ? CustomRecipeCatalog{} : local_custom_catalog(local);
  const auto volume = root.path() / "volume";
- std::filesystem::create_directory(volume);
- config.layout = {.format = CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ config.layout = testsupport::single_tensor_volume(volume);
  CompiledPublicationDirectory staging(config.output_dir, config.layout, {}, true);
  config.publication_dir = staging.output();
  config.output_dir = staging.path();

@@ -418,8 +418,7 @@ ImageStreamSettlement ImageProductPool::SettleWorkspaces() noexcept {
  ImageStreamSettlement result{.completion_reached = true};
  for (const auto& slot : slots_) {
   const auto settled = slot->buffer.SettleWorkspace();
-  result.completion_reached = result.completion_reached && settled.completion_reached;
-  result.failure = combine_image_failures(result.failure, settled.failure);
+  result.Join(settled);
  }
  return result;
 }

@@ -94,6 +94,10 @@ def fixture_complete(trial):
 
 def recover():
     recover_capture()
+    if (BASE / "default-pending.json").exists():
+        failed("interrupted persistent boot activation")
+        (BASE / "default-pending.json").unlink()
+        return
     if ARMING.exists() or CHECKING.exists():
         failed("interrupted trial request")
         return
@@ -101,6 +105,27 @@ def recover():
         return
     pending = read_receipt("trial-pending")
     if pending["boot"] == BOOT:
+        return
+    if (BASE / "default.json").exists():
+        if (BASE / "closed.json").exists() and read_receipt("closed")["nonce"] == pending["nonce"]:
+            revoke()
+            return
+        if (BASE / "boot-health.json").exists():
+            checked = read_receipt("boot-health")
+            if checked["boot"] == BOOT and checked["nonce"] == pending["nonce"]:
+                return
+        try:
+            if not trial_boot():
+                restore_selection()
+                receipt("closed", nonce=pending["nonce"])
+                revoke()
+                return
+            verify_boot(verify_files())
+            current_trial()
+            receipt("boot-health", nonce=pending["nonce"], desktop=True, runtime_qualified=False)
+        except Exception as error:
+            failed(str(error)[:512])
+            raise
         return
     if not trial_boot():
         if (BASE / "returned.json").exists() and read_receipt("returned")["nonce"] == pending["nonce"]:

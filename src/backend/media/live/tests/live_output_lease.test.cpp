@@ -1975,6 +1975,7 @@ TEST_CASE("Camera prefers full-color BGR when both BGR and NV12 are available", 
  struct Driver {
   capture::CaptureDeviceApi api;
   std::atomic<std::uint32_t> accepted{};
+  // CLEANUP-IGNORE: The match crosses distinct driver-fixture definitions; their injected capture behavior and custody differ.
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
@@ -4470,8 +4471,7 @@ TEST_CASE("A selected plane mismatch fails Live device qualification and keeps t
  auto producer = std::make_shared<testsupport::ScopedTestStream>(0);
  testsupport::ScopedTestStream analysis;
  const std::array commands{analysis.get()};
- std::shared_ptr admission{testsupport::allocate_cuda_test_object<detail::DeviceFrameAdmission>()};
- REQUIRE(cudaMemsetAsync(admission.get(), 0, sizeof(*admission), producer->get()) == cudaSuccess);
+ std::shared_ptr admission{testsupport::allocate_zeroed_cuda_test_object<detail::DeviceFrameAdmission>(producer->get())};
  auto frame = single_pixel_input(producer, 1, std::array<std::uint8_t, 3>{1, 1, 1}, {1, 1, 1, 1}, admission);
  auto tensor = testsupport::allocate_cuda_test_object<std::array<float, 3>>();
  auto count = testsupport::allocate_cuda_test_object<std::int64_t>();
@@ -7937,8 +7937,7 @@ TEST_CASE("Live settles a failed producer delivery across subscriber withdrawal"
  StartupOwner owner;
  auto config = owner.AnalyzerConfiguration();
  auto producer = std::make_shared<testsupport::ScopedTestStream>(0);
- std::shared_ptr admission{testsupport::allocate_cuda_test_object<detail::DeviceFrameAdmission>()};
- REQUIRE(cudaMemsetAsync(admission.get(), 0, sizeof(*admission), producer->get()) == cudaSuccess);
+ std::shared_ptr admission{testsupport::allocate_zeroed_cuda_test_object<detail::DeviceFrameAdmission>(producer->get())};
  auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
  testsupport::TestNotification changed;
  LiveAnalyzerWorker worker(config, [&] { testsupport::TestNotification::Notify(&changed); }, {0});

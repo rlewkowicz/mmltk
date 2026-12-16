@@ -123,6 +123,11 @@ struct LiveAnalysisFixture final {
   product.Reset();
   DeliverAnnotations(product.owned_, frame, annotations, std::move(masks));
  }
+ static void DeliverEmpty(LiveAnalysisProduct& product, LiveFrameId frame, decltype(RuntimeAnnotation::source_region) region) {
+  RuntimeAnnotation empty{.source_region = region};
+  empty.count.SetKnown(0, 0);
+  DeliverAnnotations(product, frame, std::span{&empty, 1});
+ }
  template <class Product>
  void Deliver(Product& product, LiveFrameId frame, bool pending = true) {
   auto annotation = Annotation(pending);

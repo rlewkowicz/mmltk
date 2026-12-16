@@ -16013,6 +16013,7 @@ TEST_CASE("archive retirement cooperates across byte and descriptor shortages", 
 TEST_CASE("gzip image publication progresses within its complete archive continuation", "[benchmark][archive][resources][pipeline]") {
  using namespace mmltk::backend::data::detail;
  using namespace mmltk::backend::data::testsupport;
+ // CLEANUP-IGNORE: Independent archive size/repair dimensions differ from the compile-custody fixture parameters.
  const bool oversized = GENERATE(false, true);
  const bool repair = GENERATE(false, true);
  CAPTURE(oversized, repair);

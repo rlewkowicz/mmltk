@@ -55,6 +55,12 @@ thread_local std::size_t g_cli_allocation_count = 0U;
 namespace {
 using namespace mmltk::testsupport;
 namespace fs = std::filesystem;
+SubprocessResult run_successful_command(const std::vector<std::string>& command) {
+ auto result = run_subprocess_capture_output(command);
+ INFO(result.output_text);
+ REQUIRE(result.exit_code == 0);
+ return result;
+}
 std::vector<std::string> read_text_lines(const fs::path& path) {
  std::ifstream stream(path);
  REQUIRE((stream.is_open()));
@@ -1010,9 +1016,8 @@ TEST_CASE("Compile and migration distinguish physical tensor shards from logical
    "--format", "Tensor13", "--backend", "File", "--shards", "1", "--shard-destination", volume.string()
   };
   if (!migrate) command.insert(command.end(), {"--split", "train", "--width", "65", "--workers", "1"});
-  const auto result = run_subprocess_capture_output(command);
+  const auto result = run_successful_command(command);
   INFO(result.output_text);
-  REQUIRE(result.exit_code == 0);
   if (migrate) CHECK(result.stdout_text.contains("Published 3 images in 3 slots"));
   const auto path = target / "train.bin";
   REQUIRE(data::CompiledDataset::open(path).header().version == data::kTensorVersion);
@@ -1039,9 +1044,8 @@ TEST_CASE("generic compile uses square width fallback and preserves explicit hei
    mmltk_cli_path(), "compile", "--source-dir", (root.path() / "dataset").string(), "--output-dir", output.string(), "--split", "train", "--width", "32", "--workers", "1"
   };
   if (explicit_height) command.insert(command.end(), {"--height", "16"});
-  const auto result = run_subprocess_capture_output(command);
+  const auto result = run_successful_command(command);
   INFO(result.output_text);
-  REQUIRE(result.exit_code == 0);
   const auto compiled = data::CompiledDataset::open(output / "train.bin");
   CHECK(compiled.header().image_width == 32U);
   CHECK(compiled.header().image_height == (explicit_height ? 16U : 32U));

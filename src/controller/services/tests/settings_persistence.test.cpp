@@ -51,9 +51,9 @@ TEST_CASE("System Info selections persist independently of setup progress and re
  using backend::data::SourceTransfer;
  using frameworks::gpu::SourceChannels;
  const mmltk::testsupport::ScopedTempDir root("dma-settings");
- const auto location = install_settings(root.path());
- SettingsSystem settings;
- REQUIRE(settings.Load(location).applied());
+ LoadedSettingsFixture loaded_settings(install_settings(root.path()));
+ const auto& location = loaded_settings.location;
+ auto& settings = loaded_settings.settings;
  const auto value = [](auto choice) { return Value{static_cast<std::uint64_t>(choice)}; };
  contracts::SettingsUpdateRequest edit;
  edit.updates = {
@@ -79,9 +79,9 @@ TEST_CASE("Unequal worker placement and normalization persist as one validated t
  using Value = mmltk::frameworks::serialization::wire::FlatValue;
  namespace r = mmltk::backend::models::rfdetr;
  const mmltk::testsupport::ScopedTempDir root("training-worker-settings");
- const auto location = install_settings(root.path());
- SettingsSystem settings;
- REQUIRE(settings.Load(location).applied());
+ LoadedSettingsFixture loaded_settings(install_settings(root.path()));
+ const auto& location = loaded_settings.location;
+ auto& settings = loaded_settings.settings;
  const auto integers = [](std::initializer_list<int> values) {
   std::vector<Value> items;
   for (const auto n : values) items.emplace_back(std::int64_t{n});
@@ -123,9 +123,9 @@ TEST_CASE("loading Train models applies catalog hyperparameters while later edit
  namespace r = mmltk::backend::models::rfdetr;
  using Value = mmltk::frameworks::serialization::wire::FlatValue;
  const mmltk::testsupport::ScopedTempDir root("model-training-defaults");
- const auto location = install_settings(root.path());
- SettingsSystem settings;
- REQUIRE(settings.Load(location).applied());
+ LoadedSettingsFixture loaded_settings(install_settings(root.path()));
+ const auto& location = loaded_settings.location;
+ auto& settings = loaded_settings.settings;
  contracts::SettingsUpdateRequest configure;
  configure.training_model_count = 2;
  configure.updates.push_back({"workflows.train.compile_output.format", Value{std::uint64_t{13}}});

@@ -9,6 +9,7 @@
 namespace mmltk::backend::imaging::explore::detail {
 namespace {
 namespace projection = models::rfdetr::compiled_annotation;
+// CLEANUP-IGNORE: Kernel setup precedes independent Explore and training projections with different outputs.
 __global__ void project_annotation_kernel(models::rfdetr::TargetProjection p, CompiledAnnotationOutput output) {
  const auto label = p.source().instance(p.ordinal);
  const auto span = p.source().joint_span(p.ordinal, p.joint_capacity);

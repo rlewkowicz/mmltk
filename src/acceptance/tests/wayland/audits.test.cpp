@@ -50,9 +50,20 @@
 #include "browser_audit.h"
 namespace mmltk::acceptance::wayland {
 namespace {
+struct SubmissionFixture final {
+ const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 0U, 99U, 1};
+ const CanvasSubmission capture = CanvasSubmission::from_words(mark);
+};
 [[nodiscard]] std::fstream measurement_file(const std::filesystem::path& path) {
  std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
  stream.exceptions(std::ios::badbit | std::ios::failbit);
+ return stream;
+}
+[[nodiscard]] std::fstream measurement_file(const std::filesystem::path& path, std::uint64_t expected) {
+ auto stream = measurement_file(path);
+ std::uint64_t version{};
+ stream.read(reinterpret_cast<char*>(&version), sizeof(version));
+ REQUIRE(version == expected);
  return stream;
 }
 void check_preferred_issue(const std::optional<WorkloadIssue>& preferred, const std::optional<WorkloadIssue>& other) {
@@ -173,10 +184,7 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
  REQUIRE(std::filesystem::file_size(pack_path) == sizeof(Packing));
  const bool measured = GENERATE(false, true);
  if (measured) {
-  auto timing = measurement_file(pack_path);
-  std::uint64_t version{};
-  timing.read(reinterpret_cast<char*>(&version), sizeof(version));
-  REQUIRE(version == Packing::signature);
+  auto timing = measurement_file(pack_path, Packing::signature);
   decltype(Packing::windows)::value_type sample{};
   for (std::uint64_t i = 100; i > 0; --i) sample.add(i);
   timing.seekp(offsetof(Packing, windows));
@@ -186,22 +194,14 @@ TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects
  using Gpu = backend::media::live::performance::GpuMeasurement;
  const auto companion = path.string() + ".gpu";
  REQUIRE(std::filesystem::file_size(companion) == sizeof(Gpu));
- {
-  auto gpu = measurement_file(companion);
-  std::uint64_t version{};
-  gpu.read(reinterpret_cast<char*>(&version), sizeof(version));
-  REQUIRE(version == Gpu::signature);
- }
+ { auto gpu = measurement_file(companion, Gpu::signature); }
  using Analysis = backend::media::live::performance::AnalysisMeasurement;
  const auto coverage = measured ? GENERATE(0U, 1U, 9U) : 0U;
  const auto analysis_path = path.string() + ".analysis";
  REQUIRE(std::filesystem::file_size(analysis_path) == sizeof(Analysis));
  static_assert(sizeof(Analysis::Crop) == 344 && alignof(Analysis::Crop) == 8);
  if (measured) {
-  auto sidecar = measurement_file(analysis_path);
-  std::uint64_t version{};
-  sidecar.read(reinterpret_cast<char*>(&version), sizeof(version));
-  REQUIRE(version == 0x4d4d4c544b414e06ULL);
+  auto sidecar = measurement_file(analysis_path, 0x4d4d4c544b414e06ULL);
   const bool attached = true;
   sidecar.seekp(offsetof(Analysis, attached));
   sidecar.write(reinterpret_cast<const char*>(&attached), sizeof(attached));
@@ -886,8 +886,7 @@ TEST_CASE("Quiet packaged analysis pairs advancing canvas submissions with indep
  CHECK_FALSE(PerformanceAudit::advancing_analysis(initial, next));
 }
 TEST_CASE("Hold requires a selected analyzed result and the same submission around its layout", "[workspace][audit][performance]") {
- const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 0U, 99U, 1};
- const auto capture = CanvasSubmission::from_words(mark);
+ const auto [mark, capture] = SubmissionFixture{};
  nlohmann::json state{
   {"running", true}, {"processing", true}, {"held", true}, {"resume_enabled", true}, {"waiting_for_held_draw", false},
   {"submissions", {{"first", mark}, {"last", mark}, {"capture_changed", false}, {"revision_changed", false}, {"before_layout", 1}, {"after_layout", 1}}}
@@ -1514,8 +1513,7 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
 }
 TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
  const auto active_stage = GENERATE(WorkloadStage::Analysis, WorkloadStage::Preview);
- const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 0U, 99U, 1};
- const auto capture = CanvasSubmission::from_words(mark);
+ const auto [mark, capture] = SubmissionFixture{};
  nlohmann::json browser{
   {"workspace_marks", 2}, {"first_workspace_mark", mark}, {"last_workspace_mark", mark}, {"capture_session_changed", false}, {"marks_before_window_start", 1}, {"marks_after_window_end", 1},
   {"active_workspace_advances", 0}

@@ -16,6 +16,12 @@ extern "C" {
     fn settle_retained_workspace(session: u64, completed: &wasm_bindgen::JsValue);
 }
 
+fn same_crop_layout(actual: &LiveCaptureFacts, expected: &LiveCaptureFacts) -> bool {
+    actual.identity == expected.identity
+        && actual.regions == expected.regions
+        && actual.committed == expected.committed
+}
+
 const IMAGE: &str = "live.crop.image";
 const RECT: &str = "live.crop.rectangle";
 const PREVIEW: &str = "live.crop.preview";
@@ -530,9 +536,7 @@ impl State {
                 if capture.previouscrop.is_some() {
                     return Task::none();
                 }
-                if capture.identity != original.identity
-                    || capture.regions != original.regions
-                    || capture.committed != original.committed
+                if !same_crop_layout(capture, original)
                     || capture.croprefusal.is_some()
                     || !capture.rejectedplacements.is_empty()
                 {
@@ -1180,10 +1184,7 @@ impl State {
                 if capture.previouscrop.is_some() {
                     return Task::none();
                 }
-                if capture.identity != original.identity
-                    || capture.regions != original.regions
-                    || capture.committed != original.committed
-                {
+                if !same_crop_layout(capture, original) {
                     driver.fail("Native Undo did not restore the original ordered screen regions");
                     return Task::none();
                 }
@@ -1192,10 +1193,7 @@ impl State {
             Stage::DraftReopened if model.live_preview_matches() => {
                 let original = self.original_crop.take().unwrap();
                 let capture = &live.unwrap().capture;
-                if capture.mode != LiveCaptureMode::Editing
-                    || capture.identity != original.identity
-                    || capture.regions != original.regions
-                    || capture.committed != original.committed
+                if capture.mode != LiveCaptureMode::Editing || !same_crop_layout(capture, &original)
                 {
                     driver.fail("Reopened screen draft lost its native restored layout");
                     return Task::none();
