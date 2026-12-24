@@ -1,21 +1,9 @@
 {
-  "sources": {
-    "gpu-unlock-firmware-extractor": {
-      "url": "https://github.com/Zagitta/gpu-unlock.git",
-      "commit": "7eb51bccae0a0b7e599e084d971170e9a1e82d0c"
-    },
-    "gpu-unlock-ada": {
-      "url": "https://github.com/JustAResearcher/gpu-unlock-ada.git",
-      "commit": "d28c485418c3d9d034cd4bac19200bc33dd3453b",
-      "version": "1.1.1",
-      "pci": "0000:01:00.0",
-      "device": "0x2783",
-      "parameter": "ad104_experimental",
-      "installer": {
-        "filename": "NVIDIA-Linux-x86_64-610.43.03-no-compat32.run",
-        "url": "https://download.nvidia.com/XFree86/Linux-x86_64/610.43.03/NVIDIA-Linux-x86_64-610.43.03-no-compat32.run",
-        "sha256": "e084451db730a6df29d3d74f655749c4d236e3c945f7d94b5205e84318fe2f90"
-      }
-    }
+  "version": "2.0.0",
+  "pci": "0000:01:00.0",
+  "device": "0x2203",
+  "firmware_inputs": {
+    "NVIDIA-kernel-module-source-610.43.03.tar.xz": "7e118923c7a23edc36114d63273a46e3e04e9af98695a42203e7ac2dfe9fc1dc",
+    "NVIDIA-Linux-x86_64-610.43.03-no-compat32.run": "e084451db730a6df29d3d74f655749c4d236e3c945f7d94b5205e84318fe2f90"
   }
 }

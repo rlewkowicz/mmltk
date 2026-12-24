@@ -575,6 +575,10 @@ pub(super) fn handoff(
 /// Every modal keeps Status in the same Tab cycle, including a dialog whose
 /// Stop button is awaiting admission. Anonymous focusables participate by index.
 pub(crate) fn traverse(reverse: bool) -> iced::Task<Message> {
+    iced_runtime::task::effect(iced_runtime::Action::widget(cycle_focus(reverse)))
+}
+
+pub(crate) fn cycle_focus(reverse: bool) -> impl widget::Operation {
     use operation::focusable::Count;
     struct Select {
         index: usize,
@@ -608,8 +612,8 @@ pub(crate) fn traverse(reverse: bool) -> iced::Task<Message> {
             .map_or(0, |index| index + 1);
         Select { index, next: 0 }
     }
-    iced_runtime::task::effect(iced_runtime::Action::widget(operation::then(
+    operation::then(
         operation::focusable::count(),
         if reverse { previous } else { next },
-    )))
+    )
 }

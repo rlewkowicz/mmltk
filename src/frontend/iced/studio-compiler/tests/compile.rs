@@ -706,7 +706,8 @@ fn selector_borrows_catalog_rows_and_defers_admission_and_focus() {
     assert!(view.contains(".identity()"));
     assert!(view.contains("Action::Choose("));
     assert!(view.contains("a.escape = if _state.open { Some(Action::Dismiss) } else { None }"));
-    assert!(view.contains("a.style.breakpoint = 314.0;"));
+    assert!(view.contains("a.dismiss = Some(Action::Dismiss);"));
+    assert!(view.contains(".resolution,"));
     assert!(view.contains("pub(crate) open: bool"));
     assert!(
         view.contains("fn weights_choose(&mut self, arg0: <PresetCatalogEntry as Identity>::Key)")
@@ -718,6 +719,8 @@ fn selector_borrows_catalog_rows_and_defers_admission_and_focus() {
     assert!(reducer.find("weights_choose").unwrap() < reducer.find("*self = next;").unwrap());
     assert_eq!(reducer.matches("owner.weights_choose(").count(), 1);
     assert_eq!(reducer.matches("owner.weights_browse(").count(), 1);
+    site.selector_entry(r#"<div on:dismiss={weights.browse}><span>Menu</span></div>"#);
+    site.reject("on:dismiss requires a button followed by a conditional div");
 }
 
 #[test]

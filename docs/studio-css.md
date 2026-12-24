@@ -156,8 +156,7 @@ has room. The buttons lack actions, so they appear disabled. Use a bound
 
 In the product, use `class="grid grid--pair"` and `class="action"` for the
 shared versions. [ModelSelector](../src/frontend/iced/site/components/ModelSelector.studio.html)
-uses a full-width disclosure and a scrollable catalog. The preset buttons
-inside use `grid--pair-wide`. Changing a class changes layout or paint. Event bindings, keys
+uses a full-width trigger and a floating catalog with one preset per row. Changing a class changes layout or paint. Event bindings, keys
 and field ownership remain separate.
 
 ## Scope and cascade

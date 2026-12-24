@@ -344,17 +344,12 @@ fi
     version = "foreign"
     refuses(preflight, "package changed")
     version = pin["modules"]["version"]
-    for before, after in [('set default="0"','set default="1"'), ("save_env next_entry", "echo next_entry"),
-                          ('load_env -f "${env_block}"', "load_env -f /foreign"),
-                          ('set next_entry="${prev_entry}"', "set next_entry=1"),
-                          ("source $prefix/custom.cfg", "source /foreign"), ("quiet", "quiet mitigations=off"),
-                          ("initrd /boot/", "initrd /other/"), ("linux /boot/", "linux /other/")]:
+    customized = grub.read_text().replace('set default="0"', 'set default="mmltk-dma-local"')
+    customized = customized.replace("source $prefix/custom.cfg", "source /foreign")
+    assert ubuntu_menu(customized, release, root) == state["options"]
+    for before, after in [("quiet", "quiet mitigations=off"), ("linux /boot/", "linux /other/"),
+                          ("root=UUID=" + root, "root=UUID=foreign")]:
         refuses(lambda: ubuntu_menu(grub.read_text().replace(before,after),release,root))
-    for anchor, override in [('if [ "${next_entry}" ] ; then', "set next_entry=1"),
-                             ("if [ -f  ${config_directory}", "set config_directory=/foreign"),
-                             ("if [ -f  ${config_directory}", "set prefix=/foreign"),
-                             ("if [ -f  ${config_directory}", "load_env -f /foreign")]:
-        refuses(lambda: ubuntu_menu(grub.read_text().replace(anchor, override + "\n" + anchor),release,root))
     for key in ("next_entry","prev_saved_entry","env_block"):
         fields[key] = "foreign"
         refuses(preflight)
@@ -448,7 +443,7 @@ with tempfile.TemporaryDirectory() as tmp:
     PREFIX.mkdir()
     OS_RELEASE = dict(ID="fedora")
     binding = PREFIX / "deployment.json"
-    deployment = dict(platform="fedora", devices={key:dict(uuid="GPU-"+str(i), device="0x2203") for i,key in enumerate(targets)})
+    deployment = dict(platform="fedora", devices={key:dict(uuid="GPU-"+str(i), device="0x2783") for i,key in enumerate(targets)})
     binding.write_text(json.dumps(deployment))
     shutil.copyfile(source / "gpu-unlock.lock.json", PREFIX / "gpu-unlock.lock.json")
     manifest = dict(driver=dict(pci=targets), files={"deployment.json":digest(binding)}, sources={"deployment":digest(binding)})
@@ -456,7 +451,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (pci / target).mkdir(parents=True)
         (driver / target).mkdir(parents=True)
         (pci / target / "vendor").write_text("0x10de\n")
-        (pci / target / "device").write_text("0x2203\n")
+        (pci / target / "device").write_text("0x2783\n")
         (pci / target / "class").write_text("0x030000\n")
         (driver / target / "information").write_text("GPU UUID: GPU-" + str(index) + "\n")
 )PY" + std::string(body));
@@ -475,15 +470,15 @@ TEST_CASE("DMA exporter targets match physical GPUs before boot selection", "[dm
         raise AssertionError("unmatched GPU inventory was accepted")
     refuses(dict(manifest,driver=dict(pci=targets + [targets[0]])))
     refuses(dict(manifest,driver=dict(pci=["0000:09:00.0"])))
-    refuses(dict(manifest,unlock=dict(pci=targets[0],device="0x2783")))
-    (pci / targets[0] / "device").write_text("0x2783\n")
+    refuses(dict(manifest,unlock=dict(pci=targets[0],device="0x2203")))
+    (pci / targets[0] / "device").write_text("0x2203\n")
     refuses(manifest)
-    deployment["devices"][targets[0]]["device"] = "0x2783"
+    deployment["devices"][targets[0]]["device"] = "0x2203"
     binding.write_text(json.dumps(deployment))
     refuses(manifest)
     manifest["files"]["deployment.json"] = manifest["sources"]["deployment"] = digest(binding)
     refuses(manifest)
-    manifest["unlock"] = json.loads((PREFIX / "gpu-unlock.lock.json").read_text())["sources"]["gpu-unlock-ada"]
+    manifest["unlock"] = json.loads((PREFIX / "gpu-unlock.lock.json").read_text())
     assert verify_gpu_targets(manifest, pci, driver)[targets[0]] == "GPU-0"
     (pci / targets[1] / "vendor").write_text("0x144d\n")
     (pci / targets[1] / "class").write_text("0x010802\n")
@@ -526,14 +521,14 @@ TEST_CASE("DMA exporter targets match physical GPUs before boot selection", "[dm
     assert not re.search(pattern, 'NVRM: Xid (PCI:0000:01:00): 45, channel cleanup')
     target = targets[0]
     directory = Path('/sys/module/gpu_unlock')
-    for name, value in (('notes/.note.gnu.build-id', 'unlock-note'), ('version', '1.1.1'), ('taint', 'O'),
-                        ('parameters/targets', target), ('parameters/ad104_experimental', 'Y')):
+    for name, value in (('notes/.note.gnu.build-id', 'unlock-note'), ('version', '2.0.0'), ('taint', 'O'),
+                        ('parameters/targets', target)):
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value)
-    manifest['unlock'] = dict(pci=target, parameter='ad104_experimental', version='1.1.1',
+    manifest['unlock'] = dict(pci=target, version='2.0.0',
                               note=digest(directory / 'notes/.note.gnu.build-id'))
-    Path('/proc/cmdline').write_text('mitigations=off gpu_unlock.targets=' + target + ' gpu_unlock.ad104_experimental=1')
+    Path('/proc/cmdline').write_text('mitigations=off gpu_unlock.targets=' + target)
     def command(*args, **kwargs):
         if args[0] == 'systemctl':
             return 'active'
@@ -1461,7 +1456,7 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
   REQUIRE(expected.at("device") == scalar(fs::path("/sys/bus/pci/devices") / bdf / "device"));
   if (ubuntu) CHECK(live.at("devices").at(bdf).at("domain") == "none");
  }
- const auto unlock = read(installed / "gpu-unlock.lock.json").at("sources").at("gpu-unlock-ada");
+ const auto unlock = read(installed / "gpu-unlock.lock.json");
  const auto bdf = unlock.at("pci").get<std::string>();
  const bool matched = deployment.at("devices").contains(bdf) && deployment.at("devices").at(bdf).at("device") == unlock.at("device");
  REQUIRE(manifest.contains("unlock") == matched);

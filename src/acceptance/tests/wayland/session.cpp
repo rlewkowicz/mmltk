@@ -1036,12 +1036,16 @@ void check_model_title(const BrowserHostProcess& process, const std::filesystem:
  inspect_tooltip(process, directory, std::string{"Choose preset · "} + filename);
  capture_inspected_window(process, "studio-redesign/model-filename-tooltip");
  const auto start = inspected_control(layout, "train.primary").at("css");
+ const auto options = inspected_control(layout, "train.dataset.options").at("css");
  layout = inspect_pointer(process, actions, text[0] + text[2] / 2, text[1] + text[3] / 2, 0);
  const auto presets = inspected_control(layout, "train.model.presets").at("css").get<InspectorRect>();
  CHECK(presets[2] <= card[2]);
  CHECK(presets[3] > 0);
- CHECK(presets[3] < card[3]);
+ CHECK(presets[1] >= chooser[1] + chooser[3] - 1);
+ CHECK(inspected_control(layout, "train.card.model").at("css").get<InspectorRect>() == card);
+ capture_inspected_window(process, "studio-redesign/model-dropdown");
  CHECK(inspected_control(layout, "train.primary").at("css") == start);
+ CHECK(inspected_control(layout, "train.dataset.options").at("css") == options);
  // The model name opens the catalog. Its first row exposes the full selectable filename.
  const auto& nodes = layout.at("nodes");
  const auto name = std::ranges::find_if(nodes, [&](const nlohmann::json& node) {
@@ -1055,7 +1059,8 @@ void check_model_title(const BrowserHostProcess& process, const std::filesystem:
  inspect_pointer(process, actions, row[0] + row[2] / 2, row[1] + row[3] / 2, 0);
  copy_focused_selection(process, actions);
  CHECK(inspect_script(process, directory / "clipboard.js", "return navigator.clipboard.readText();") == filename);
- process.Inspect({"click", "--id", "train.model.choose"});
+ layout = process.Inspect({"click", "--id", "train.model.choose"});
+ CHECK_FALSE(find_inspected_control(layout, "train.model.presets"));
 }
 void check_compact_timing(const nlohmann::json& layout) {
  const auto timing = inspected_control(layout, "live.card.ttd").at("bounds").get<InspectorRect>();
@@ -1638,6 +1643,25 @@ namespace {
 nlohmann::json await_inspected_control(const BrowserHostProcess& process, const std::filesystem::path& directory, const char* id, std::string condition = "true") {
  return inspect_script(process, directory / "studio-view.js", studio::await_layout_script(id, condition));
 }
+void check_coco_options(const BrowserHostProcess& process, const std::filesystem::path& directory) {
+ const auto click = [&](const char* id) {
+  auto layout = await_inspected_control(process, directory, id);
+  reveal_inspected_control(process, std::move(layout), id);
+  return process.Inspect({"click", "--id", id});
+ };
+ click("train.dataset.options");
+ click("train.dataset.benchmark_override");
+ click("train.dataset.benchmark.coco");
+ click("train.dataset.coco.train_masks");
+ click("train.dataset.coco.val_masks");
+ const auto layout = click("train.dataset.coconut.recover_dropped_masks");
+ CHECK(find_inspected_control(layout, "train.dataset.coco.unlabeled"));
+ CHECK(find_inspected_control(layout, "train.dataset.coco.objects365"));
+ CHECK_FALSE(find_inspected_control(layout, "train.dataset.validation.coconut"));
+ capture_inspected_window(process, "studio-redesign/coco-options");
+ click("train.dataset.benchmark_override");
+ click("train.dataset.options");
+}
 void check_studio_navigation(const BrowserHostProcess& process, const std::filesystem::path& directory, int height) {
  for (const int width : {1020, 1500}) {
   resize_inspected_window(process, width, height);
@@ -1668,12 +1692,15 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
   reveal_inspected_control(process, std::move(layout), "train.model.choose");
   layout = process.Inspect({"click", "--id", "train.model.choose"});
   REQUIRE_FALSE(inspected_control(layout, "train.model.presets").at("visible").is_null());
-  process.Inspect({"click", "--id", "train.model.choose"});
+  layout = process.Inspect({"click", "--id", width == 1020 ? "train.model.choose" : "train.model.choose.preset.rf-detr-nano"});
+  CHECK_FALSE(find_inspected_control(layout, "train.model.presets"));
+  if (width == 1500) CHECK(inspected_text(layout, "RF-DETR Nano"));
  }
  auto prediction = process.Inspect({"click", "--id", "navigation.predict"});
  reveal_inspected_control(process, std::move(prediction), "predict.source.image");
  process.Inspect({"click", "--id", "predict.source.image"});
- prediction = await_inspected_control(process, directory, "predict.resampling.native");
+ // The first row becomes inspectable while the disclosure still clips the second.
+ prediction = await_inspected_control(process, directory, "predict.resampling.torch_antialias");
  const auto bounds = [&](const char* id) { return inspected_control(prediction, id).at("css").get<InspectorRect>(); };
  const auto inputs = bounds("predict.card.inputs");
  const auto settings = bounds("workflow.advanced");
@@ -2961,6 +2988,7 @@ void WaylandSession::RunWorkflows() {
     layout = process.Inspect({"click", "--id", "navigation.train"});
     check_model_title(process, working.path(), setup_at_start(process, layout));
     capture_inspected_window(process, "ui-redesign/model-controls-light");
+    check_coco_options(process, working.path());
     process.Inspect({"click", "--id", "navigation.settings"});
     process.Inspect({"click", "--id", "settings.dark_mode"});
     capture_inspected_window(process, "ui-redesign/settings-dark");

@@ -20,11 +20,10 @@ Start from the ordinary `7.0.0-56-generic` kernel or an existing MMLTK DMA boot
 with the open NVIDIA `620.73.04` driver. Keep the stock Ubuntu initramfs tooling. The helper
 uses `dracut-core` to build its own initramfs. It needs `dpkg-query`,
 `findmnt`, `grub-probe`, `grub-script-check` and `grub-editenv`. The supported
-layout has a direct ext4 NVMe root containing `/boot/grub`, an ordinary Ubuntu
-entry first, `GRUB_DEFAULT=0`, the standard environment handling and the final
-`41_custom` hook. An existing foreign `/boot/grub/custom.cfg`, another boot
-choice or a GRUB override blocks setup. Keep the stock kernel, initramfs,
-configuration and menu intact.
+layout has a direct ext4 NVMe root containing `/boot/grub`, a discoverable
+entry for the pinned stock kernel and the final `41_custom` hook. Existing
+saved selections and GRUB customizations are accepted and replaced during
+activation. Keep the stock kernel, initramfs, configuration and menu intact.
 
 Arrange for the operator to disable the IOMMU in firmware before the DMA boot
 starts. This affects every OS boot. Ubuntu verification rejects active IOMMU
@@ -72,12 +71,13 @@ archives. [package-files.txt](package-files.txt) lists the complete source
 inventory. The wrapper selects the host distribution and records PCI
 addresses, device IDs and GPU UUIDs in `deployment.json`. Moving or replacing
 a GPU requires a new package review. The exporter accepts only the selected
-PCI addresses supplied by the trial entry.
+PCI addresses supplied by the DMA entry.
 
-Only the matching PCI address and device in the [Ada unlock lock](gpu-unlock.lock.json)
-select the experimental signed unlock module, generated firmware and notices.
-Other GPUs, including the RTX 3090 Ti, require none of these assets. For an
-unlock trial preserve the reviewed firmware sources and use a cold power cycle
+The [unlock policy](gpu-unlock.lock.json) selects the RTX 3090 Ti at
+`0000:01:00.0`. Place both listed NVIDIA files in `build/gpu-dma/gpu-unlock-inputs/`
+before building. The builder verifies their hashes and uses the local
+`platform/gpu-dma/unlock` module and firmware extractors. Other GPUs skip the unlock. For an
+unlock boot preserve the reviewed firmware sources and use a cold power cycle
 for the first boot.
 
 Review the directory named by `build/gpu-dma/current`, its `manifest.json`,

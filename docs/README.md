@@ -33,7 +33,7 @@
 | [Datasets](datasets.md) | Directory inputs, exported subsets and [Live training segments](datasets.md#live-training-segments), indexed compiled files, batch loading, keypoints, augmentation, and resampling |
 | [Compilation execution](compile-execution.md) | Scheduling, pinned storage, cancellation, and file settlement |
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
-| [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |
+| [Benchmark performance](benchmark-performance.md) | Dataset compiler measurements and interpretation, [RTX 3090 Ti training and Tensor Core throughput](benchmark-performance.md#rf-detr-nano-on-the-rtx-3090-ti) |
 | [GPU execution](gpu-execution.md) | [CPU and memory placement](gpu-execution.md#device-and-numa-placement), evaluation readback, [camera transports](gpu-execution.md#live-camera-input), screen ingress, [Live timing](gpu-execution.md#live-timing), and [graphics handoffs](gpu-execution.md#shared-workspace-interoperability) |
 | [Disk and capture DMA](gpu-dma.md) | System Info, enrollment, recovery, [startup selection](gpu-dma.md#startup-selection), tensor storage, throughput targets and training quality |
 

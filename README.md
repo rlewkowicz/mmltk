@@ -2,6 +2,65 @@
 
 A real time interface for training, prediction, annotation, augmentation, and composition of popular open source models.
 
+## Gallery
+
+All four views ran at once on a single RTX 3090 Ti. RF-DETR Nano kept training on COCO in the background during dataset browsing, neural upscaling and live screen segmentation. Click any screenshot for the full-size view.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/train.png"><img src="docs/screenshots/train.png" width="100%" alt="RF-DETR Nano training on COCO with live loss and learning rate plots"></a><br>
+      <strong>Train</strong><br>
+      RF-DETR Nano reached <strong>115.2 images/s</strong> at 384 × 384 with a batch size of 32. The dashboard tracks loss, learning rates and class errors as training progresses.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/live.png"><img src="docs/screenshots/live.png" width="100%" alt="A Firefox window showing a group photo in front of the Live preview with people and bags highlighted"></a><br>
+      <strong>Live</strong><br>
+      Live captures the desktop, including the Firefox window in the foreground. The enlarged preview behind it shows RF-DETR Seg Nano highlighting people and bags in the browser photo.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/explore.png"><img src="docs/screenshots/explore.png" width="100%" alt="Explore gallery showing COCO validation images with colored labels, boxes, and masks"></a><br>
+      <strong>Explore</strong><br>
+      Browse all 5,000 COCO validation images, filter by class, and toggle labels, boxes, and COCONut masks to see exactly what’s in the compiled dataset.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/explore-viewer.png"><img src="docs/screenshots/explore-viewer.png" width="100%" alt="Explore viewer with neural upscaling selected and individual masks over a crowded scene"></a><br>
+      <strong>Explore viewer</strong><br>
+      Open a sample, turn on neural upscaling, and zoom in to see where one person’s mask ends and the next begins.
+    </td>
+  </tr>
+</table>
+
+## 🚀 RF-DETR Nano on COCO at 384 × 384
+
+### Compute-normalized comparison
+
+| GPU | Framework | Epoch | Stock TFLOPS | Peak × time (PFLOP) | Epochs/h per 100 TFLOPS ↓ | mmltk ÷ row |
+|---|---|---:|---:|---:|---:|---:|
+| **RTX 3090 Ti** | **mmltk** | **17m 06s** | **80.0** | **82.1** | **4.39** | **1.00×** |
+| RTX PRO 6000 Blackwell | RF-DETR compiled | ≈7m 12s | 503.8 | 217.6 | 1.65 | 2.65× |
+| NVIDIA L4 | RF-DETR compiled | ≈35m 00s | 121.0 | 254.1 | 1.42 | 3.10× |
+| RTX PRO 6000 Blackwell | RF-DETR 1.11.0 | 9m 11s | 503.8 | 277.6 | 1.30 | 3.38× |
+| NVIDIA L4 | RF-DETR 1.11.0 | 46m 13s | 121.0 | 335.5 | 1.07 | 4.09× |
+| NVIDIA L4 | RF-DETR 1.9.0 | 96m 41s | 121.0 | 701.9 | 0.51 | 8.55× |
+
+The table ranks runs by **epochs per hour per 100 stock TFLOPS**, highest first. Each GPU uses NVIDIA’s dense FP16/BF16 rating with FP32 accumulation. **Peak × time** estimates the theoretical capacity over one epoch. The last column divides mmltk’s normalized rate by each row’s rate.
+
+The first mmltk epoch processed **118,176 training images** and **5,000 validation images** from COCO 2017 with COCONut annotations. All times include validation. The 3090 Ti and L4 used batches of 32. Blackwell used 128.
+
+**The 3090 Ti ran with extended Tensor Core throughput enabled.** Its normalized rate is **4.39** using the stock 80 TFLOPS rating and **2.23** using the training profile’s estimated 157.4 TFLOPS ceiling. The ratios reflect both hardware and training settings. See the [stock specifications, system measurements and calculations](docs/benchmark-performance.md#rf-detr-nano-on-the-rtx-3090-ti).
+
+### What keeps the 3090 Ti busy
+
+- **[Compile COCO once](docs/datasets.md#why-compiled-loading-is-fast).** The compiled tensors occupy about 219 GB. Training reads them directly, skipping JPEG decoding, image resizing and annotation parsing on each pass.
+- **[Move data with DMA](docs/gpu-dma.md#storage-and-tensor-layout).** On supported systems, direct memory access lets NVMe storage feed tensors straight into GPU memory. Auto can also stage batches in reusable pinned RAM and copy them asynchronously. This run recorded Auto without logging which path it took.
+- **[Prepare the next batch early](docs/rfdetr-training.md#bounded-next-batch-preparation).** While the GPU works on one batch, mmltk prefetches images, plans augmentations and uploads targets for the next. CUDA handles the image transforms on the GPU.
+- **[Get more floating-point throughput](docs/rfdetr-training.md#execution-precision).** Mixed precision lets eligible operations use FP16 Tensor Cores while keeping model weights and matching costs in FP32. Gradient scaling protects small gradients from underflow.
+- **[Cut per-step overhead](docs/rfdetr-training.md#native-selective-compilation).** The C++ training loop reuses compiled portions of the model and loss calculations. Fused AdamW updates groups of parameters together, reducing GPU kernel launches.
+- **[Overlap validation work](docs/rfdetr-workflows.md#evaluation-metrics-and-retained-samples).** The CPU matches predictions to labels while the GPU processes later batches. All 5,000 validation images took **6.63 seconds** in that first epoch.
+
 ## Current State
 
 ### Questionable License

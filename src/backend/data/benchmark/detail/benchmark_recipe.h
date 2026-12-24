@@ -70,10 +70,9 @@ struct CoconutRecipePreparation {
  std::shared_ptr<CoconutRecipeInputs> inputs;
  std::vector<CoconutComponent> components;
  // Cached components need publication; freshly imported native images already published.
- std::optional<NormalizedAnnotationIndex> stock_validation;
+ std::vector<CocoAnnotationSplit> stock_splits;
  bool annotation_cache_hit = true;
  std::uint64_t annotation_storage_bytes = 0;
- std::uint64_t stock_validation_generation = 0;
  std::uint64_t duplicate_xl_images = 0;
  std::uint64_t validation_images = 0;
  nlohmann::json manifest;
@@ -97,7 +96,7 @@ private:
  bool attempted_ = false;
  bool warned_ = false;
 };
-[[nodiscard]] CoconutRecipeCatalog coconut_recipe_catalog(CoconutValidation);
+[[nodiscard]] CoconutRecipeCatalog coconut_recipe_catalog(BenchmarkDatasetSelection);
 [[nodiscard]] CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig&, const BenchmarkCacheLayout&, const CoconutRecipeCatalog&, std::span<const AdmittedRecipeArchive>,
  const CoconutPhysicalMembership&, ProgressReporter&, CoconutFailureReport&, std::size_t, mmltk::common::concurrency::CancellationObservation, const BenchmarkTraceSink&,
  std::shared_ptr<CoconutRecipeInputs> inputs = {}, BenchmarkCompilePipeline* execution = nullptr, CompileAllowance preparation = {}, CocoAnnotationInputObserver stock_input = {});

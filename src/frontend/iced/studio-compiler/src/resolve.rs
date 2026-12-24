@@ -815,6 +815,7 @@ const ELEMENTS: &[(&str, Content, &[&str])] = &[
         &[
             "key",
             "on:escape",
+            "on:dismiss",
             "return-focus",
             "hidden",
             "suspend",
@@ -988,6 +989,15 @@ pub fn primitive(node: &Node) -> Result<Content> {
             .error(format!("<{}> cannot have children", node.tag)));
     }
     if node.tag == "div" {
+        if node.get("on:dismiss").is_some()
+            && !matches!(node.children.as_slice(), [button, branch]
+                if button.tag == "button" && branch.tag == "if"
+                    && matches!(branch.children.as_slice(), [panel] if panel.tag == "div"))
+        {
+            return Err(node
+                .at
+                .error("on:dismiss requires a button followed by a conditional div"));
+        }
         if node.get("return-focus").is_some() {
             node.need("on:escape")?;
         }

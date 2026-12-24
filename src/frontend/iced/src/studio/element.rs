@@ -289,12 +289,21 @@ pub(super) fn div<'a, M: Clone + 'a>(
 }
 
 pub(super) fn div_with<'a, M: Clone + 'a>(
-    attrs: Attrs<'a, M>,
-    children: Vec<Item<'a, M>>,
+    mut attrs: Attrs<'a, M>,
+    mut children: Vec<Item<'a, M>>,
     wrap: impl FnOnce(Element<'a, M>) -> Element<'a, M>,
 ) -> Element<'a, M> {
-    let content = wrap(layout(attrs.style, children));
-    frame(attrs, content)
+    let content = if let Some(dismiss) = attrs.dismiss.take() {
+        let panel = (children.len() == 2).then(|| children.pop().unwrap());
+        super::dropdown::view(
+            layout(attrs.style, children),
+            panel.map(Item::into_element),
+            dismiss,
+        )
+    } else {
+        layout(attrs.style, children)
+    };
+    frame(attrs, wrap(content))
 }
 
 pub(super) fn frame<'a, M: Clone + 'a>(

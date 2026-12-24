@@ -37,7 +37,7 @@ using Cancellation = mmltk::common::concurrency::CancellationObservation;
 namespace common_io = mmltk::common::io;
 [[noreturn]] void invalid(std::string_view detail) { throw CoconutInputError("COCONut: " + std::string(detail)); }
 std::optional<CoconutPhysicalName> admit_record(CoconutEdition edition, const CoconutRecord& record) {
- if (edition == CoconutEdition::Base || edition == CoconutEdition::RelabeledValidation) {
+ if (coconut_coco_training(edition) || edition == CoconutEdition::RelabeledValidation) {
   if (parse_coconut_coco_member(record.file_name) != record.image_id) invalid("COCO row filename/image_id mismatch: " + record.file_name);
   return std::nullopt;
  }
@@ -52,6 +52,7 @@ std::span<const CoconutImageNamespace> coconut_release_sources(CoconutEdition ed
  static constexpr CoconutImageNamespace objects[]{CoconutImageNamespace::Objects365V2};
  static constexpr CoconutImageNamespace objects_validation[]{CoconutImageNamespace::Objects365V1};
  switch (edition) {
+  case CoconutEdition::Small: return std::span(base).first<1>();
   case CoconutEdition::Base: return base;
   case CoconutEdition::RelabeledValidation: return validation;
   case CoconutEdition::Large:
@@ -147,11 +148,11 @@ struct CoconutPhysicalMembership::Impl {
      continue;
     releases[release.edition].push_back(&artifact);
    }
-  // Stock validation uses the same physical COCO domain even when its
-  // annotations come from the original catalog instead of a COCONut release.
-  if (!releases.contains(CoconutEdition::RelabeledValidation))
-   for (auto& artifact : artifacts)
-    if (artifact.archive->origin.source == CoconutImageNamespace::CocoValidation) releases[CoconutEdition::RelabeledValidation].push_back(&artifact);
+  // Stock annotations use the same physical COCO domains as their relabeled counterparts.
+  for (const auto edition : {CoconutEdition::Small, CoconutEdition::RelabeledValidation})
+   if (!releases.contains(edition))
+    for (auto& artifact : artifacts)
+     if (artifact.archive->origin.source == coconut_release_sources(edition).front()) releases[edition].push_back(&artifact);
  }
  explicit Impl(std::span<const CoconutPhysicalImage> values, Cancellation cancel) : cancellation(cancel) {
   for (const auto& image : values) {

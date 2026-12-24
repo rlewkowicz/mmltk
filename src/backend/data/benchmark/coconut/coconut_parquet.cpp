@@ -321,7 +321,7 @@ void read_batch(const arrow::RecordBatch& batch, const CoconutImportLimits& limi
      segment.isthing = boolean(segment_fields->get<&CoconutParquetSegment::isthing>(), index, "isthing");
      segment.crowd = boolean(segment_fields->get<&CoconutParquetSegment::iscrowd>(), index, "iscrowd");
      segment.ignore = boolean(segment_fields->get<&CoconutParquetSegment::ignore>(), index, "ignore");
-     if (!areas->IsNull(index)) {
+     if (areas && !areas->IsNull(index)) {
       segment.area = integer_areas ? static_cast<double>(integer_areas->Value(index)) : floating_areas->Value(index);
       if (!std::isfinite(*segment.area) || *segment.area < 0) malformed("area");
      }

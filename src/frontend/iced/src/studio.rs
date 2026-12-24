@@ -1,6 +1,7 @@
 //! Primitive boundary between compiled site markup and Iced. The generated
 //! module references only typed capabilities, values, and ordinary widgets.
 mod control;
+mod dropdown;
 mod element;
 mod flow;
 pub(crate) use flow::{intrinsic_measurement, layout_instant};
@@ -194,6 +195,7 @@ struct Attrs<'a, Message> {
     remember: Option<&'a ScrollPosition>,
     press: Option<Message>,
     escape: Option<Message>,
+    dismiss: Option<Message>,
     handles_escape: bool,
     selected: bool,
     disabled: bool,
@@ -221,6 +223,7 @@ impl<Message> Default for Attrs<'_, Message> {
             remember: None,
             press: None,
             escape: None,
+            dismiss: None,
             handles_escape: false,
             selected: false,
             disabled: false,

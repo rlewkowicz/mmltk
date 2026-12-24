@@ -382,7 +382,7 @@ no generic `box`, `text`, `row`, `column`, `form`, `option` or `script` tags.
 
 | Element | Content and element-specific attributes |
 | --- | --- |
-| `div` | Any child list, including empty. Supports `key`, `on:escape`, `return-focus`, `inert`, `suspend`, `hidden`, `layout`, `slot`, `opaque`, `remember`, `reveal`, `animate-resize`, `detail-after` and `columns`. |
+| `div` | Any child list, including empty. Supports `key`, `on:escape`, `on:dismiss`, `return-focus`, `inert`, `suspend`, `hidden`, `layout`, `slot`, `opaque`, `remember`, `reveal`, `animate-resize`, `detail-after` and `columns`. |
 | `span` | Nonempty text or interpolation only. `hint-for` needs selectable text with no separate title. |
 | `h2`, `h3` | Nonempty heading text or interpolation only. |
 | `label` | Text with required `for`. Use the same ID expression as exactly one input or select in the same template and lexical row. Either order works. A click on a visible fragment activates the original control once, without adding a tab stop. A drag, lost target, disabled target or inactive surface cancels activation. |
@@ -404,6 +404,13 @@ remains visible but defers redraw measurements, and hidden content retains
 its tree and geometry without painting or exposing controls. Use
 `return-focus={trigger}` with `on:escape` for a dismissible group. See
 [Panes](../src/frontend/iced/site/components/Panes.studio.html).
+
+For a dropdown, use `<div on:dismiss={dismiss()}>` with a trigger button
+followed by an `if` containing one panel div. Keep the open state in the
+controller. Only the trigger affects parent layout. The panel floats at
+trigger width below the button, or above when space is limited. Give a
+long panel a height and `overflow-y: auto`. Escape and outside presses
+dispatch the dismissal action. See [ModelSelector](../src/frontend/iced/site/components/ModelSelector.studio.html).
 
 Common attributes are `id` or `optional-id` (mutually exclusive), `class`,
 `class:name`, `part`, `title`, `title-for`, `busy` and `invalid`.

@@ -1767,7 +1767,7 @@ TEST_CASE("benchmark selections persist as one canonical nested value and reject
  CHECK_FALSE(state.workflows.train.benchmark_selection.recover_dropped_masks);
  mmltk::testsupport::ScopedTempDir root{"benchmark-settings"};
  const auto path = root.path() / "gui.json";
- for (const auto dataset : {data::BenchmarkDatasetVariant::CocoCustom, data::BenchmarkDatasetVariant::Coconut}) {
+ for (const auto dataset : {data::BenchmarkDatasetVariant::CocoCustom, data::BenchmarkDatasetVariant::Coconut, data::BenchmarkDatasetVariant::Coco}) {
   for (const auto validation : {data::CoconutValidation::Coconut, data::CoconutValidation::Stock, data::CoconutValidation::CoconutStock}) {
    const auto dataset_name = mmltk::frameworks::reflection::enum_name(dataset);
    const auto validation_name = mmltk::frameworks::reflection::enum_name(validation);
@@ -1798,6 +1798,9 @@ TEST_CASE("benchmark selections persist as one canonical nested value and reject
    }
   }
  }
+ const data::BenchmarkDatasetSelection combined{data::BenchmarkDatasetVariant::Coco, data::CoconutValidation::CoconutStock, true, true, true, true};
+ state.workflows.train.benchmark_selection = combined;
+ CHECK(roundtrip_settings(path, state).workflows.train.benchmark_selection == combined);
  auto old = snapshot_gui_settings(default_gui_settings_state());
  old["workflows"]["train"]["dataset_paths"].erase("benchmark_selection");
  auto loaded = default_gui_settings_state();
@@ -1850,9 +1853,9 @@ TEST_CASE("benchmark selections persist as one canonical nested value and reject
    CHECK(flat_loaded.benchmark_selection == retained);
   }
  }
- for (const char* field : {"dataset", "validation", "recover_dropped_masks"}) {
+ for (const char* field : {"dataset", "validation", "recover_dropped_masks", "coconut_masks", "include_unlabeled", "include_objects365"}) {
   auto invalid_values = nlohmann::json::array({nullptr, "1", 1.0, nlohmann::json::object(), nlohmann::json::array()});
-  if (std::string_view{field} == "recover_dropped_masks") {
+  if (std::string_view{field} != "dataset" && std::string_view{field} != "validation") {
    invalid_values.push_back(0);
    invalid_values.push_back(1);
   } else {

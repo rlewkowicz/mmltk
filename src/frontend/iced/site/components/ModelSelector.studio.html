@@ -5,31 +5,38 @@
     <div class="section-list wide" id={selector} on:escape={open ? dismiss() : none}>
       <div class="stack wide">
         <hr class="rule model__divider" id={id(page, "model.divider")} />
-        <button id={trigger} class="action wide model__toggle" selected={open}
-                title={(open ? "Hide presets" : "Choose preset") + " · " + name} on:press={toggleList()}>
-          <div class="panel-row wide align-center">
-            <img class="model__mark" src={Icon.Cube} alt="" />
-            <span class="grow truncate card-name">{name}</span>
-            <img class="model__mark" src={Icon.Disclosure(open)} alt="" />
-          </div>
-        </button>
-        <if test={open}>
-          <div class="control-list wide model__presets" id={id(page, "model.presets")}>
-            <span class="selectable field__hint">{name}</span>
-            <for each={weights.groups} as="group" key={group.task}>
-              <div class="control-list">
-                <Header><h3 class="subheading">{enumName(group.task)}</h3></Header>
-                <div class="grid grid--pair-wide">
-                  <for each={group.entries} as="preset" key={preset.presetname}>
-                    <button id={id(page, "model.choose.preset", preset.presetname)}
-                            class="action" selected={!custom && current == preset.presetname}
-                            disabled={!weights.editable} on:press={choose(preset)}>{preset.displayname}</button>
-                  </for>
+        <div class="stack wide" on:dismiss={dismiss()}>
+          <button id={trigger} class="action wide model__toggle" selected={open}
+                  title={(open ? "Hide presets" : "Choose preset") + " · " + name} on:press={toggleList()}>
+            <div class="panel-row wide align-center">
+              <img class="model__mark" src={Icon.Cube} alt="" />
+              <span class="grow truncate card-name">{name}</span>
+              <img class="model__mark" src={Icon.Disclosure(open)} alt="" />
+            </div>
+          </button>
+          <if test={open}>
+            <div class="control-list wide model__presets" id={id(page, "model.presets")}>
+              <span class="selectable field__hint">{name}</span>
+              <for each={weights.groups} as="group" key={group.task}>
+                <div class="control-list">
+                  <Header><h3 class="subheading">{enumName(group.task)}</h3></Header>
+                  <div class="stack wide">
+                    <for each={group.entries} as="preset" key={preset.presetname}>
+                      <button id={id(page, "model.choose.preset", preset.presetname)}
+                              class="action quiet wide model__row" selected={!custom && current == preset.presetname}
+                              disabled={!weights.editable} on:press={choose(preset)}>
+                        <div class="panel-row wide align-center">
+                          <span class="grow truncate">{preset.displayname}</span>
+                          <span class="field__hint">{preset.resolution} px</span>
+                        </div>
+                      </button>
+                    </for>
+                  </div>
                 </div>
-              </div>
-            </for>
-          </div>
-        </if>
+              </for>
+            </div>
+          </if>
+        </div>
       </div>
       <div class="field-list wide">
         <if test={summary != ""}><span class="selectable field__hint">{summary}</span></if>
@@ -80,7 +87,13 @@
 </controller>
 <style>
   .model__divider { padding: 0; }
-  .model__presets { overflow-y: auto; height: 196px; padding: 8px 10px; background: surface; }
+  .model__presets {
+    overflow-y: auto; height: auto; max-height: 660px; scrollbar-width: 3px;
+    padding: 8px; background: surface;
+    border: 1px solid #8991a366; border-radius: 7px; box-shadow: medium;
+  }
+  .model__row { min-height: 30px; padding: 5px 8px; text-align: left; border-radius: 4px; }
+  .model__row:selected { font-weight: 600; }
   .model__toggle { min-height: 38px; tooltip-overflow-wrap: anywhere; }
   .model__mark { color: primary; }
 </style>

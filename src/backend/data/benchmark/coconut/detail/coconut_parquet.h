@@ -22,7 +22,8 @@ MMLTK_REFLECT_FIELDS(CoconutParquetMask)
 struct CoconutParquetSegment {
  std::int64_t id, category_id, isthing;
  std::optional<std::int64_t> iscrowd, ignore;
- std::variant<std::int64_t, double> area;
+ // COCONut-S omits this column. Missing and null values use the decoded mask's pixel count.
+ std::optional<std::variant<std::int64_t, double>> area;
 };
 MMLTK_REFLECT_FIELDS(CoconutParquetSegment)
 struct CoconutParquetAnnotation {

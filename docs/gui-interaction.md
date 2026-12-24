@@ -112,10 +112,12 @@ the right. Train adds **Run summary** and **Plots** above Output and
 **Remote training** below it. The model card shared with Live shows the preset name or custom filename, its task when known and its
 preparation state. A filename that exceeds the available width ends in an
 ellipsis. With tooltips enabled, hover to read the full name. Click the model name to open
-a scrollable catalog grouped by Detection, Segmentation and Keypoints.
+a floating catalog grouped by Detection, Segmentation and Keypoints.
+Each row shows a preset and its resolution. Tab or the arrow keys move
+through the menu. Opening it leaves the card and surrounding controls in place.
 The full name at the top of the open catalog is selectable. Click that
 text and press Ctrl+A then Ctrl+C to copy it. Select a preset, press
-Escape inside the chooser or click the model name again to close it. **Load weights** opens the file picker directly. Live
+Escape or click outside the menu to close it. **Load weights** opens the file picker directly. Live
 labels this button **Load artifact**. The chooser state
 belongs to each workflow and survives ordinary settings updates. [Model card](../src/frontend/iced/src/view/workflow/model_card.rs) · [Workflow inputs, artifacts and continuation](rfdetr-workflows.md)
 
@@ -300,14 +302,13 @@ owns native semantics/defaults. Predict Image file offers AVIR/two PyTorch metho
 retaining choice across source switches. Rust owns labels, native declarations
 own values.
 
-**Compile Benchmark Dataset Override** chooses Directory or built-in recipes,
-disabling source text/Browse while on. **Coco custom** is default; **Coconut**
-reveals validation (Coconut validation default, Stock validation, Coconut stock)
-and default-off dropped-mask recovery. [Benchmark reference](benchmark-datasets.md)
-owns membership/recovery; changed recovery requires recompilation. Coconut's
-group is indented 16 px; descriptions/recovery use 12 px and radio-label alignment.
-Hidden choices persist: Coco custom ignores Coconut options, Directory ignores
-benchmark options. Edits never start compilation.
+In **Compilation settings**, enable **Built-in dataset** to replace the source
+directory with one of three recipes. **COCO mix** is the default. **COCO 2017**
+lets you switch training and validation masks independently. Leave both
+**Extra images** options off for train2017 and val2017 only. **Full COCONut**
+includes both extras and offers three validation sets. **Recover missing masks**
+appears for COCONut masks and starts off. Hidden choices persist. Edits take
+effect the next time you compile. See [recipes and recovery](benchmark-datasets.md).
 
 Compile requires settled settings/native admission and captures them for the
 operation. While active, recipe/validation/recovery choices disable, other controls

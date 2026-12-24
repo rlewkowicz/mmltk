@@ -152,6 +152,7 @@ impl State {
                 }
             }
             9 => match selection.dataset {
+                Dataset::Coco => train::BENCHMARK_COCO_ID,
                 Dataset::CocoCustom => train::BENCHMARK_CUSTOM_ID,
                 Dataset::Coconut => train::BENCHMARK_COCONUT_ID,
             },
@@ -2565,7 +2566,7 @@ mod tests {
     fn quiet_benchmark_settlement_advances_all_choices_and_arms_perceptual_handoff() {
         let capture = reporting::Capture::new(false);
         for baseline in [false, true] {
-            for dataset in [Dataset::CocoCustom, Dataset::Coconut] {
+            for dataset in [Dataset::CocoCustom, Dataset::Coconut, Dataset::Coco] {
                 for validation in [
                     Validation::Coconut,
                     Validation::Stock,
@@ -2581,9 +2582,14 @@ mod tests {
                     );
                     assert!(controller.driver.running());
                     let original = BenchmarkDatasetSelection {
-                        recoverdroppedmasks: false,
                         dataset,
                         validation,
+                        ..crate::view::settings::installed_settings_model()
+                            .draft
+                            .unwrap()
+                            .workflows
+                            .train
+                            .benchmarkselection
                     };
                     controller.lifecycle.benchmark_baseline = baseline;
                     controller.lifecycle.benchmark_selection = Some(original.clone());
@@ -2627,9 +2633,9 @@ mod tests {
                         let train = &mut snapshot.settingsstate.workflows.train;
                         train.compilebenchmarkdatasetoverride = !enabled;
                         train.benchmarkselection = BenchmarkDatasetSelection {
-                            recoverdroppedmasks: false,
                             dataset,
                             validation,
+                            ..original.clone()
                         };
                         settings.install(snapshot);
                         let waiting = controller.lifecycle.advance_lifecycle(

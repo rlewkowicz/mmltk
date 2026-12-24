@@ -463,13 +463,49 @@ CoconutSegmentSupport recovery_support(std::span<const RLEPair> runs, dataset::M
  return support;
 }
 }  // namespace
+TEST_CASE("COCO 2017 requests only the chosen images and mask releases", "[benchmark][coco_options]") {
+ BenchmarkDatasetSelection selection{.dataset = BenchmarkDatasetVariant::Coco};
+ const auto stock = coconut_recipe_catalog(selection);
+ REQUIRE(stock.images.size() == 2);
+ CHECK(stock.images[0].source == CoconutImageNamespace::CocoTrain);
+ CHECK(stock.images[1].source == CoconutImageNamespace::CocoValidation);
+ CHECK(stock.releases.empty());
+ CHECK(selection.effective().validation == CoconutValidation::Stock);
+ selection.coconut_masks = true;
+ selection.recover_dropped_masks = true;
+ const auto bounded = coconut_recipe_catalog(selection);
+ CHECK(bounded.images.size() == 2);
+ REQUIRE(bounded.releases.size() == 1);
+ const auto& small = bounded.releases.front();
+ CHECK(small.edition == CoconutEdition::Small);
+ CHECK(small.expected_rows == 118200);
+ REQUIRE(small.annotations.size() == 2);
+ CHECK(small.annotations.front().expected_size + small.annotations.back().expected_size == 817249090);
+ selection.validation = CoconutValidation::CoconutStock;
+ const auto relabeled = coconut_recipe_catalog(selection);
+ CHECK(relabeled.images.size() == 2);
+ REQUIRE(relabeled.releases.size() == 2);
+ CHECK(relabeled.releases.back().edition == CoconutEdition::RelabeledValidation);
+ selection.include_unlabeled = true;
+ const auto expanded = coconut_recipe_catalog(selection);
+ REQUIRE(expanded.images.size() == 3);
+ CHECK(expanded.images[1].source == CoconutImageNamespace::CocoUnlabeled);
+ CHECK(expanded.releases.front().edition == CoconutEdition::Base);
+ selection.coconut_masks = false;
+ CHECK(coconut_recipe_catalog(selection).images.size() == 2);
+ selection.include_objects365 = true;
+ const auto objects = coconut_recipe_catalog(selection);
+ CHECK(objects.images.size() == 13);
+ CHECK(objects.releases.size() == 3);
+ CHECK(std::ranges::count(objects.images, CoconutImageNamespace::Objects365V2, &RecipeImageArchive::source) == 11);
+}
 TEST_CASE("COCONut release selection and fixed catalog are pinned", "[coconut]") {
  CHECK(BenchmarkDatasetSelection{}.dataset == BenchmarkDatasetVariant::CocoCustom);
  CHECK(BenchmarkDatasetSelection{}.validation == CoconutValidation::Coconut);
  CHECK_FALSE(BenchmarkDatasetSelection{}.recover_dropped_masks);
  CHECK_FALSE(valid_benchmark_selection({static_cast<BenchmarkDatasetVariant>(4), CoconutValidation::Coconut}));
  CHECK_FALSE(valid_benchmark_selection({BenchmarkDatasetVariant::Coconut, static_cast<CoconutValidation>(4)}));
- REQUIRE(coconut_release_catalog().size() == 5);
+ REQUIRE(coconut_release_catalog().size() == 6);
  const auto& base = coconut_release_component(CoconutEdition::Base);
  CHECK(base.expected_rows == 241602);
  REQUIRE(base.annotations.size() == 4);
@@ -3732,16 +3768,24 @@ TEST_CASE("optional COCO split admission is independent and never conceals outpu
  CHECK(completed == 1);
  server.Check();
 }
-TEST_CASE("COCONut recovery caches preserve base and physical products across every validation choice", "[coconut][benchmark][cache]") {
- ScopedTempDir root("coconut-recovery-recipe");
- LocalCoconutRecipe local(root.path());
+namespace {
+std::shared_ptr<arrow::Schema> parquet_without_segment_field(std::string_view name) {
+ auto segments = static_cast<const arrow::StructType&>(*coconut_parquet_segment_type(false)).fields();
+ std::erase_if(segments, [&](const auto& field) { return field->name() == name; });
+ auto fields = coconut_parquet_schema()->fields();
+ auto annotation = static_cast<const arrow::StructType&>(*fields[1]->type()).fields();
+ annotation[2] = arrow::field("segments_info", arrow::list(arrow::struct_(segments)));
+ fields[1] = arrow::field("segments_info", arrow::struct_(annotation));
+ return arrow::schema(fields);
+}
+void prepare_recovery_inputs(LocalCoconutRecipe& local) {
  for (auto& release : local.catalog.releases) {
-  if (release.edition != CoconutEdition::Base && release.edition != CoconutEdition::RelabeledValidation) continue;
+  if (!coconut_coco_training(release.edition) && release.edition != CoconutEdition::RelabeledValidation) continue;
   auto [artifact, path] = local.cached_annotation(release);
   const std::array<std::uint32_t, 9> pixels{1, 1, 1, 1, 1, 1, 1, 1, 1}, empty{};
-  auto rows = Json::array({hf_row(release.edition == CoconutEdition::Base ? 7 : 9, png(3, 3, pixels), Json::array({segment(1, 63), segment(2, 18)}))});
+  auto rows = Json::array({hf_row(coconut_coco_training(release.edition) ? 7 : 9, png(3, 3, pixels), Json::array({segment(1, 63), segment(2, 18)}))});
   if (release.edition == CoconutEdition::Base) rows.push_back(hf_row(8, png(3, 3, empty), Json::array(), 3, 3, "unlabeled2017"));
-  write_coconut_parquet(path, rows);
+  write_coconut_parquet(path, rows, release.edition == CoconutEdition::Small ? parquet_without_segment_field("area") : coconut_parquet_schema(true));
   artifact.expected_size = std::filesystem::file_size(path);
  }
  for (const bool training : {true, false}) {
@@ -3750,6 +3794,55 @@ TEST_CASE("COCONut recovery caches preserve base and physical products across ev
   index.split = training ? "train2017" : "val2017";
   store_normalized_annotation_index(local.cache.source_indexes("coco") / (index.split + ".normalized.bin"), fixture_index(index), {});
  }
+}
+}  // namespace
+TEST_CASE("COCO train and validation use independently selected labels and recovery", "[benchmark][coco_options]") {
+ ScopedTempDir root("coco-mask-selection");
+ LocalCoconutRecipe local(root.path());
+ auto& small = local.catalog.releases.front();
+ small.edition = CoconutEdition::Small;
+ small.expected_rows = 1;
+ prepare_recovery_inputs(local);
+ auto config = local.compiler_config({.dataset = BenchmarkDatasetVariant::Coco}, true);
+ config.layout = testsupport::single_tensor_volume(root.path() / "volume");
+ BenchmarkCompileProgress settled;
+ config.progress = [&](const BenchmarkCompileProgress& value) { settled = value; };
+ for (const bool enhanced_train : {false, true}) {
+  for (const bool enhanced_val : {false, true}) {
+   config.selection.coconut_masks = enhanced_train;
+   config.selection.validation = enhanced_val ? CoconutValidation::CoconutStock : CoconutValidation::Stock;
+   auto catalog = local.selected(config.selection.validation);
+   std::erase_if(catalog.images, [](const auto& image) { return image.source != CoconutImageNamespace::CocoTrain && image.source != CoconutImageNamespace::CocoValidation; });
+   std::erase_if(catalog.releases, [&](const auto& release) {
+    return release.edition != CoconutEdition::RelabeledValidation && !(enhanced_train && release.edition == CoconutEdition::Small);
+   });
+   for (const bool recover : {false, true}) {
+    CAPTURE(enhanced_train, enhanced_val, recover);
+    config.selection.recover_dropped_masks = recover;
+    const auto manifest = compile_recipe_manifest(config, catalog);
+    CHECK(settled.sources.size() == (enhanced_train || enhanced_val ? 2U : 1U));
+    CHECK(std::ranges::all_of(settled.sources, &BenchmarkSourceProgress::complete));
+    CHECK(settled.tracks.labels.complete);
+    CHECK(manifest.at("dataset") == "coco-2017");
+    CHECK(manifest.at("recovered_objects") == (recover ? enhanced_train + enhanced_val : 0));
+    CHECK(manifest.at("artifacts").size() == 2U + enhanced_train + enhanced_val + (recover || !enhanced_train || !enhanced_val));
+    for (const bool training : {true, false}) {
+     const bool enhanced = training ? enhanced_train : enhanced_val;
+     const auto split = CompiledDataset::open(config.output_dir / (training ? "train.bin" : "val.bin"));
+     REQUIRE(split.header().num_images == 1);
+     const auto slot = compiled_slot(split, training ? 7 : 9, enhanced ? AnnotationSource::CoconutCoco : AnnotationSource::Coco);
+     const auto labels = split.image_labels(slot);
+     REQUIRE(labels.size() == (enhanced && recover ? 2U : 1U));
+     if (enhanced) CHECK(labels[0].original_area == (recover ? 8 : 9));
+    }
+   }
+  }
+ }
+}
+TEST_CASE("COCONut recovery caches preserve base and physical products across every validation choice", "[coconut][benchmark][cache]") {
+ ScopedTempDir root("coconut-recovery-recipe");
+ LocalCoconutRecipe local(root.path());
+ prepare_recovery_inputs(local);
  auto config = local.compiler_config({BenchmarkDatasetVariant::Coconut, CoconutValidation::Coconut}, true);
  const auto base_path = local.cache.source_indexes("coconut-fixture-base") / "coco-train2017.normalized.bin";
  const auto unlabeled_path = local.cache.source_indexes("coconut-fixture-base") / "coco-unlabeled2017.normalized.bin";
@@ -4937,8 +5030,11 @@ TEST_CASE("COCONut inventory and originals retain activation capacity beside a r
  release_acquired.Release();
  const auto result = mmltk::testsupport::await_test_future(work, "release activation after prerequisite settlement", 5s);
  CHECK(result.components.size() == 2);
- REQUIRE(result.stock_validation);
- CHECK(result.stock_validation->images.size() == 1);
+ REQUIRE(result.stock_splits.size() == 1);
+ const auto& stock = result.stock_splits.front();
+ CHECK_FALSE(stock.training);
+ REQUIRE(stock.index);
+ CHECK(stock.index->images.size() == 1);
  competing.clear();
  CHECK(execution.execution().try_reserve({0, 32, true}).has_value());
 }
@@ -6970,11 +7066,7 @@ TEST_CASE("Parquet binding admits optional fields and rejects required schema du
  auto fields = coconut_parquet_schema()->fields();
  bool valid = false;
  SECTION("absent crowd and ignore default to false") {
-  auto segments = static_cast<const arrow::StructType&>(*coconut_parquet_segment_type(false)).fields();
-  std::erase_if(segments, [](const auto& field) { return field->name() == "iscrowd"; });
-  auto annotation = static_cast<const arrow::StructType&>(*fields[1]->type()).fields();
-  annotation[2] = arrow::field("segments_info", arrow::list(arrow::struct_(segments)));
-  fields[1] = arrow::field("segments_info", arrow::struct_(annotation));
+  fields = parquet_without_segment_field("iscrowd")->fields();
   valid = true;
  }
  SECTION("required unused date is absent") {

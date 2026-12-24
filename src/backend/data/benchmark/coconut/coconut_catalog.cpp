@@ -13,6 +13,11 @@ CatalogArtifact hf(std::string_view repo, std::string_view revision, std::string
 std::span<const CoconutReleaseComponent> coconut_release_catalog() {
  static const std::array components{
   CoconutReleaseComponent{
+   CoconutEdition::Small, "coconut_s", "c1042175f261f49d9675cc6bc68e595683a4f924", 118200U,
+   {hf("coconut_s", "c1042175f261f49d9675cc6bc68e595683a4f924", "data/train-00000-of-00002.parquet", 407672938U, "cf24194bf3444d0fc2283e0887b7a404681dbc38b2e36545e8a3bf54b705ad68"),
+    hf("coconut_s", "c1042175f261f49d9675cc6bc68e595683a4f924", "data/train-00001-of-00002.parquet", 409576152U, "5168e05340c81f4d690df6bc4f4fd77337a45f2b090c739116be52ea5b2b599b")}
+  },
+  CoconutReleaseComponent{
    CoconutEdition::Base, "coconut_b", "f9180881fc6cb441a5d7deeba59a3e929387ee41", 241602U,
    {hf("coconut_b", "f9180881fc6cb441a5d7deeba59a3e929387ee41", "data/train-00000-of-00004.parquet", 417218921U, "cfddd65e62ffeafe32229a43f06c475facfb039d2107be02b380134cb4be38ae"),
     hf("coconut_b", "f9180881fc6cb441a5d7deeba59a3e929387ee41", "data/train-00001-of-00004.parquet", 417769003U, "dc2b2620aa21cf5e65aad124cbc340c6497ddbb3df4d52d9aaea6a8ba045b5b0"),

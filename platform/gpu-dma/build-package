@@ -15,14 +15,14 @@ ROOT = Path("/source")
 PACKAGE = ROOT / "platform/gpu-dma"
 CACHE = Path("/output")
 LOCK = json.loads((PACKAGE / "sources.lock.json").read_text())
-UNLOCK_LOCK = json.loads((PACKAGE / "gpu-unlock.lock.json").read_text())
+UNLOCK = json.loads((PACKAGE / "gpu-unlock.lock.json").read_text())
+UNLOCK_INPUTS = CACHE / "gpu-unlock-inputs"
 KERNEL = LOCK["sources"]["linux-dmabuf"]
 JOBS = int(sys.argv[1])
 DEPLOYMENT = json.loads(sys.argv[3])
 DEVICES = DEPLOYMENT["devices"]
 UBUNTU = DEPLOYMENT["platform"] == "ubuntu"
 DRIVER = dict(LOCK["sources"]["exporter"], pci=sorted(DEVICES))
-UNLOCK = UNLOCK_LOCK["sources"]["gpu-unlock-ada"]
 USE_UNLOCK = DEVICES.get(UNLOCK["pci"], {}).get("device") == UNLOCK["device"]
 REQUEST_PATH = Path(sys.argv[4]) if len(sys.argv) > 4 else None
 REQUEST = json.loads(REQUEST_PATH.read_text()) if REQUEST_PATH else None
@@ -59,7 +59,7 @@ def run(*args, cwd=CACHE, capture=False):
 
 
 def pinned_checkout(name):
-    source = (LOCK["sources"] | UNLOCK_LOCK["sources"])[name]
+    source = LOCK["sources"][name]
     checkout = CACHE / (name + "-" + source["commit"])
     if not (checkout / ".git").is_dir():
         run("git", "init", "-q", checkout)
@@ -132,33 +132,16 @@ def stock_dma_series(destination, linux):
     return destination
 
 
-def prepare_unlock_assets(work, unlock_checkout, unlock):
-    unlock_inputs = CACHE / "gpu-unlock-inputs"
-    unlock_assets = work / "gpu-unlock-assets"
-    firmware_source = unlock_checkout / "firmware"
-    pins = json.loads((firmware_source / "artifacts-610.43.03.json").read_text())
-    fetch = runpy.run_path(str(firmware_source / "fetch_artifacts.py"))["fetch"]
-    source_archive = fetch(pins["source_artifacts"][0], unlock_inputs)
-    installer = fetch(unlock["installer"], unlock_inputs)
-    extractor = pinned_checkout("gpu-unlock-firmware-extractor")
-    extract = runpy.run_path(str(extractor / "firmware/extract_gsp.py"))["extract_members"]
-    gsp = extract(installer, ("firmware/gsp_ga10x.bin", "LICENSE"))
-    payload = runpy.run_path(str(firmware_source / "generate_v67.py"))
-    unlock_assets.mkdir()
-    # Check the installer GSP and license members against the pinned payload.
-    for name, data, expected in (
-            ("gsp_ga10x.bin", gsp["firmware/gsp_ga10x.bin"], payload["GSP_SHA256"]),
-            ("NVIDIA-LICENSE", gsp["LICENSE"], pins["source_artifacts"][2]["notice"]["sha256"]),
-            ("v67-ga102-610.43.03.bin", payload["build_payload"](), payload["PAYLOAD_SHA256"]),
-            (payload["AD102_PAYLOAD_NAME"], payload["build_ad102_payload"](), payload["AD102_PAYLOAD_SHA256"])):
-        require(hashlib.sha256(data).hexdigest() == expected, "GPU unlock firmware identity differs: " + name)
-        (unlock_assets / name).write_bytes(data)
-    extracted = work / "unlock-nvidia-source"
-    extracted.mkdir()
-    run("tar", "-xf", source_archive, "-C", extracted)
-    for chip in ("ga102", "ad102"):
-        run("python3", firmware_source / "extract_boot_assets.py", extracted / source_archive.name.removesuffix(".tar.xz"), unlock_assets, "--chip", chip)
-    return unlock_assets
+def prepare_unlock_assets(work, checkout):
+    # Stage only reviewed sources, excluding any local build products.
+    for name in LOCK["input_sha256"]:
+        if name.startswith("platform/gpu-dma/unlock/"):
+            destination = checkout / name.removeprefix("platform/gpu-dma/unlock/")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, destination)
+    assets = work / "gpu-unlock-assets"
+    run("make", "firmware", f"INPUTS={UNLOCK_INPUTS}", f"ASSETS={assets}", cwd=checkout)
+    return assets
 
 
 def build(work, stage, sources):
@@ -291,14 +274,14 @@ def build(work, stage, sources):
     metadata = dict(release=release, driver=DRIVER, modules=identities, boot_identity=digest(stage / "kernel.notes"),
                     toolchain=toolchain)
     if USE_UNLOCK:
-        unlock_checkout = pinned_checkout("gpu-unlock-ada")
-        unlock_assets = prepare_unlock_assets(work, unlock_checkout, UNLOCK)
+        unlock_checkout = work / "gpu-unlock-source"
+        unlock_assets = prepare_unlock_assets(work, unlock_checkout)
         unlock_source = work / "gpu-unlock"
         shutil.copytree(unlock_checkout / "kernel/gpu_unlock", unlock_source)
         make(f"M={unlock_source}", "modules")
         unlock_module = stage_module(unlock_source, "gpu_unlock", UNLOCK["version"], "GPL")
-        require(UNLOCK["parameter"] + ":" in run("modinfo", "-F", "parm", directory / "gpu_unlock.ko", capture=True),
-                "GPU unlock experimental opt-in missing")
+        require("targets:" in run("modinfo", "-F", "parm", directory / "gpu_unlock.ko", capture=True),
+                "GPU unlock PCI selection missing")
         require((unlock_checkout / "VERSION").read_text().strip() == UNLOCK["version"], "GPU unlock version changed")
         firmware = run("modinfo", "-F", "firmware", directory / "gpu_unlock.ko", capture=True).splitlines()
         for name in firmware:
@@ -308,9 +291,9 @@ def build(work, stage, sources):
         shutil.copytree(unlock_checkout / "licenses", stage / "licenses/gpu-unlock")
         shutil.copyfile(unlock_checkout / "firmware/NOTICE.md", stage / "licenses/gpu-unlock/NOTICE.md")
         shutil.copyfile(unlock_assets / "NVIDIA-LICENSE", stage / "licenses/gpu-unlock/NVIDIA-LICENSE")
-        run("git", "-C", unlock_checkout, "archive", "--format=tar.gz", f"--output={stage / 'gpu-unlock-source.tar.gz'}", "HEAD")
+        run("tar", "-czf", stage / "gpu-unlock-source.tar.gz", "-C", unlock_checkout, ".")
         metadata["unlock"] = dict(unlock_module, version=UNLOCK["version"], pci=UNLOCK["pci"], device=UNLOCK["device"],
-                                  parameter=UNLOCK["parameter"], firmware=firmware)
+                                  firmware=firmware)
     producers = {}
     for name, producer in LOCK["producers"].items():
         source = work / name
@@ -386,6 +369,9 @@ def reuse_kernel(stage, work, sources):
         value.pop("distributed_sha256")
         for name in userspace:
             value["input_sha256"].pop("platform/gpu-dma/" + name, None)
+        for name in list(value["input_sha256"]):
+            if name.startswith(("platform/gpu-dma/host/", "platform/gpu-dma/systemd/")):
+                value["input_sha256"].pop(name)
         return value
     if kernel_lock(json.loads((previous / "sources.lock.json").read_text())) != kernel_lock(LOCK):
         return None
@@ -448,6 +434,10 @@ if STOCK:
 binary_identity = hashlib.sha256(json.dumps(binary_inputs, sort_keys=True).encode()).hexdigest()
 binary = CACHE / ("binary-" + binary_identity)
 if not binary.exists():
+    if USE_UNLOCK:
+        for name, expected in UNLOCK["firmware_inputs"].items():
+            path = UNLOCK_INPUTS / name
+            require(path.is_file() and digest(path) == expected, f"missing or changed GPU unlock input: {path}")
     with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
         workspace = Path(temporary)
         destination = workspace / "binary"

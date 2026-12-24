@@ -73,6 +73,10 @@ fn text_item(index: usize, s: Style, text: &str) -> inline::Item<'_> {
 }
 
 impl<'a, M: 'a> Item<'a, M> {
+    pub(super) fn into_element(self) -> Element<'a, M> {
+        self.element
+    }
+
     pub(super) fn wrap(mut self, wrap: impl FnOnce(Element<'a, M>) -> Element<'a, M>) -> Self {
         self.element = wrap(self.element);
         self
@@ -138,8 +142,8 @@ impl<'a, M: 'a> Item<'a, M> {
     }
 }
 
-pub(super) fn elements<M>(children: Vec<Item<'_, M>>) -> Vec<Element<'_, M>> {
-    children.into_iter().map(|item| item.element).collect()
+pub(super) fn elements<'a, M: 'a>(children: Vec<Item<'a, M>>) -> Vec<Element<'a, M>> {
+    children.into_iter().map(Item::into_element).collect()
 }
 
 pub(super) fn metrics(style: Style) -> typography::Metrics {

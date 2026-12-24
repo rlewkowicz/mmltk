@@ -107,11 +107,11 @@ def verify_gpu_targets(manifest, pci_root=Path("/sys/bus/pci/devices"), gpu_root
         require(match and match[1] == expected[target]["uuid"] and match[1] not in devices.values(),
                 "changed or ambiguous physical GPU identity: " + target)
         devices[target] = match[1]
-    policy = json.loads((prefix / "gpu-unlock.lock.json").read_text())["sources"]["gpu-unlock-ada"]
+    policy = json.loads((prefix / "gpu-unlock.lock.json").read_text())
     matched = expected.get(policy["pci"], {}).get("device") == policy["device"]
     require(("unlock" in manifest) == matched, "GPU unlock policy changed")
     if matched:
-        require(all(manifest["unlock"][key] == policy[key] for key in ("pci", "device", "version", "parameter")),
+        require(all(manifest["unlock"][key] == policy[key] for key in ("pci", "device", "version")),
                 "GPU unlock target changed")
     else:
         require(not any(name.startswith("unlock-firmware/") or name.endswith("/gpu_unlock.ko") for name in manifest["files"]),
@@ -209,13 +209,12 @@ def verify_boot(manifest):
         expected = manifest["unlock"]
         directory = Path("/sys/module/gpu_unlock")
         arguments = [word for word in words if word.startswith(("gpu_unlock.", "gpu-unlock."))]
-        require(sorted(arguments) == sorted(["gpu_unlock.targets=" + expected["pci"], "gpu_unlock." + expected["parameter"] + "=1"]),
+        require(arguments == ["gpu_unlock.targets=" + expected["pci"]],
                 "GPU unlock arguments changed")
         require(digest(directory / "notes/.note.gnu.build-id") == expected["note"] and
                 (directory / "version").read_text().strip() == expected["version"] and
                 "E" not in (directory / "taint").read_text(), "loaded GPU unlock module differs")
-        require((directory / "parameters/targets").read_text().strip() == expected["pci"] and
-                (directory / "parameters" / expected["parameter"]).read_text().strip() == "Y", "GPU unlock target not selected")
+        require((directory / "parameters/targets").read_text().strip() == expected["pci"], "GPU unlock target not selected")
         marker = re.escape(expected["pci"]) + r": gpu_unlock: unlocked$"
         result = run("journalctl", "--boot=" + BOOT.replace("-", ""), "--dmesg", "--no-pager", "--quiet", "--output=cat", "--grep=" + marker)
         require(re.search(marker, result, re.MULTILINE), "GPU unlock did not complete for " + expected["pci"])

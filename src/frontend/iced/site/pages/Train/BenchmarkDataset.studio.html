@@ -2,36 +2,66 @@
 <bindings>
   page data: DatasetControls
   derive train = data.train
+  derive coco = train.benchmarkselection.dataset == BenchmarkDatasetVariant.Coco
+  derive full = train.benchmarkselection.dataset == BenchmarkDatasetVariant.Coconut
+  derive enhancedTrain = train.benchmarkselection.coconutmasks
+  derive enhancedVal = train.benchmarkselection.validation == CoconutValidation.CoconutStock
 </bindings>
 <template>
   <div class="site stack">
     <input type="checkbox" id="train.dataset.benchmark_override" class="control benchmark"
-           label="Compile Benchmark Dataset Override" checked={train.compilebenchmarkdatasetoverride}
+           label="Built-in dataset" checked={train.compilebenchmarkdatasetoverride}
            disabled={!data.editable} on:change={data.benchmark($event)} />
     <div id="train.dataset.benchmark_choices" reveal={train.compilebenchmarkdatasetoverride}>
       <div class="stack choices">
         <div class="field-list">
-          <input type="radio" id="train.dataset.benchmark.custom" label="Coco custom"
+          <input type="radio" id="train.dataset.benchmark.coco" label="COCO 2017"
+                 checked={coco} disabled={!data.selectable}
+                 on:press={data.dataset(BenchmarkDatasetVariant.Coco)} class="control" />
+          <input type="radio" id="train.dataset.benchmark.custom" label="COCO mix"
                  checked={train.benchmarkselection.dataset == BenchmarkDatasetVariant.CocoCustom} disabled={!data.selectable}
                  on:press={data.dataset(BenchmarkDatasetVariant.CocoCustom)} class="control" />
-          <input type="radio" id="train.dataset.benchmark.coconut" label="Coconut"
-                 checked={train.benchmarkselection.dataset == BenchmarkDatasetVariant.Coconut} disabled={!data.selectable}
+          <input type="radio" id="train.dataset.benchmark.coconut" label="Full COCONut"
+                 checked={full} disabled={!data.selectable}
                  on:press={data.dataset(BenchmarkDatasetVariant.Coconut)} class="control" />
         </div>
-        <div id="train.dataset.coconut_options" reveal={train.benchmarkselection.dataset == BenchmarkDatasetVariant.Coconut}>
+        <if test={train.benchmarkselection.dataset == BenchmarkDatasetVariant.CocoCustom}>
+          <span class="field__hint">COCO with samples from Objects365 and Open Images.</span>
+        </if>
+        <if test={coco}>
+          <div class="field-list coconut">
+            <h3 class="subheading">COCONut masks</h3>
+            <input type="checkbox" id="train.dataset.coco.train_masks" label="Training"
+                   checked={enhancedTrain} disabled={!data.selectable} on:change={data.masks($event)} class="control" />
+            <input type="checkbox" id="train.dataset.coco.val_masks" label="Validation"
+                   checked={enhancedVal} disabled={!data.selectable} on:change={data.valMasks($event)} class="control" />
+            <div class="choices"><h3 class="subheading">Extra images</h3></div>
+            <input type="checkbox" id="train.dataset.coco.unlabeled" label="COCO unlabeled"
+                   checked={enhancedTrain && train.benchmarkselection.includeunlabeled} disabled={!data.selectable || !enhancedTrain}
+                   on:change={data.unlabeled($event)} class="control" />
+            <input type="checkbox" id="train.dataset.coco.objects365" label="Objects365"
+                   checked={train.benchmarkselection.includeobjects365} disabled={!data.selectable} on:change={data.objects($event)} class="control" />
+            <span class="field__hint">{!enhancedTrain ? "Unlabeled images need COCONut training masks." :
+                (train.benchmarkselection.includeunlabeled ? "COCONut-B includes unlabeled images." : "COCONut-S uses train2017 only.")}</span>
+          </div>
+        </if>
+        <div id="train.dataset.coconut_options" reveal={full || (coco && (enhancedTrain || enhancedVal))}>
           <div class="field-list coconut">
             <input type="checkbox" id="train.dataset.coconut.recover_dropped_masks" class="control field__hint"
-                   label="Recover dropped masks from original annotations" checked={train.benchmarkselection.recoverdroppedmasks}
+                   label="Recover missing masks" checked={train.benchmarkselection.recoverdroppedmasks}
                    disabled={!data.selectable} on:change={data.recover($event)} />
-            <BenchmarkValidation data={data} frame="train.dataset.validation.coconut"
-                option={CoconutValidation.Coconut} label="Coconut validation"
-                detail="COCO val2017 and Objects365 validation with Coconut annotations." />
-            <BenchmarkValidation data={data} frame="train.dataset.validation.stock"
-                option={CoconutValidation.Stock} label="Stock validation"
-                detail="COCO val2017 with stock instance annotations." />
-            <BenchmarkValidation data={data} frame="train.dataset.validation.coconut_stock"
-                option={CoconutValidation.CoconutStock} label="Coconut stock"
-                detail="COCO val2017 with Coconut enhanced annotations." />
+            <if test={!coco}>
+              <h3 class="subheading">Validation</h3>
+              <BenchmarkValidation data={data} frame="train.dataset.validation.coconut"
+                  option={CoconutValidation.Coconut} label="COCO + Objects365"
+                  detail="COCONut masks on both datasets." />
+              <BenchmarkValidation data={data} frame="train.dataset.validation.stock"
+                  option={CoconutValidation.Stock} label="COCO"
+                  detail="Original val2017 masks." />
+              <BenchmarkValidation data={data} frame="train.dataset.validation.coconut_stock"
+                  option={CoconutValidation.CoconutStock} label="COCO + COCONut masks"
+                  detail="Relabeled val2017 only." />
+            </if>
           </div>
         </div>
       </div>

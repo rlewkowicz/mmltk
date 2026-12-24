@@ -1,0 +1,228 @@
+#!/usr/bin/python3 -I
+"""Build, install, and select the pinned DMA kernel and RTX 3090 Ti unlock by default."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = Path(__file__).resolve()
+CACHE = ROOT / "build/gpu-dma"
+INPUT_DIRECTORY = CACHE / "gpu-unlock-inputs"
+LOCK = json.loads((ROOT / "platform/gpu-dma/gpu-unlock.lock.json").read_text())
+EXPECTED_UUID = "GPU-53a65b68-218f-c423-e51f-8f070ceb8312"
+DOWNLOADS = {
+    "NVIDIA-kernel-module-source-610.43.03.tar.xz":
+        "https://download.nvidia.com/XFree86/NVIDIA-kernel-module-source/NVIDIA-kernel-module-source-610.43.03.tar.xz",
+    "NVIDIA-Linux-x86_64-610.43.03-no-compat32.run":
+        "https://download.nvidia.com/XFree86/Linux-x86_64/610.43.03/NVIDIA-Linux-x86_64-610.43.03-no-compat32.run",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run(*arguments):
+    print("+ " + shlex.join(map(str, arguments)), flush=True)
+    subprocess.run(list(map(str, arguments)), cwd=ROOT, check=True)
+
+
+def check_system():
+    require(os.uname().machine == "x86_64", "this setup requires x86-64")
+    release = dict(
+        line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line
+    )
+    require(release.get("ID") == "ubuntu" and release.get("VERSION_ID", "").strip('"') == "26.04",
+            "this setup requires Ubuntu 26.04")
+    arguments = Path("/proc/cmdline").read_text().split()
+    require(os.uname().release == "7.0.0-56-generic" or
+            any(word.startswith("mmltk_dma=") for word in arguments),
+            "boot the stock kernel or an existing MMLTK DMA kernel")
+    pci = Path("/sys/bus/pci/devices") / LOCK["pci"]
+    require((pci / "device").read_text().strip() == LOCK["device"], "the RTX 3090 Ti is not at " + LOCK["pci"])
+    information = Path("/proc/driver/nvidia/gpus") / LOCK["pci"] / "information"
+    require(EXPECTED_UUID in information.read_text(), "the RTX 3090 Ti UUID differs from this system's GPU")
+    version = Path("/sys/module/nvidia/version").read_text().strip()
+    require(version == "620.73.04", "the running NVIDIA driver must be 620.73.04")
+
+
+def fetch_inputs():
+    INPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    for name, expected in LOCK["firmware_inputs"].items():
+        destination = INPUT_DIRECTORY / name
+        if destination.is_file() and digest(destination) == expected:
+            print("verified cached " + name, flush=True)
+            continue
+        temporary = destination.with_name(destination.name + ".part")
+        temporary.unlink(missing_ok=True)
+        request = urllib.request.Request(DOWNLOADS[name], headers={"User-Agent": "mmltk-3090ti-dma-setup/1.0"})
+        with urllib.request.urlopen(request, timeout=60) as response, temporary.open("wb") as stream:
+            require(response.url.startswith("https://"), "refusing a non-HTTPS firmware redirect")
+            while block := response.read(1024 * 1024):
+                stream.write(block)
+            stream.flush()
+            os.fsync(stream.fileno())
+        require(digest(temporary) == expected, "firmware input hash mismatch: " + name)
+        temporary.replace(destination)
+        print("verified " + name, flush=True)
+
+
+def inspect_package():
+    selection = (CACHE / "current").read_text().strip()
+    require(len(selection) == 64 and all(character in "0123456789abcdef" for character in selection),
+            "invalid DMA package selection")
+    directory = CACHE / selection
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    unlock = manifest.get("unlock", {})
+    for key in ("pci", "device", "version"):
+        require(unlock.get(key) == LOCK[key], "the built GPU unlock target or version changed")
+    module = directory / "lib/modules" / manifest["release"] / "extra/gpu_unlock.ko"
+    require(module.is_file() and digest(module) == unlock["sha256"], "the built GPU unlock module differs from its manifest")
+    def module_field(name):
+        return subprocess.run(["modinfo", "-F", name, str(module)], check=True, capture_output=True, text=True).stdout.strip()
+    require(module_field("sig_id") == "PKCS#7" and module_field("version") == LOCK["version"],
+            "the GPU unlock module is not the expected signed version")
+    browser = ROOT / "build/release/bin/mmltk-browser-host"
+    application = digest(browser) if browser.is_file() and os.access(browser, os.X_OK) else None
+    print("DMA manifest: " + digest(manifest_path), flush=True)
+    if application:
+        print("Browser host: " + application, flush=True)
+    return digest(manifest_path), application
+
+
+def load_retirement_scope(identity):
+    prefix = Path("/usr/local/lib/mmltk-dma")
+    scope = {"__name__": "mmltk_retire", "__file__": str(prefix / "host/install"), "IDENTITY": identity}
+    for component in ("check", "verify", "install", "restore"):
+        path = prefix / "host" / component
+        exec(compile(path.read_bytes(), str(path), "exec"), scope)
+    return scope
+
+
+def retire_old_enrollment():
+    check_system()
+    base = Path("/var/lib/mmltk-dma")
+    prefix = Path("/usr/local/lib/mmltk-dma")
+    marker = base / "enrolled"
+    if not marker.exists():
+        return
+    identity = marker.read_text().strip()
+    require(len(identity) == 64 and all(character in "0123456789abcdef" for character in identity),
+            "invalid enrolled DMA identity")
+    require(digest(prefix / "manifest.json") == identity, "the enrolled DMA manifest changed")
+    scope = load_retirement_scope(identity)
+    history = base / "history" / identity
+    require(not os.path.lexists(history), "an earlier retirement backup already exists: " + str(history))
+    scope["package_integrity"]()
+    scope["operative"](active=False)
+    scope["revoke"]()
+    installation = scope["read_receipt"]("install-started")
+    enrollment = scope["read_receipt"]("enrolling")
+    release = json.loads((prefix / "manifest.json").read_text())["release"]
+    expected_artifacts = {Path("/usr/lib/modules") / release, *scope["boot_files"](release), scope["TRIAL_ENTRY"]}
+    artifacts = {Path(name): expected for name, expected in installation["owned"].items()}
+    require(set(artifacts) == expected_artifacts, "the previous DMA artifact inventory changed")
+    unit_paths = list(scope["services"](prefix))
+    enrolled_paths = [prefix, *unit_paths, marker]
+    for path in enrolled_paths:
+        require(enrollment["owned"].get(str(path)) is not None, "unrecorded enrollment path: " + str(path))
+    for path, expected in artifacts.items():
+        require(scope["fingerprint"](path) == expected, "previous DMA artifact changed: " + str(path))
+    for path in enrolled_paths:
+        require(scope["fingerprint"](path) == enrollment["owned"][str(path)],
+                "previous enrollment artifact changed: " + str(path))
+
+    def destination(path):
+        relative = Path(str(path).lstrip("/"))
+        result = history / "files" / relative
+        require(not os.path.lexists(result), "retirement backup destination already exists: " + str(result))
+        return result
+
+    def archive(path, expected):
+        target = destination(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_dir():
+            shutil.copytree(path, target, symlinks=True)
+        else:
+            shutil.copyfile(path, target)
+        require(scope["fingerprint"](target)["sha256"] == expected["sha256"],
+                "retirement backup differs: " + str(target))
+        os.sync()
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+    scope["run"]("systemctl", "stop", "mmltk-dma-helper.socket", "mmltk-dma-recovery.timer")
+    for path, expected in artifacts.items():
+        archive(path, expected)
+    for path in unit_paths:
+        archive(path, enrollment["owned"][str(path)])
+    archive(prefix, enrollment["owned"][str(prefix)])
+    receipts = sorted(base.glob("*.json"))
+    for path in receipts:
+        record = json.loads(path.read_text())
+        require(record.get("package") == identity, "foreign DMA setup receipt: " + str(path))
+        archive(path, scope["fingerprint"](path))
+    archive(marker, enrollment["owned"][str(marker)])
+    os.sync()
+    scope["run"]("systemctl", "daemon-reload")
+    print("Previous DMA enrollment archived under " + str(history), flush=True)
+
+
+def main():
+    if sys.argv[1:] == ["--retire-old-enrollment"]:
+        require(os.geteuid() == 0, "internal retirement requires root")
+        retire_old_enrollment()
+        return
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print("Usage: ./platform/setup-3090ti-dma\n"
+              "       sudo ./platform/setup-3090ti-dma\n"
+              "The script requests administrator authentication before building, then installs\n"
+              "and selects the DMA package with GPU unlock as the persistent boot default.\n"
+              "It does not reboot. Fully power off before the first unlock boot.")
+        return
+    require(not sys.argv[1:], "unknown arguments; use --help")
+    check_system()
+    run("sudo", "-v")
+    fetch_inputs()
+    run(ROOT / "mmltk", "--build-tools")
+    run(ROOT / "mmltk", "--gpu-dma", "build")
+    identity, application = inspect_package()
+    enrolled = Path("/var/lib/mmltk-dma/enrolled")
+    if enrolled.exists() and enrolled.read_text().strip() != identity:
+        run("sudo", "/usr/bin/python3", "-I", SCRIPT, "--retire-old-enrollment")
+    enrollment = ["sudo", ROOT / "mmltk", "--gpu-dma", "enroll", identity]
+    if application:
+        enrollment.append(application)
+    run(*enrollment)
+    run(ROOT / "mmltk", "--gpu-dma", "check")
+    run(ROOT / "mmltk", "--gpu-dma", "install")
+    run(ROOT / "mmltk", "--gpu-dma", "activate")
+    run(ROOT / "mmltk", "--gpu-dma", "status")
+    print("\nDMA and the RTX 3090 Ti unlock are selected as the persistent boot default.\n"
+          "The stock entry remains available. Fully power off and remove AC power before starting again.\n"
+          "After the desktop returns, run ./mmltk --gpu-dma verify.", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit("setup-3090ti-dma: " + str(error))
+    except KeyboardInterrupt:
+        raise SystemExit("setup-3090ti-dma: interrupted")

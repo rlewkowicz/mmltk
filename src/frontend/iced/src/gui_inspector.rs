@@ -48,6 +48,21 @@ impl Snapshot {
             renderer,
             &mut operation::black_box(&mut inspect),
         );
+        if let Some(overlay) = element.as_widget_mut().overlay(
+            &mut tree,
+            Layout::new(&measured),
+            renderer,
+            &iced::Rectangle::with_size(maximum),
+            iced::Vector::ZERO,
+        ) {
+            let mut overlay = iced::advanced::overlay::Nested::new(overlay);
+            let node = overlay.layout(renderer, maximum);
+            overlay.operate(
+                Layout::new(&node),
+                renderer,
+                &mut operation::black_box(&mut inspect),
+            );
+        }
         assert!(!inspect.snapshot.truncated);
         inspect.snapshot
     }

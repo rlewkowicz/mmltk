@@ -468,8 +468,8 @@ The CLI forwards its explicit `--cache-dir` to the compiler:
 ```
 
 `--compile-benchmark-dataset` takes the square resolution. This CLI route uses
-Coco custom; the GUI's [Dataset controls](gui-interaction.md#dataset-compilation-controls)
-expose Coconut, its validation choices, and optional dropped-mask recovery.
+COCO mix. The GUI's [Dataset controls](gui-interaction.md#dataset-compilation-controls)
+also offer COCO 2017, Full COCONut and optional mask recovery.
 There is no CLI recovery switch. `--cache-dir` and `--overwrite`
 require benchmark mode. `--overwrite` replaces compiled output while preserving
 the separate persistent source cache. The

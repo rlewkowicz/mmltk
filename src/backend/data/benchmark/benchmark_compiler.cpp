@@ -589,9 +589,9 @@ nlohmann::json benchmark_manifest(const BenchmarkCompilerConfig& config, const s
  facts["resolution"] = config.resolution;
  facts["cache_root"] = cache_root.string();
  facts["mappings"] = mapping_manifest();
- if (config.selection.dataset == BenchmarkDatasetVariant::Coconut) {
+ if (config.selection.dataset != BenchmarkDatasetVariant::CocoCustom) {
   facts["source_catalog"] = {{"artifacts", facts.at("recipe").at("artifacts")}};
-  facts["mapping_revision"] = kCoconutNormalizationRevision;
+  if (config.selection.coconut_masks || config.selection.include_objects365 || config.selection.validation != CoconutValidation::Stock) facts["mapping_revision"] = kCoconutNormalizationRevision;
   facts["mappings"].erase("objects365");
   facts["mappings"].erase("open_images");
  } else {
@@ -613,7 +613,7 @@ std::optional<common_io::FileSnapshot> publish_benchmark_outputs(const Benchmark
   facts["train"]["bytes"] = product.split_bytes.at(0);
   facts["val"]["bytes"] = product.split_bytes.at(1);
   facts["compiled_bytes"] = product.bytes;
-  if (tensor_output || config.selection.dataset == BenchmarkDatasetVariant::Coconut) facts["projected_output_bytes"] = product.bytes;
+  if (tensor_output || config.selection.dataset != BenchmarkDatasetVariant::CocoCustom) facts["projected_output_bytes"] = product.bytes;
  };
  if (!tensor_output) {
   TensorPublication product;
@@ -672,7 +672,7 @@ std::optional<common_io::FileSnapshot> publish_benchmark_outputs(const Benchmark
   throw std::runtime_error("benchmark staging directory changed before tensor publication");
  const auto product = detail::compile_tensor(inputs, {output, targets, pipeline.storage(), workers, [&] { progress.flush(); }, admit}, cancelled);
  for (auto& split : splits) split.artifact = {};
- progress.phase(DatasetCompilePhase::Syncing, 0, config.selection.dataset == BenchmarkDatasetVariant::Coconut ? 3 : 4);
+ progress.phase(DatasetCompilePhase::Syncing, 0, config.selection.dataset != BenchmarkDatasetVariant::CocoCustom ? 3 : 4);
  progress.activity("Writing benchmark manifest");
  pipeline.files()
   .submit(
@@ -735,7 +735,8 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
  for (const auto source : {CoconutImageNamespace::CocoTrain, CoconutImageNamespace::CocoValidation, CoconutImageNamespace::Objects365V1, CoconutImageNamespace::Objects365V2}) {
   const bool val = source == CoconutImageNamespace::CocoValidation || source == CoconutImageNamespace::Objects365V1;
   pipeline.bind_source(membership.identity_root(source), val ? validation_writer : train_writer,
-   source == CoconutImageNamespace::CocoValidation && config.selection.validation == CoconutValidation::Stock ? AnnotationSource::Coco : coconut_annotation_source(source));
+   (source == CoconutImageNamespace::CocoValidation && config.selection.validation == CoconutValidation::Stock) ||
+    (source == CoconutImageNamespace::CocoTrain && !config.selection.coconut_masks) ? AnnotationSource::Coco : coconut_annotation_source(source));
  }
  if (trace.accepts("benchmark.labels.placed"))
   pipeline.label_configuration(config.resolution, config.resize_mode, {}, [&](const std::filesystem::path& root, std::uint64_t id) {
@@ -844,14 +845,14 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
  try {
   recipe =
    prepare_coconut_recipe(config, cache, catalog, admitted, membership, progress, failures, pipeline.execution().workers(), cancellation, trace, annotations, &pipeline, {}, std::move(stock_input));
-  if (recipe->stock_validation)
-   for (const auto& image : recipe->stock_validation->images) {
+  for (const auto& split : recipe->stock_splits)
+   for (const auto& image : split.index->images) {
     CoconutRecord record;
     record.image_id = image.source_image_id;
-    record.file_name = std::format("val2017/{:012}.jpg", image.source_image_id);
-    record.namespace_hint = CoconutImageNamespace::CocoValidation;
+    record.file_name = std::format("{}/{:012}.jpg", split.index->split, image.source_image_id);
+    record.namespace_hint = split.training ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation;
     try {
-     (void)membership.resolve(CoconutEdition::RelabeledValidation, record);
+     (void)membership.resolve(split.training ? CoconutEdition::Small : CoconutEdition::RelabeledValidation, record);
     } catch (const CoconutPhysicalMembershipError&) { /* Final selection reports the unavailable image. */
     }
    }
@@ -872,7 +873,7 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
  std::uint64_t rows_revisited = 0, settlement_batches = 0, settled_images = 0;
  BenchmarkCostSpan selection_cost(trace, BenchmarkCostKind::Selection, [&] {
   return nlohmann::json{
-   {"rows_revisited", rows_revisited}, {"selected_train", selected[0].size()}, {"selected_validation", selected[1].size()}, {"stock_validation_generation", recipe->stock_validation_generation},
+   {"rows_revisited", rows_revisited}, {"selected_train", selected[0].size()}, {"selected_validation", selected[1].size()}, {"stock_validation_generation", recipe->stock_splits.empty() || recipe->stock_splits.back().training ? 0 : recipe->stock_splits.back().generation},
    {"settlement_batches", settlement_batches}, {"settled_images", settled_images}
   };
  });
@@ -957,15 +958,17 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
   for (std::size_t position = 0; position < component.index().image_count(); ++position)
    select(component.index(), position, component.inventory_image(position).physical, &component, component.original_generation(), val);
  }
- if (recipe->stock_validation) {
-  const NormalizedAnnotationReadView index(*recipe->stock_validation);
+ for (const auto& split : recipe->stock_splits) {
+  const NormalizedAnnotationReadView index(*split.index);
+  const auto source = split.training ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation;
+  if (labels_started) labels_started(index.source, index.split);
   for (std::size_t position = 0; position < index.image_count(); ++position) {
    const auto id = index.image(position).source_image_id;
-   const auto* physical = membership.find(CoconutImageNamespace::CocoValidation, id);
+   const auto* physical = membership.find(source, id);
    if (physical)
-    select(index, position, *physical, nullptr, recipe->stock_validation_generation, true);
+    select(index, position, *physical, nullptr, split.generation, !split.training);
    else
-    reject({CoconutImageNamespace::CocoValidation, id, 0, {}, {}}, "stock validation image is unavailable");
+    reject({source, id, 0, {}, {}}, split.training ? "stock training image is unavailable" : "stock validation image is unavailable");
   }
  }
  pipeline.drain();
@@ -974,8 +977,11 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
  settle(true);
  selection_cost.finish();
  for (auto& slots : selected) std::erase(slots, std::numeric_limits<std::uint32_t>::max());
- progress.source_images(BenchmarkDatasetSource::kCoconut, selected[0].size() + selected[1].size(), selected[0].size() + selected[1].size());
- progress.source_complete(BenchmarkDatasetSource::kCoconut, recipe->annotation_cache_hit);
+ if (!catalog.releases.empty()) {
+  const auto count = selected[0].size() + selected[1].size();
+  progress.source_images(BenchmarkDatasetSource::kCoconut, count, count);
+  progress.source_complete(BenchmarkDatasetSource::kCoconut, recipe->annotation_cache_hit);
+ }
  for (const auto source : {BenchmarkDatasetSource::kCoco2017, BenchmarkDatasetSource::kObjects365V2, BenchmarkDatasetSource::kObjects365V1}) {
   std::uint64_t count = 0;
   bool cached = true, present = false;
@@ -991,7 +997,15 @@ std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCo
   }
  }
  progress.acquisition_complete();
- if (selected[0].empty() || selected[1].empty()) throw std::runtime_error("required COCONut split contains no healthy samples");
+ if (selected[0].empty() || selected[1].empty()) {
+  if (config.selection.dataset == BenchmarkDatasetVariant::Coconut) throw std::runtime_error("required COCONut split contains no healthy samples");
+  const bool training = selected[0].empty();
+  const auto split = training ? "training" : "validation";
+  const bool stock = training ? !config.selection.coconut_masks : config.selection.validation == CoconutValidation::Stock;
+  if (!stock && std::ranges::none_of(recipe->components, [&](const auto& component) { return coconut_validation_component(component.edition()) == !training; }))
+   throw std::runtime_error(std::format("COCO {} split has no readable COCONut annotations", split));
+  throw std::runtime_error(std::format("COCO {} split contains no healthy samples", split));
+ }
  progress.pixels(config.layout.format == CompileFormat::Tensor13 ? 0 : selected[0].size() + selected[1].size(), selected[0].size() + selected[1].size());
  std::uint64_t rejected_objects = 0;
  for (const auto& component : recipe->components) {
@@ -1045,6 +1059,7 @@ std::optional<common_io::FileSnapshot> benchmark_internal::compile_benchmark_rec
  mmltk::backend::imaging::resample::RgbImageResizer::require_method(config.resize_method);
  if (!valid_benchmark_selection(config.selection)) throw std::invalid_argument("invalid benchmark dataset selection");
  using namespace benchmark_internal;
+ config.selection = config.selection.effective();
  if (config.resize_mode != mmltk::backend::imaging::resample::ImageResizeMode::Stretch && config.resize_mode != mmltk::backend::imaging::resample::ImageResizeMode::Letterbox)
   throw std::invalid_argument("invalid benchmark resize mode");
  if (config.resolution == 0U || config.resolution > MAX_IMAGE_EXTENT) { throw std::runtime_error("benchmark resolution exceeds the compiled coordinate format"); }
@@ -1060,10 +1075,13 @@ std::optional<common_io::FileSnapshot> benchmark_internal::compile_benchmark_rec
    }
   };
   const BenchmarkTraceSink trace = make_trace_sink(config.trace);
-  const bool coconut = config.selection.dataset == BenchmarkDatasetVariant::Coconut;
+  const bool coconut = config.selection.dataset != BenchmarkDatasetVariant::CocoCustom;
+  const auto coconut_catalog = coconut ? (explicit_catalog ? *explicit_catalog : coconut_recipe_catalog(config.selection)) : CoconutRecipeCatalog{};
   std::vector<BenchmarkDatasetSource> participating;
   if (coconut) {
-   participating = {BenchmarkDatasetSource::kCoco2017, BenchmarkDatasetSource::kObjects365V2, BenchmarkDatasetSource::kCoconut};
+   participating.push_back(BenchmarkDatasetSource::kCoco2017);
+   if (config.selection.include_objects365) participating.push_back(BenchmarkDatasetSource::kObjects365V2);
+   if (!coconut_catalog.releases.empty()) participating.push_back(BenchmarkDatasetSource::kCoconut);
    if (config.selection.validation == CoconutValidation::Coconut) participating.push_back(BenchmarkDatasetSource::kObjects365V1);
   }
   ProgressReporter progress(std::move(config.progress), trace, participating, [&](std::exception_ptr error) { cancellation_state.fail(std::move(error)); });
@@ -1123,7 +1141,7 @@ std::optional<common_io::FileSnapshot> benchmark_internal::compile_benchmark_rec
   config.num_workers = common_math::checked_cast<int>(effective_num_workers, "benchmark effective worker count overflow");
   auto compile_cpus = common_system::allowed_cpu_set();
   limits.workspace_plan = std::make_shared<detail::CompileWorkspacePlan>(detail::compile_workspace_plan(
-   effective_num_workers, config.resolution, config.perceptual_downscale, coconut ? kParquetPoolBytes : 0, limits.transient_bytes, BenchmarkEncodedImage::normal_window_bytes, config.resize_method));
+   effective_num_workers, config.resolution, config.perceptual_downscale, !coconut_catalog.releases.empty() ? kParquetPoolBytes : 0, limits.transient_bytes, BenchmarkEncodedImage::normal_window_bytes, config.resize_method));
   BenchmarkCompilePipeline pipeline(effective_num_workers, compile_cpus, limits, cancel_requested, trace);
   const auto cancellation_binding = cancellation_state.bind_execution(pipeline.execution());
   compile_cpus.assign(pipeline.execution().cpus().begin(), pipeline.execution().cpus().end());
@@ -1144,7 +1162,6 @@ std::optional<common_io::FileSnapshot> benchmark_internal::compile_benchmark_rec
   auto source_transport = pipeline.curl().channel(BenchmarkCurl::Class::Artifact, cancel_requested, archive_image_resources());
   const auto fail_compile = [&](std::exception_ptr error) { cancellation_state.fail(std::move(error)); };
   const auto custom_catalog = explicit_custom_catalog ? *explicit_custom_catalog : coconut ? CustomRecipeCatalog{} : custom_recipe_catalog();
-  const auto coconut_catalog = coconut ? (explicit_catalog ? *explicit_catalog : coconut_recipe_catalog(config.selection.validation)) : CoconutRecipeCatalog{};
   std::optional<CompiledPublicationDirectory> staging_owner;
   if (!staging) staging_owner.emplace(config.output_dir, std::move(admitted), ".", ".benchmark.tmp.XXXXXX", "cannot create benchmark dataset staging directory");
   auto& stage = staging_owner ? *staging_owner : *staging;

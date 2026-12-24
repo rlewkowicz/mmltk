@@ -89,7 +89,7 @@ json candidate(const fs::path& root, bool preflight) {
   const auto& devices = target.at("devices");
   std::vector<std::string> addresses;
   for (auto gpu = devices.begin(); gpu != devices.end(); ++gpu) addresses.push_back(gpu.key());
-  const nlohmann::json unlock = read_json(root / "platform/gpu-dma/gpu-unlock.lock.json").at("sources").at("gpu-unlock-ada");
+  const nlohmann::json unlock = read_json(root / "platform/gpu-dma/gpu-unlock.lock.json");
   const auto pci = unlock.at("pci").get<std::string>();
   const bool selected = devices.contains(pci) && devices.at(pci).at("device") == unlock.at("device");
   if (addresses.empty() || record.at("driver").at("pci") != nlohmann::json(addresses) || record.contains("unlock") != selected ||

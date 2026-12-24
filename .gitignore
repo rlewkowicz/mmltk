@@ -102,6 +102,7 @@ CLAUDE.md
 remediationplan.md
 checkpoints
 .compiled*
+..compiled.tensor-pending-*.publication.lock
 performance-reviews
 mmpose
 

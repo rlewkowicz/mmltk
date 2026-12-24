@@ -28,6 +28,7 @@ pub const COMPILE_DIMENSIONS_ID: &str = "train.dataset.compile_dimensions";
 pub const COMPILE_RESOLUTION_ID: &str = "train.dataset.resolution";
 pub const COMPILE_PROGRESS_ID: &str = "train.compile_dataset.progress";
 pub const BENCHMARK_OVERRIDE_ID: &str = "train.dataset.benchmark_override";
+pub const BENCHMARK_COCO_ID: &str = "train.dataset.benchmark.coco";
 pub const BENCHMARK_CUSTOM_ID: &str = "train.dataset.benchmark.custom";
 pub const BENCHMARK_COCONUT_ID: &str = "train.dataset.benchmark.coconut";
 pub const COCONUT_VALIDATION_ID: &str = "train.dataset.validation.coconut";

@@ -209,7 +209,7 @@ terminal results, retained image readiness and actual display are separate obser
 not make another page's frame applicable.
 
 **Shared components.** The Model header folds the whole section. The
-preset name or shortened filename opens the catalog in place. Click its
+preset name or shortened filename opens a floating catalog. Click its
 selectable first line to copy the full name. Escape returns focus to the
 name button. Task, license and a conditional artifact line precede Load
 weights (Load artifact on Live).
@@ -229,14 +229,15 @@ and any status message separately. Explore has its own export control.
 [Train view](src/frontend/iced/src/view/train.rs) · [Dashboard](src/frontend/iced/src/view/metrics.rs) ·
 [Advanced fields](src/frontend/iced/src/view/train/advanced.rs) · [Native training](docs/rfdetr-training.md)
 
-**Setup.** The model name opens a grouped scroller. In `train-chooser`
-it has nine detection, six segmentation and one keypoint option. Load
+**Setup.** The model name opens a floating menu grouped by task.
+Rows show preset names and input resolutions. Load
 weights opens the picker. Preparation and the Scratch, Transfer and
 Resume controls precede Dataset. Compile dataset has its own progress
-area. In `train-compilation`, Compilation settings includes benchmark
-override, source and destination, split inference, overwrite, dimensions,
+area. In `coco-options`, Compilation settings includes the built-in
+dataset switch, source and destination, split inference, overwrite, dimensions,
 resize and storage. Manual split selection permits an optional test
-split. [Training settings](src/frontend/iced/site/pages/Train/TrainingBasics.studio.html)
+split. **COCO 2017** exposes [mask and extra image choices](docs/gui-interaction.md#dataset-compilation-controls).
+[Training settings](src/frontend/iced/site/pages/Train/TrainingBasics.studio.html)
 contains epochs, global batch, accumulation, execution lanes per worker
 and desktop reserve per GPU. Start Training stays outside the scroller.
 
@@ -408,49 +409,61 @@ Train · train-dock-1500
         - train.precision.fp16  [876,877]  1288 790 94 16
         - train.precision.bf16  [879,880]  1388 790 94 16
 
-Presets · train-chooser
-- train.model.presets  [159]  18 137 255 196
-  - train.model.choose.preset.rf-detr-nano  [170,171]  28 188.6 235 32
-  - train.model.choose.preset.rf-detr-small  [174,175]  28 226.6 235 32
-  - train.model.choose.preset.rf-detr-medium  [178,179]  28 264.6 235 32
-  - train.model.choose.preset.rf-detr-large  [182,183]  28 302.6 235 32
-  - train.model.choose.preset.rf-detr-atto *  [186,187]  28 340.6 235 32
-  - train.model.choose.preset.rf-detr-femto *  [190,191]  28 378.6 235 32
-  - train.model.choose.preset.rf-detr-pico *  [194,195]  28 416.6 235 32
-  - train.model.choose.preset.rf-detr-xlarge *  [198,199]  28 454.6 235 32
-  - train.model.choose.preset.rf-detr-xxlarge *  [202,203]  28 492.6 235 32
-  - train.model.choose.preset.rf-detr-seg-nano *  [211,212]  28 552.6 235 32
-  - train.model.choose.preset.rf-detr-seg-small *  [215,216]  28 590.6 235 32
-  - train.model.choose.preset.rf-detr-seg-medium *  [219,220]  28 628.6 235 32
-  - train.model.choose.preset.rf-detr-seg-large *  [223,224]  28 666.6 235 32
-  - train.model.choose.preset.rf-detr-seg-xlarge *  [227,228]  28 704.6 235 32
-  - train.model.choose.preset.rf-detr-seg-xxlarge *  [231,232]  28 742.6 235 32
-  - train.model.choose.preset.rf-detr-keypoint-preview *  [240,241]  28 802.6 235 32
+Presets · model-dropdown (Dock, light, 1500 × 1100)
+- train.model.presets  [895]  18 141 255 597.6
+  - train.model.choose.preset.rf-detr-nano  [907,908]  27 193.6 237 30
+  - train.model.choose.preset.rf-detr-small  [914,915]  27 223.6 237 30
+  - train.model.choose.preset.rf-detr-medium  [921,922]  27 253.6 237 30
+  - train.model.choose.preset.rf-detr-large  [928,929]  27 283.6 237 30
+  - train.model.choose.preset.rf-detr-atto  [935,936]  27 313.6 237 30
+  - train.model.choose.preset.rf-detr-femto  [942,943]  27 343.6 237 30
+  - train.model.choose.preset.rf-detr-pico  [949,950]  27 373.6 237 30
+  - train.model.choose.preset.rf-detr-xlarge  [956,957]  27 403.6 237 30
+  - train.model.choose.preset.rf-detr-xxlarge  [963,964]  27 433.6 237 30
+  - train.model.choose.preset.rf-detr-seg-nano  [976,977]  27 491.6 237 30
+  - train.model.choose.preset.rf-detr-seg-small  [983,984]  27 521.6 237 30
+  - train.model.choose.preset.rf-detr-seg-medium  [990,991]  27 551.6 237 30
+  - train.model.choose.preset.rf-detr-seg-large  [997,998]  27 581.6 237 30
+  - train.model.choose.preset.rf-detr-seg-xlarge  [1004,1005]  27 611.6 237 30
+  - train.model.choose.preset.rf-detr-seg-xxlarge  [1011,1012]  27 641.6 237 30
+  - train.model.choose.preset.rf-detr-keypoint-preview  [1024,1025]  27 699.6 237 30
 
-Compilation · train-compilation
-- train.dataset.benchmark_override  [239,240]  18 533.1 252 34
-- train.dataset.benchmark_choices *  [242]  18 567.1 252 0
-- train.dataset.benchmark_divider  [243]  18 578.1 252 9
-- train.dataset.source  [248]  18 598.1 252 52.2
-  - 14868759843682827449 = workflows.train.dataset_source_dir  [253,254]  18 618.1 252 32.2
-- train.dataset.browse  [255,256]  18 654.3 252 32
-- train.dataset.compiled_directory  [259]  18 690.3 252 52.2
-  - 8077959042701160657 = workflows.train.compiled_dataset_dir  [264,265]  18 710.3 252 32.2
-- train.dataset.browse_compiled  [266,267]  18 746.5 252 32
-- train.dataset.infer_splits  [270,271]  18 782.5 252 22
-- train.dataset.splits *  [273]  18 804.5 252 0
-- train.dataset.overwrite  [274]  18 804.5 252 26
-  - train.dataset.overwrite.toggle  [276,277]  18 808.5 252 22
-- train.dataset.dimensions_divider  [279]  18 841.5 252 9
-- train.dataset.compile_dimensions  [284]  18 861.5 252 22
-- train.dataset.resize.stretch  [289,290]  18 887.5 71.5 17
-- train.dataset.resize.letterbox  [292,293]  93.5 887.5 87 17
-- train.dataset.resampling.native  [298,299]  18 927.5 123 50
-- train.dataset.resampling.perceptual  [302,303]  147 927.5 123 50
-- train.dataset.resampling.torch  [306,307]  18 983.5 123 50
-- train.dataset.resampling.torch_antialias  [310,311]  147 983.5 123 50
-- train.dataset.compile_size *  [314]  18 1033.5 252 0
-- train.dataset.tensor *  [316,317]  18 1044.5 252 17
+Compilation · coco-options (Dock, light, 1500 × 1100)
+- train.dataset.benchmark_override  [247,248]  18 566.3 252 17
+- train.dataset.benchmark_choices  [250]  18 583.3 252 230
+  - train.dataset.benchmark.coco  [255,256]  18 587.3 252 17
+  - train.dataset.benchmark.custom  [258,259]  18 608.3 252 17
+  - train.dataset.benchmark.coconut  [261,262]  18 629.3 252 17
+  - train.dataset.coco.train_masks  [267,268]  34 670.3 236 17
+  - train.dataset.coco.val_masks  [270,271]  34 691.3 236 17
+  - train.dataset.coco.unlabeled  [276,277]  34 736.3 236 17
+  - train.dataset.coco.objects365  [279,280]  34 757.3 236 17
+  - train.dataset.coconut_options  [283]  18 793.3 252 20
+    - train.dataset.coconut.recover_dropped_masks  [287,288]  34 797.3 236 16
+- train.dataset.benchmark_divider  [290]  18 824.3 252 9
+- train.dataset.source  [295]  18 844.3 252 52.2
+  - 14868759843682827449 = workflows.train.dataset_source_dir  [300,301]  18 864.3 252 32.2
+- train.dataset.browse  [302]  18 900.5 252 32
+- train.dataset.compiled_directory  [305]  18 936.5 252 52.2
+  - 8077959042701160657 = workflows.train.compiled_dataset_dir  [310,311]  18 956.5 252 32.2
+- train.dataset.browse_compiled  [312,313]  18 992.7 252 32
+- train.dataset.infer_splits  [316,317]  18 1028.7 252 22
+- train.dataset.splits *  [319]  18 1050.7 252 168.6
+  - 15246778904930685162 = workflows.train.request.train_compiled_path *  [326,327]  18 1074.7 252 32.2
+  - 9574923579621972711 = workflows.train.request.val_compiled_path *  [331,332]  18 1130.9 252 32.2
+  - 17727843521861377652 = workflows.train.request.test_compiled_path *  [336,337]  18 1187.1 252 32.2
+- train.dataset.overwrite *  [338]  18 1219.3 252 26
+  - train.dataset.overwrite.toggle *  [340,341]  18 1223.3 252 22
+- train.dataset.dimensions_divider *  [343]  18 1256.3 252 9
+- train.dataset.compile_dimensions *  [348]  18 1276.3 252 22
+- train.dataset.resize.stretch *  [353,354]  18 1302.3 71.5 17
+- train.dataset.resize.letterbox *  [356,357]  93.5 1302.3 87 17
+- train.dataset.resampling.native *  [362,363]  18 1342.3 123 50
+- train.dataset.resampling.perceptual *  [366,367]  147 1342.3 123 50
+- train.dataset.resampling.torch *  [370,371]  18 1398.3 123 50
+- train.dataset.resampling.torch_antialias *  [374,375]  147 1398.3 123 50
+- train.dataset.compile_size *  [378]  18 1448.3 252 0
+- train.dataset.tensor *  [380,381]  18 1459.3 252 17
 
 Charts · train-charts
 - train.metrics.selector  [323]  300.5 150 857 72
@@ -1375,6 +1388,8 @@ scale, roots, operation counts and product observations. These examples
 use the 306-case full matrix. In `cases/<id>/` pair `frame.png` and
 `frame.layout.json` with `frame.html`, `tree.json` and `inputs.json`.
 Keep raw captures and comparison reports under ignored `build/validation/`.
+The [Wayland screen fixture](docs/validation.md#live-screen-capture) also captures
+`model-dropdown` and `coco-options` under `studio-redesign/` during `live-screen-masks`.
 
 | Compare | Case names |
 | --- | --- |

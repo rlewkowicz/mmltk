@@ -33,6 +33,25 @@ pub fn update(model: &mut SettingsModel, message: Action) -> Result<Outcome, Str
         Action::DataValidation(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainbenchmarkselectionvalidation(draft, value)
         })?,
+        Action::DataMasks(value) => model.edit(cadence, |draft| {
+            native::edit_workflowstrainbenchmarkselectioncoconutmasks(draft, value)
+        })?,
+        Action::DataValMasks(value) => model.edit(cadence, |draft| {
+            native::edit_workflowstrainbenchmarkselectionvalidation(
+                draft,
+                if value {
+                    native::CoconutValidation::CoconutStock
+                } else {
+                    native::CoconutValidation::Stock
+                },
+            )
+        })?,
+        Action::DataUnlabeled(value) => model.edit(cadence, |draft| {
+            native::edit_workflowstrainbenchmarkselectionincludeunlabeled(draft, value)
+        })?,
+        Action::DataObjects(value) => model.edit(cadence, |draft| {
+            native::edit_workflowstrainbenchmarkselectionincludeobjects365(draft, value)
+        })?,
         Action::DataRecover(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainbenchmarkselectionrecoverdroppedmasks(draft, value)
         })?,
@@ -258,6 +277,7 @@ mod tests {
             }
             fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
                 for control in [
+                    super::super::BENCHMARK_COCO_ID,
                     super::super::BENCHMARK_CUSTOM_ID,
                     super::super::BENCHMARK_COCONUT_ID,
                     super::super::COCONUT_VALIDATION_ID,
@@ -295,7 +315,7 @@ mod tests {
         element
             .as_widget_mut()
             .operate(&mut tree, Layout::new(&node), &renderer, &mut bounds);
-        assert_eq!(bounds.0.len(), 7);
+        assert_eq!(bounds.0.len(), 8);
         for (control, rectangle) in &bounds.0 {
             let mut messages = Vec::new();
             let mut shell = Shell::new(
@@ -341,12 +361,34 @@ mod tests {
             CoconutValidation::Coconut
         );
         assert!(!train.benchmarkselection.recoverdroppedmasks);
+        for action in [
+            Action::DataDataset(BenchmarkDatasetVariant::Coco),
+            Action::DataMasks(true),
+            Action::DataValMasks(true),
+            Action::DataUnlabeled(true),
+            Action::DataObjects(true),
+        ] {
+            assert!(matches!(
+                update(&mut model, action),
+                Ok(Outcome::SettingsEdited(EditSchedule::Debounce(_)))
+            ));
+        }
+        let recipe = &model
+            .draft
+            .as_ref()
+            .unwrap()
+            .workflows
+            .train
+            .benchmarkselection;
+        assert!(recipe.coconutmasks && recipe.includeunlabeled && recipe.includeobjects365);
+        assert_eq!(recipe.validation, CoconutValidation::CoconutStock);
         assert!(matches!(
             update(&mut model, Action::DataRecover(true)),
             Ok(Outcome::SettingsEdited(EditSchedule::Debounce(_)))
         ));
         for dataset in [
             BenchmarkDatasetVariant::Coconut,
+            BenchmarkDatasetVariant::Coco,
             BenchmarkDatasetVariant::CocoCustom,
         ] {
             assert!(matches!(
@@ -399,8 +441,13 @@ mod tests {
             fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
                 if bounds.height > 0.0
                     && [
+                        super::super::BENCHMARK_COCO_ID,
                         super::super::BENCHMARK_CUSTOM_ID,
                         super::super::BENCHMARK_COCONUT_ID,
+                        "train.dataset.coco.train_masks",
+                        "train.dataset.coco.val_masks",
+                        "train.dataset.coco.unlabeled",
+                        "train.dataset.coco.objects365",
                         super::super::RECOVER_DROPPED_MASKS_ID,
                         super::super::COCONUT_VALIDATION_ID,
                         super::super::STOCK_VALIDATION_ID,
@@ -423,8 +470,9 @@ mod tests {
         let model = crate::view_model::test_support::bootstrapped();
         for (override_enabled, variant, count) in [
             (false, BenchmarkDatasetVariant::CocoCustom, 0),
-            (true, BenchmarkDatasetVariant::CocoCustom, 2),
-            (true, BenchmarkDatasetVariant::Coconut, 6),
+            (true, BenchmarkDatasetVariant::CocoCustom, 3),
+            (true, BenchmarkDatasetVariant::Coconut, 7),
+            (true, BenchmarkDatasetVariant::Coco, 7),
             (false, BenchmarkDatasetVariant::Coconut, 0),
         ] {
             train.compilebenchmarkdatasetoverride = override_enabled;

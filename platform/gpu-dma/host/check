@@ -228,69 +228,18 @@ def selection():
 
 
 def ubuntu_menu(text, release, root):
-    # Only accept the Ubuntu environment branch with an immutable index-zero
-    # fallback and its final 41_custom hook. Never evaluate GRUB or shell input.
-    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-    body = "\n".join(lines)
-    preamble = '''if [ -s $prefix/grubenv ]; then
-set have_grubenv=true
-load_env
-fi
-if [ "${env_block}" ] ; then
-set env_block="(${root})${env_block}"
-export env_block
-load_env -f "${env_block}"
-fi
-if [ "${initrdfail}" = 2 ]; then
-set initrdfail=
-elif [ "${initrdfail}" = 1 ]; then
-set next_entry="${prev_entry}"
-set prev_entry=
-save_env prev_entry
-if [ "${next_entry}" ]; then
-set initrdfail=2
-fi
-fi
-if [ "${next_entry}" ] ; then
-set default="${next_entry}"
-set next_entry=
-if [ "${env_block}" ] ; then
-save_env -f "${env_block}" next_entry
-else
-save_env next_entry
-fi
-set boot_once=true
-else
-set default="0"
-fi'''
-    hook = '''if [ -f ${config_directory}/custom.cfg ]; then
-source ${config_directory}/custom.cfg
-elif [ -z "${config_directory}" -a -f $prefix/custom.cfg ]; then
-source $prefix/custom.cfg
-fi'''
-    require(body.startswith(preamble + "\n") and body.endswith("\n" + hook) and TRIAL not in body,
-            "unsupported Ubuntu GRUB environment, default or custom hook")
-    # The stock graphics and initrdfail helpers only read these variables.
-    # Reject further selection commands and redirections of the final hook.
-    middle = re.sub(r"\$\{(?:default|prefix|env_block)\}", "", body[len(preamble):-len(hook)])
-    require(not re.search(r"\b(?:next_entry|default|prefix|env_block|config_directory|load_env|configfile|"
-                          r"source|fallback|eval|normal)\b", middle),
-            "unexpected Ubuntu GRUB selection or hook override")
-    first = next((index for index, line in enumerate(lines) if line.startswith(("menuentry ", "submenu "))), None)
-    require(first is not None and lines[first] == "menuentry 'Ubuntu' --class ubuntu --class gnu-linux --class gnu "
-            "--class os $menuentry_id_option 'gnulinux-simple-" + root + "' {",
-            "Ubuntu is not the ordinary first boot entry")
-    entry = lines[first + 1:first + 12]
-    require(len(entry) == 11 and entry[:8] == [
-        "recordfail", "load_video", "set gfxpayload=$linux_gfx_mode", "insmod gzio",
-        "if [ x$grub_platform = xxen ]; then insmod xzio; insmod lzopio; fi", "insmod part_gpt", "insmod ext2",
-        "search --no-floppy --fs-uuid --set=root " + root] and
-        entry[9:] == ["initrd /boot/initrd.img-" + release, "}"], "unexpected Ubuntu boot images or root")
-    args = entry[8].split()
-    require(args[:4] == ["linux", "/boot/vmlinuz-" + release, "root=UUID=" + root, "ro"] and
-            all(token in ("quiet", "splash") or re.fullmatch(r"crashkernel=[0-9GMK,:-]+", token) for token in args[4:]),
-            "unexpected Ubuntu stock kernel or arguments")
-    return " ".join(args[2:])
+    candidates = []
+    for line in text.splitlines():
+        args = line.strip().split()
+        if len(args) < 4 or args[:2] != ["linux", "/boot/vmlinuz-" + release]:
+            continue
+        if args[2] == "root=UUID=" + root and args[3] == "ro" and all(
+                token in ("quiet", "splash") or re.fullmatch(r"crashkernel=[0-9GMK,:-]+", token)
+                for token in args[4:]):
+            candidates.append(" ".join(args[2:]))
+    require(candidates and len(set(candidates)) == 1,
+            "pinned Ubuntu stock kernel entry is missing or ambiguous")
+    return candidates[0]
 
 
 def ubuntu_stock():
@@ -316,9 +265,7 @@ def ubuntu_stock():
                  Path("/usr/lib/modules") / release / "modules.dep"):
         require(trusted(path).st_size and path.resolve() == path and path.is_file(), "unsafe stock artifact: " + str(path))
         files[str(path)] = digest(path)
-    require(files[str(config)] == pin["config_sha256"] and
-            re.findall(r"^\s*GRUB_DEFAULT=(.*)$", defaults.read_text(), re.MULTILINE) == ["0"],
-            "changed stock Ubuntu configuration or default")
+    require(files[str(config)] == pin["config_sha256"], "changed stock Ubuntu configuration")
     for path, owner in ((kernel, "linux-image-" + release), (config, pin["modules"]["package"])):
         require(run("dpkg-query", "-S", str(path)) == owner + ": " + str(path) and
                 run("dpkg-query", "-W", "-f=${Status}\t${Architecture}\t${Version}", owner) ==
@@ -536,7 +483,7 @@ def trial_options(state, manifest):
                     "nvidia-drm.peer_vidmem_target=" + ",".join(manifest["driver"]["pci"]),
                     "oops=panic", "panic=30", "mitigations=off"))
     if unlock := manifest.get("unlock"):
-        options.extend(("gpu_unlock.targets=" + unlock["pci"], "gpu_unlock." + unlock["parameter"] + "=1"))
+        options.append("gpu_unlock.targets=" + unlock["pci"])
     return " ".join(options)
 
 

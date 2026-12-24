@@ -135,7 +135,7 @@ struct CoconutRecipeInputs {
   const bool withdrew = !value.index;
   const bool training = value.training;
   const auto generation = value.generation;
-  const auto published_index = stock_validation && !training ? value.index : std::nullopt;
+  const auto published_index = (training ? stock_training : stock_validation) ? value.index : std::nullopt;
   std::shared_ptr<const CoconutRecoveryOriginals> recovery;
   const auto prepare_recovery = [&](std::size_t) {
    if (recover && value.index) recovery = std::make_shared<CoconutRecoveryOriginals>(value.training ? &*value.index : nullptr, value.training ? nullptr : &*value.index, external);
@@ -157,10 +157,10 @@ struct CoconutRecipeInputs {
    // The new snapshot must not authorize recovery before its pipeline generation
    // and stock labels are ready. Retirement can join work, so keep it unlocked.
    if (execution) {
-    execution->original_generation(physical->identity_root(training ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation), generation, withdrew);
+    const auto root = physical->identity_root(training ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation);
+    execution->original_generation(root, generation, withdrew);
     if (published_index) {
      const NormalizedAnnotationReadView index(*published_index);
-     const auto root = physical->identity_root(CoconutImageNamespace::CocoValidation);
      for (std::size_t row = 0; row < index.image_count(); ++row) {
       const auto id = index.image(row).source_image_id;
       execution->labels_ready(execution->source_publication(root, {}, id), id, BenchmarkLabelInput(index, row), index.annotation_sha256, generation, 1);
@@ -198,8 +198,8 @@ struct CoconutRecipeInputs {
   return split;
  }
  CoconutOriginalProvider recovery_provider(CoconutEdition edition, bool recover) {
-  if (!recover || (edition != CoconutEdition::Base && edition != CoconutEdition::RelabeledValidation)) return {};
-  const auto supported = edition == CoconutEdition::Base ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation;
+  if (!recover || (!coconut_coco_training(edition) && edition != CoconutEdition::RelabeledValidation)) return {};
+  const auto supported = coconut_coco_training(edition) ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation;
   return [this, supported](CoconutImageNamespace source, bool wait, std::stop_token stop) {
    if (source != supported) return CoconutOriginalReadiness{nullptr, true, 0, {}};
    const auto value = original(source, wait, stop);
@@ -435,7 +435,7 @@ struct CoconutRecipeInputs {
  std::vector<Release> releases;
  CocoAnnotationIndexes originals;
  OriginalSplit train_originals, validation_originals;
- bool stock_validation = false;
+ bool stock_training = false, stock_validation = false;
  bool originals_ready = false, originals_started = false;
  const BenchmarkCacheLayout* cache = nullptr;
  const CoconutRecipeCatalog* catalog = nullptr;
@@ -543,28 +543,31 @@ AnnotationSource coconut_annotation_source(CoconutImageNamespace source) {
  }
  throw std::invalid_argument("invalid COCONut image namespace");
 }
-CoconutRecipeCatalog coconut_recipe_catalog(CoconutValidation validation) {
+CoconutRecipeCatalog coconut_recipe_catalog(BenchmarkDatasetSelection requested) {
+ const auto selection = requested.effective();
  CoconutRecipeCatalog catalog;
- for (const auto& release : coconut_release_catalog()) {
-  if (release.edition == CoconutEdition::RelabeledValidation && validation == CoconutValidation::Stock) continue;
-  if (release.edition == CoconutEdition::ObjectsValidation && validation != CoconutValidation::Coconut) continue;
-  catalog.releases.push_back(release);
- }
  catalog.stock_annotations = coco_annotations_artifact();
- catalog.images = {
-  {CoconutImageNamespace::CocoTrain, 0, "train2017", coco_train_images_artifact()}, {CoconutImageNamespace::CocoUnlabeled, 0, "unlabeled2017", coconut_unlabeled_images_artifact()},
-  {CoconutImageNamespace::CocoValidation, 0, "val2017", coco_val_images_artifact()}
- };
- const auto objects = objects365_train_image_artifacts();
- std::vector<bool> admitted(objects.size(), false);
- for (const auto edition : {CoconutEdition::Large, CoconutEdition::XLarge}) {
-  for (const auto shard : coconut_objects_training_shards(edition)) {
-   if (admitted.at(shard)) continue;
-   admitted[shard] = true;
-   catalog.images.push_back({CoconutImageNamespace::Objects365V2, static_cast<std::uint16_t>(shard), "patch-" + std::to_string(shard), objects.at(shard)});
+ catalog.images.push_back({CoconutImageNamespace::CocoTrain, 0, "train2017", coco_train_images_artifact()});
+ if (selection.coconut_masks) catalog.releases.push_back(coconut_release_component(selection.include_unlabeled ? CoconutEdition::Base : CoconutEdition::Small));
+ if (selection.include_unlabeled) catalog.images.push_back({CoconutImageNamespace::CocoUnlabeled, 0, "unlabeled2017", coconut_unlabeled_images_artifact()});
+ catalog.images.push_back({CoconutImageNamespace::CocoValidation, 0, "val2017", coco_val_images_artifact()});
+ if (selection.validation != CoconutValidation::Stock) catalog.releases.push_back(coconut_release_component(CoconutEdition::RelabeledValidation));
+ if (selection.include_objects365) {
+  const auto objects = objects365_train_image_artifacts();
+  std::vector<bool> admitted(objects.size(), false);
+  for (const auto edition : {CoconutEdition::Large, CoconutEdition::XLarge}) {
+   catalog.releases.push_back(coconut_release_component(edition));
+   for (const auto shard : coconut_objects_training_shards(edition)) {
+    if (admitted.at(shard)) continue;
+    admitted[shard] = true;
+    catalog.images.push_back({CoconutImageNamespace::Objects365V2, static_cast<std::uint16_t>(shard), "patch-" + std::to_string(shard), objects.at(shard)});
+   }
   }
  }
- if (validation == CoconutValidation::Coconut) catalog.images.push_back({CoconutImageNamespace::Objects365V1, 0, "validation", coconut_validation_images_artifact()});
+ if (selection.validation == CoconutValidation::Coconut) {
+  catalog.releases.push_back(coconut_release_component(CoconutEdition::ObjectsValidation));
+  catalog.images.push_back({CoconutImageNamespace::Objects365V1, 0, "validation", coconut_validation_images_artifact()});
+ }
  return catalog;
 }
 namespace {
@@ -638,7 +641,7 @@ CoconutRecipePreparation prepare_coconut_release(const BenchmarkCacheLayout& cac
  constexpr std::size_t acquisition_workers = 1;
  std::optional<CoconutMaskRecovery> recovery;
  std::shared_ptr<const CoconutRecoveryOriginals> originals;
- const auto recovery_source = release.edition == CoconutEdition::Base ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation;
+ const auto recovery_source = coconut_coco_training(release.edition) ? CoconutImageNamespace::CocoTrain : CoconutImageNamespace::CocoValidation;
  const auto refresh_original = [&](bool wait) {
   if (!original_provider) return CoconutOriginalReadiness{};
   auto input = original_provider(recovery_source, wait, {});
@@ -1113,15 +1116,22 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
  const auto acquisition_workers = std::max<std::size_t>(1, workers);
  const auto parse_workers = acquisition_workers;
  if (initial_preparation) progress.phase(DatasetCompilePhase::Downloading);
- prepared.manifest = {{"dataset", "coconut"}, {"validation", config.selection.validation}, {"components", nlohmann::json::array()}, {"artifacts", nlohmann::json::array()}};
+ const bool coco = config.selection.dataset == BenchmarkDatasetVariant::Coco;
+ prepared.manifest = {{"dataset", coco ? "coco-2017" : "coconut"}, {"validation", config.selection.validation}, {"components", nlohmann::json::array()}, {"artifacts", nlohmann::json::array()}};
+ if (coco) {
+  prepared.manifest["coconut_masks"] = config.selection.coconut_masks;
+  prepared.manifest["include_unlabeled"] = config.selection.include_unlabeled;
+  prepared.manifest["include_objects365"] = config.selection.include_objects365;
+ }
  auto& originals = retained.originals;
- const bool recover_train = config.selection.recover_dropped_masks && std::ranges::any_of(catalog.releases, [](const auto& release) { return release.edition == CoconutEdition::Base; });
+ const bool recover_train = config.selection.recover_dropped_masks && std::ranges::any_of(catalog.releases, [](const auto& release) { return coconut_coco_training(release.edition); });
  const bool recover_validation =
   config.selection.recover_dropped_masks && std::ranges::any_of(catalog.releases, [](const auto& release) { return release.edition == CoconutEdition::RelabeledValidation; });
- const bool needs_originals = config.selection.recover_dropped_masks || config.selection.validation == CoconutValidation::Stock;
- progress.label_plans(catalog.releases.size());
+ retained.stock_training = coco && !config.selection.coconut_masks;
  retained.stock_validation = config.selection.validation == CoconutValidation::Stock;
- if (progress.normalization_observer_enabled() && !retained.indexing) {
+ const bool needs_originals = config.selection.recover_dropped_masks || retained.stock_training || retained.stock_validation;
+ progress.label_plans(catalog.releases.size());
+ if (!catalog.releases.empty() && progress.normalization_observer_enabled() && !retained.indexing) {
   std::vector<std::uint64_t> rows;
   rows.reserve(catalog.releases.size());
   for (const auto& release : catalog.releases) rows.push_back(release.expected_rows);
@@ -1140,7 +1150,10 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
    trace_benchmark_event(trace, "benchmark.annotations.originals_wait", [] { return nlohmann::json::object(); });
    auto original_lease =
     ArtifactLease::acquire_charged(cache.locks / "coco-annotations.lifecycle.lock", original_cancellation, (execution ? &execution->execution() : nullptr), coco_annotation_resources(), preparation);
-   const CocoAnnotationRequest selection{recover ? CocoSplitAdmission::Optional : CocoSplitAdmission::Unselected, stock ? CocoSplitAdmission::Required : CocoSplitAdmission::Optional};
+   const CocoAnnotationRequest selection{
+    retained.stock_training ? CocoSplitAdmission::Required : recover ? CocoSplitAdmission::Optional : CocoSplitAdmission::Unselected,
+    stock ? CocoSplitAdmission::Required : recover ? CocoSplitAdmission::Optional : CocoSplitAdmission::Unselected
+   };
    trace_benchmark_event(
     trace, "benchmark.annotations.originals_begin", [&] { return nlohmann::json{{"recover_dropped_masks", recover}, {"validation", stock ? CoconutValidation::Stock : CoconutValidation::Coconut}}; });
    CocoAnnotationCache annotations(cache, catalog.stock_annotations, selection, 0, checked_cast<std::uint32_t>(catalog.coco_validation_images, "COCO validation count overflow"),
@@ -1159,7 +1172,7 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
       execution, annotations.allowance(), &reservations)
                      .front();
      auto completed = annotations.completed_indexes();
-     annotations.settle(std::move(archive), progress, parse_workers, completed, recover ? 2 : 1);
+     annotations.settle(std::move(archive), progress, parse_workers, completed, selection.train != CocoSplitAdmission::Unselected && selection.validation != CocoSplitAdmission::Unselected ? 2 : 1);
     } catch (const BenchmarkDownloadUnavailable& error) { annotations.download_unavailable(error, progress); }
    }
    retained.originals = annotations.finish();
@@ -1380,7 +1393,7 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
  });
  retained.finish();
  if (needs_originals) {
-  if (config.selection.validation == CoconutValidation::Stock) (void)retained.original(CoconutImageNamespace::CocoValidation, true);
+  if (catalog.releases.empty()) progress.phase(DatasetCompilePhase::Indexing, 2, 2);
   if (retained.originals_available()) {
    prepared.annotation_cache_hit = originals.cache_hit;
    prepared.annotation_storage_bytes = originals.retained_storage_bytes;
@@ -1398,11 +1411,10 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
  }
  prepared.duplicate_xl_images = reconcile_coconut_extensions(prepared.components, cancellation);
  std::erase_if(prepared.components, [](const CoconutComponent& component) { return component.index().image_count() == 0; });
- if (config.selection.validation == CoconutValidation::Stock) {
-  auto original = retained.original(CoconutImageNamespace::CocoValidation, true);
-  prepared.stock_validation = std::move(original.state.index);
-  prepared.stock_validation_generation = original.state.generation;
-  prepared.validation_images = prepared.stock_validation->images.size();
+ if (retained.stock_training) prepared.stock_splits.push_back(retained.original(CoconutImageNamespace::CocoTrain, true).state);
+ if (retained.stock_validation) {
+  const auto& validation = prepared.stock_splits.emplace_back(retained.original(CoconutImageNamespace::CocoValidation, true).state);
+  prepared.validation_images = validation.index->images.size();
  }
  // COCO shares one physical ID domain across its archive subsets; Objects365 editions remain distinct.
  const auto split_key = [](const CoconutPhysicalImage& image) {
@@ -1415,6 +1427,12 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
   const auto [source, id] = split_key(image);
   return train_members[static_cast<std::size_t>(source)].contains(id);
  };
+ if (retained.stock_training) {
+  auto& membership = train_members[static_cast<std::size_t>(CoconutImageNamespace::CocoTrain)];
+  const auto& images = prepared.stock_splits.front().index->images;
+  membership.reserve(images.size());
+  for (const auto& image : images) membership.insert(image.source_image_id);
+ }
  std::uint64_t coco_val_count = prepared.validation_images;
  for (const auto& component : prepared.components) {
   if (!coconut_validation_component(component.edition())) {
@@ -1430,8 +1448,8 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
    if (component.source() == CoconutImageNamespace::CocoValidation) coco_val_count = component.index().image_count();
   }
  }
- if (prepared.stock_validation)
-  for (const auto& image : prepared.stock_validation->images)
+ if (retained.stock_validation)
+  for (const auto& image : prepared.stock_splits.back().index->images)
    if (train_members[static_cast<std::size_t>(CoconutImageNamespace::CocoTrain)].contains(image.source_image_id)) throw std::runtime_error("COCONut training reuses a stock validation physical ID");
  if (coco_val_count > catalog.coco_validation_images) throw std::runtime_error("COCONut COCO validation membership exceeds the release");
  for (const auto& component : prepared.components) {
@@ -1456,7 +1474,7 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
    {{"artifact_id", archive.artifact.artifact_id}, {"url", archive.artifact.url}, {"filename", archive.artifact.filename}, {"expected_size", archive.artifact.expected_size},
     {"expected_sha256", archive.artifact.expected_sha256}, {"physical_source", coconut_namespace_name(archive.source)}, {"identity", admitted.download.identity}, {"bytes", admitted.download.size}});
  }
- if (config.selection.validation == CoconutValidation::Stock || config.selection.recover_dropped_masks)
+ if (needs_originals)
   prepared.manifest["artifacts"].push_back(
    {{"artifact_id", catalog.stock_annotations.artifact_id}, {"url", catalog.stock_annotations.url}, {"expected_size", catalog.stock_annotations.expected_size},
     {"expected_sha256", catalog.stock_annotations.expected_sha256}});
@@ -1498,11 +1516,10 @@ CoconutRecipePreparation prepare_coconut_recipe(const BenchmarkCompilerConfig& c
    }
  }
  prepared.manifest["recover_dropped_masks"] = config.selection.recover_dropped_masks;
- if (config.selection.recover_dropped_masks && retained.originals_available())
+ if ((coco || config.selection.recover_dropped_masks) && needs_originals && retained.originals_available())
   prepared.manifest["original_annotations"] = {
    {"train", originals.train ? nlohmann::json(originals.train->annotation_sha256) : nlohmann::json(nullptr)},
-   {"validation", prepared.stock_validation ? nlohmann::json(prepared.stock_validation->annotation_sha256)
-                  : originals.validation    ? nlohmann::json(originals.validation->annotation_sha256)
+   {"validation", originals.validation ? nlohmann::json(originals.validation->annotation_sha256)
                                             : nlohmann::json(nullptr)}
   };
  prepared.manifest["recovered_objects"] = recovered;

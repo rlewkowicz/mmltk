@@ -3,7 +3,7 @@
 [Wiki index](README.md) · [Source formats and loading](datasets.md) · [Dataset controls](gui-interaction.md#dataset-compilation-controls) · [Cache selection](commands.md#benchmark-cache-selection) · [Diagnostics](logging.md#benchmark-compilation-traces)
 
 The native compiler publishes `train.bin`, `val.bin`, and
-`benchmark_manifest.json` from retained source data. Both recipes use COCO80,
+`benchmark_manifest.json` from retained source data. All recipes use COCO80,
 the shared [resize policy](datasets.md#resize-geometry), and the current
 [compiled format](datasets.md#compiled-binary-format).
 
@@ -20,12 +20,27 @@ the shared [resize policy](datasets.md#resize-geometry), and the current
 
 | Selection | Training | Validation |
 | --- | --- | --- |
-| Coco custom | COCO train2017 plus deterministically sampled Objects365 v2/Open Images v7 with category mappings | Stock COCO val2017 instances |
-| Coconut / Coconut validation | COCONut B + Large + nonduplicate XL extensions | Relabeled COCO val2017 + COCONut Objects365 validation extension |
-| Coconut / Stock validation | Same full COCONut training set | Stock COCO val2017 instances |
-| Coconut / Coconut stock | Same full COCONut training set | COCONut-enhanced COCO val2017 |
+| COCO 2017 | COCO train2017 with stock or COCONut-S masks and optional extra images | COCO val2017 with stock or relabeled masks |
+| COCO mix | COCO train2017 plus deterministically sampled Objects365 v2/Open Images v7 with category mappings | Stock COCO val2017 instances |
+| Full COCONut / COCO + Objects365 | COCONut B + Large + nonduplicate XL extensions | Relabeled COCO val2017 + COCONut Objects365 validation extension |
+| Full COCONut / COCO | Same full COCONut training set | Stock COCO val2017 instances |
+| Full COCONut / COCO + COCONut masks | Same full COCONut training set | COCONut-enhanced COCO val2017 |
 
-[Coco custom](../src/backend/data/benchmark/benchmark_custom_recipe.cpp), its
+**COCO 2017** starts with the train2017 and val2017 image archives.
+Training and validation masks are independent. Stock masks on either split
+or mask recovery require the shared COCO instances archive. With COCONut
+training masks, **COCO unlabeled** switches S to B and adds unlabeled2017.
+**Objects365** adds Large and XL training annotations and their eleven
+image patches. Neither extra changes validation. Only images covered by
+the selected annotations and admitted by the compiler enter the output.
+
+With both COCONut mask options and recovery enabled, leaving both extras
+off selects about 21.3 GB of downloads on an empty cache. This includes
+the two image archives, the two S shards, one validation shard and the
+COCO instances archive. Extracted JPEGs, indexes and compiled tensors
+need additional disk space.
+
+[COCO mix](../src/backend/data/benchmark/benchmark_custom_recipe.cpp), its
 [sampler](../src/backend/data/benchmark/benchmark_sampling.cpp),
 [mappings](../src/backend/data/benchmark/benchmark_catalog.cpp), and
 [Open Images acquisition](../src/backend/data/benchmark/open_images_acquisition.cpp)
@@ -35,7 +50,7 @@ source order. COCO polygon/RLE becomes source mask support. Open Images
 `IsGroupOf` becomes crowd; category MID stays separate from mapped class.
 Equal boxes remain separate objects.
 
-Coconut unions B/Large/XL, preferring Large labels for duplicate physical XL
+Full COCONut unions B/Large/XL, preferring Large labels for duplicate physical XL
 images. It neither concatenates nested S/B/L/XL sets nor samples supplements.
 Validation membership is checked separately and excluded from training. Release
 inventory determines eligibility; speculative archive pixels are excluded unless
@@ -49,6 +64,7 @@ owns URLs, revisions, expected lengths, available SHA-256 identities, and patche
 
 | Release | Inputs/membership |
 | --- | --- |
+| [`coconut_s`](https://huggingface.co/datasets/xdeng77/coconut_s) | Two Parquet shards covering 118,200 COCO train2017 rows |
 | `coconut_b` | Four Parquet shards; 241,602 COCO train2017/unlabeled2017 rows |
 | `relabeled_coco_val` | One Parquet shard; 5,000 COCO val2017 rows |
 | `coconut_large` | JSON + panoptic tar; Objects365 v2 patches 32, 35, 40, 50 |
@@ -84,8 +100,9 @@ physical `objects365_v1_00091105`, JPEG under `image/`, and mask under
 separate. [Annotation source kinds](datasets.md#per-image-index) distinguish
 COCONut provenance; Objects365 v1/v2 remain separate namespaces.
 
-B train/unlabeled membership comes from actual JPEG members in admitted archive
-generations. Recognized `coco_url` namespaces are hints, never overrides for
+COCONut-S uses train2017. COCONut-B also uses unlabeled2017. Both determine
+membership from JPEG members in admitted archive generations.
+Recognized `coco_url` namespaces are hints, never overrides for
 contradicting physical identity. Row position, numeric range, hint, or a
 foreground-filtered stock index cannot establish membership. Independent image
 and annotation consumers join per image with namespace/generation/ambiguity
@@ -106,7 +123,9 @@ Panoptic PNGs require bounded 8-bit RGB and exact segment IDs
 category alone, determines foreground. Things use COCO80 mapping and exact
 row-major support, including holes/single pixels. Supplied boxes are authoritative;
 otherwise support gives exclusive upper bounds. Valid area/crowd/ignore/category/
-segment identity/ordinal survive; absent/null area uses foreground count.
+segment identity/ordinal survive. COCONut-S omits the Parquet `area` column.
+The importer uses the foreground pixel count for missing columns and null
+values, and validates integer or floating-point areas when supplied.
 [Recovery](#optional-dropped-mask-recovery) can supply original COCO geometry
 and update carved areas. No admitted things still produces an image record.
 
@@ -144,17 +163,18 @@ and **65,535 segments**, before separate compiled-payload admission.
 
 ## Optional dropped-mask recovery
 
-**Recover dropped masks from original annotations** defaults off in
-[Dataset controls](gui-interaction.md#dataset-compilation-controls). Enabling
-requires recompilation; existing bins/JPEGs/PNGs remain unchanged. Recovery runs
+**Recover missing masks** defaults off in
+[Dataset controls](gui-interaction.md#dataset-compilation-controls). Changing
+the setting leaves existing binaries, JPEGs and PNGs unchanged. Recompile
+to apply it. Recovery runs
 before Stretch/Letterbox with the ordinary compiled format.
 
 | Component | Optional original annotations |
 | --- | --- |
-| B physical COCO train images | Stock train2017 instances |
-| Relabeled COCO validation in Coconut validation/stock | Stock val2017 instances |
+| S or B physical COCO train images | Stock train2017 instances |
+| Relabeled COCO validation | Stock val2017 instances |
 | COCO unlabeled / Objects365 | None; ordinary normalization |
-| Stock validation | Already uses required stock labels |
+| Stock training or validation | Already uses required stock labels |
 
 [CoconutRecoveryOriginals / CoconutMaskRecovery](../src/backend/data/benchmark/coconut/detail/coconut_mask_recovery.h)
 share an immutable physical-image lookup per original generation and reusable
@@ -180,9 +200,9 @@ masks; unboxed ones are omitted without recursive recovery. Stuff is unchanged.
 
 Original splits admit independently via stock annotation cache. Bounded download/
 source-document failure can leave optional originals unavailable, with warning/
-omission, without disabling the other split. Stock validation still requires
-usable val2017. Cancellation, capacity/allocation, local I/O, staging, and
-publication failures stay fatal. Shared interruption settles parked recovery
+omission, without disabling the other split. Each split using stock masks
+requires its own usable instances file. Cancellation, capacity/allocation,
+local I/O, staging, and publication failures stay fatal. Shared interruption settles parked recovery
 without awaiting pending originals/JPEGs and preserves the independent cause.
 
 After originals settle, an immutable proof may reuse a staged native box/run

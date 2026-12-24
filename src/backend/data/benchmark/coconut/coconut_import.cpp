@@ -2156,7 +2156,7 @@ std::vector<CoconutComponent> import_coconut_annotations(const CoconutImportRequ
   return importer.finish(true);
  }
  try {
-  if (request.edition == CoconutEdition::Base || request.edition == CoconutEdition::RelabeledValidation) {
+  if (coconut_coco_training(request.edition) || request.edition == CoconutEdition::RelabeledValidation) {
    if (request.parquet_shards.empty()) invalid("missing Parquet shards");
    read_coconut_parquet(request.parquet_shards, request.limits, request.cancellation,
     [&](std::size_t group, const CoconutRecord& record, const CoconutAnnotationInput& input) { importer.consume_group(group, record, input); }, request.metadata_only,
