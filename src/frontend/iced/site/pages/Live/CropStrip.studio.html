@@ -1,0 +1,87 @@
+<bindings>
+  page crop: CropStrip
+  prop options: [CropChoice]
+</bindings>
+<template>
+  <div id="live.crop.strip" class="site wide field-row strip" height={crop.height} key={crop.identity}>
+    <div class="grow scroll-x crop-fields" height={crop.height}>
+      <div class="stack justify-center center">
+        <div class="field-row align-center">
+          <select id="live.crop.select" items={options} as="choice" selected={crop.selected}
+                  label={choice.index == none ? "Discard draft" : "Crop " + ((choice.index ?? 0) + 1)}
+                  option-id={choice.index == none ? "live.crop.cancel" : id("live.crop.select", choice.index ?? 0)}
+                  placeholder="Full source" disabled={!crop.chooser} wheel={false} width={crop.selectorWidth} class="control editor"
+                  on:change={crop.choose($event)} />
+          <button class="icon" id="live.crop.add" title="Add crop"
+                  disabled={!crop.add} on:press={crop.edit(CropEdit.Add)}>
+            <img src={Icon.Add} alt="Add crop" disabled={!crop.add} />
+          </button>
+          <button class="icon" id="live.crop.remove" title="Remove selected crop"
+                  disabled={!crop.remove} on:press={crop.edit(CropEdit.Remove)}>
+            <img src={Icon.Remove} alt="Remove selected crop" disabled={!crop.remove} />
+          </button>
+          <if let="fields" value={crop.fields}>
+            <div class="flex-row align-center field" title="Crop width in pixels">
+              <span class="small">W</span>
+              <input type="text" class="control editor" id="live.crop.width" width={crop.fieldWidth} value={fields.width}
+                     disabled={!crop.editable} on:change={crop.edit(CropEdit.Width($event))} />
+            </div>
+            <div class="flex-row align-center field" title="Crop height in pixels">
+              <span class="small">H</span>
+              <input type="text" class="control editor" id="live.crop.height" width={crop.fieldWidth} value={fields.height}
+                     disabled={!crop.editable} on:change={crop.edit(CropEdit.Height($event))} />
+            </div>
+            <div class="flex-row align-center field" title="Horizontal offset from center in pixels">
+              <span class="small">X</span>
+              <input type="text" class="control editor" id="live.crop.x" width={crop.fieldWidth} value={fields.x}
+                     disabled={!crop.editable} on:change={crop.edit(CropEdit.X($event))} />
+            </div>
+            <div class="flex-row align-center field" title="Vertical offset from center in pixels">
+              <span class="small">Y</span>
+              <input type="text" class="control editor" id="live.crop.y" width={crop.fieldWidth} value={fields.y}
+                     disabled={!crop.editable} on:change={crop.edit(CropEdit.Y($event))} />
+            </div>
+            <button class="icon" id="live.crop.center" title="Center selected crop"
+                    disabled={!crop.editable} on:press={crop.edit(CropEdit.Center)}>
+              <img src={Icon.Center} alt="Center selected crop" disabled={!crop.editable} />
+            </button>
+          </if>
+          <if test={crop.editing}>
+            <if test={!crop.valid}>
+              <span class="small">{crop.selected == none ? "Full source exceeds capacity" : "Crops must fit and cannot overlap"}</span>
+              <else><if test={crop.selected == none}><span>Full source</span></if></else>
+            </if>
+          </if>
+        </div>
+      </div>
+    </div>
+    <div class="field-row align-center">
+      <if test={crop.editing}>
+        <button class="icon" id="live.crop.reset" title="Reset to saved layout"
+                disabled={!crop.editable} on:press={crop.edit(CropEdit.Reset)}>
+          <img src={Icon.Undo} alt="Reset to saved layout" disabled={!crop.editable} />
+        </button>
+        <button class="icon" id="live.crop.apply" title="Apply and save"
+                disabled={!crop.editable || !crop.valid} on:press={crop.edit(CropEdit.Apply)}>
+          <img src={Icon.Apply} alt="Apply and save" disabled={!crop.editable || !crop.valid} />
+        </button>
+      </if>
+      <if test={crop.processing}>
+        <button class="icon" id="live.crop.undo" title="Undo previous crop layout" on:press={crop.undo}>
+          <img src={Icon.Undo} alt="Undo previous crop layout" disabled={!crop.undo} />
+        </button>
+        <button class="icon" id="live.crop.begin" title="Edit crops" on:press={crop.begin}>
+          <img src={Icon.Crop} alt="Edit crops" disabled={!crop.begin} />
+        </button>
+      </if>
+    </div>
+  </div>
+</template>
+<style>
+  .strip { align-items: start; }
+  .crop-fields { min-width: 0; }
+  .center { min-height: 32px; height: auto; }
+  .field { gap: 2px; }
+  .editor { padding: 7px 6px; }
+  .small { font-size: 12px; }
+</style>

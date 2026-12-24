@@ -1,0 +1,57 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page data: DatasetControls
+  derive train = data.train
+  derive source = data.editable && !train.compilebenchmarkdatasetoverride
+</bindings>
+<template>
+  <div class="site stack">
+    <div class="field-list">
+      <div id="train.dataset.source">
+        <LabeledField label="Dataset source">
+          <input type="text" id={data.sourceId} placeholder="Dataset source" value={train.datasetsourcedir}
+                 disabled={!source} on:change={data.source($event)} class="control" />
+        </LabeledField>
+      </div>
+      <button class="action affirm" id="train.dataset.browse" disabled={!source}
+              on:press={data.browse(typed(U64, data.sourceId))}>Browse dataset source</button>
+      <div id="train.dataset.compiled_directory">
+        <LabeledField label="Compiled output">
+          <input type="text" id={data.outputId} placeholder="Compiled output" value={train.compileddatasetdir}
+                 disabled={!data.editable} on:change={data.compiledDirectory($event)} class="control" />
+        </LabeledField>
+      </div>
+      <button class="action affirm" id="train.dataset.browse_compiled" disabled={!data.editable}
+              on:press={data.browse(typed(U64, data.outputId))}>Browse compiled output</button>
+      <input type="checkbox" id="train.dataset.infer_splits" class="control toggle"
+             label="Infer train/validation splits" checked={train.usecompileddirectorydefaults}
+             disabled={!data.editable} on:change={data.inferSplits($event)} />
+    </div>
+    <div id="train.dataset.splits" reveal={!train.usecompileddirectorydefaults}>
+      <div class="field-list paths--split">
+        <LabeledField label="Train split override">
+          <input type="text" id={data.trainId} placeholder="Train split override"
+                 value={train.request.traincompiledpath} disabled={!data.editable}
+                 on:change={data.trainSplit($event)} class="control" />
+        </LabeledField>
+        <LabeledField label="Validation split override">
+          <input type="text" id={data.validationId} placeholder="Validation split override"
+                 value={train.request.valcompiledpath} disabled={!data.editable}
+                 on:change={data.validationSplit($event)} class="control" />
+        </LabeledField>
+        <LabeledField label="Test dataset (optional)">
+          <input type="text" id={data.testId} placeholder="Test dataset (optional)"
+                 value={train.request.testcompiledpath} disabled={!data.editable}
+                 on:change={data.testSplit($event)} class="control" />
+        </LabeledField>
+      </div>
+    </div>
+    <div id="train.dataset.overwrite" class="border-box paths--split">
+      <input type="checkbox" id="train.dataset.overwrite.toggle" class="control toggle" label="Overwrite" checked={train.overwritecompileddataset}
+             disabled={!data.editable} on:change={data.overwrite($event)} />
+    </div>
+  </div>
+</template>
+<style>
+  .paths--split { padding-top: $field-gap; }
+</style>

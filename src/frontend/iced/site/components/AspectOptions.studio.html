@@ -1,0 +1,21 @@
+<bindings>
+  page choices: AspectChoices
+</bindings>
+<template>
+  <div class="site panel-row centered wide aspect" id="workflow.workspace.aspect">
+    <span class="field__hint">Aspect ratio</span>
+    <div class="field-row align-center segments">
+      <for each={choices} as="aspect" key={aspect.kind}>
+        <div id={aspect.id} class="stack">
+          <button class="action quiet segment" selected={aspect.active} disabled={!choices.enabled}
+                  focusable={false} on:press={choices.select(typed(WorkspaceAspectRatio, aspect.kind))}>
+            {aspect.label}
+          </button>
+        </div>
+      </for>
+    </div>
+  </div>
+</template>
+<style>
+  .aspect { padding: 2px 8px; }
+</style>

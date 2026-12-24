@@ -1,0 +1,2568 @@
+//! Retain one real proposal while both sources exercise the same rendered controls.
+use super::{Step, control};
+use crate::generated::*;
+use crate::integration_control::{Driver, Phase, ProbeOutcome, probe, widget_ops};
+use crate::message::Message as RootMessage;
+use crate::presentation_surface as surface;
+use crate::view::settings::SettingsModel;
+use crate::view_model::ApplicationModel;
+use iced::{Rectangle, Task};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pixel {
+    Contained,
+    Excluded,
+    CaptionGeometry,
+    NoCaption,
+    Caption,
+    Crossed,
+    Proposals,
+    Filtered,
+    Inherited,
+    AnnotationBase,
+    AnnotationRestored,
+    AnnotationAgain,
+    Clean,
+    Amplify,
+    HiddenLayer,
+    ShownLayer,
+    Subtract,
+    Undo,
+    Redo,
+    Suppress,
+    Invert,
+    Annotation,
+    Neon,
+    NeonOpacity,
+    BlackWhiteEdges,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriterGate {
+    Arm,
+    Release,
+}
+impl WriterGate {
+    pub(in crate::integration_control) fn index(self, scenario: &str) -> u32 {
+        // The mask monitor uses the first receipt to resume capture.
+        u32::from(scenario == "live-screen-masks") + u32::from(self == Self::Release)
+    }
+    pub(in crate::integration_control) fn ready(self) -> Stage {
+        match self {
+            Self::Arm => Stage::TriggerWriter,
+            Self::Release => Stage::FailedWriter,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Hold,
+    Classes,
+    Boxes,
+    BeforeThreshold,
+    Neon,
+    NeonPixels,
+    NeonOpacity,
+    NeonOpacityPixels,
+    NeonRestore,
+    NeonOff,
+    NeonRestored,
+    OpenClass,
+    Override,
+    Maximum,
+    MaximumSet,
+    MaskFront,
+    MaskBack,
+    MaskRestored,
+    TypedThreshold,
+    RestoreThreshold,
+    Threshold,
+    Reset,
+    ResetClick,
+    Restored,
+    OriginalBoxes,
+    SamplePanel,
+    Custom,
+    Width,
+    Height,
+    Start,
+    Keep,
+    Stop,
+    ArmWriter,
+    AwaitWriter(WriterGate),
+    TriggerWriter,
+    DrawAll,
+    WaitPending,
+    ShowPending,
+    ShowPressure,
+    ReleaseWriter,
+    PressureObserved,
+    FailedWriter,
+    ShowFailure,
+    FailureObserved,
+    RemoveAll,
+    RemoveRule,
+    RestartCollection,
+    StopCollection,
+    OpenCandidate,
+    FindCandidate,
+    ReadCandidate,
+    ReturnCandidate,
+    Allowed,
+    AssignAllowed,
+    DrawAllowed,
+    AllowedInside,
+    VisibleInside,
+    InsideReturn,
+    InsideDelete,
+    DeleteAllowed,
+    OutsideAllowed,
+    AssignOutside,
+    DrawOutside,
+    AllowedOutside,
+    InspectEmpty,
+    EmptyRow,
+    RestoreBoxes,
+    EnableCutoff,
+    CheckCutoff,
+    RestoreContainment,
+    RemoveOutside,
+    DeleteOutside,
+    Draw,
+    AssignManipulationClass,
+    NewNested,
+    AssignNested,
+    DrawNested,
+    SelectOuter,
+    DragNested,
+    MovedNested,
+    MoveRegion,
+    ResizeRegion,
+    ResizeEdge,
+    DisableRegion,
+    DeleteRegion,
+    AcquireLabel,
+    LabelsOff,
+    DisableLabel,
+    CaptionBase,
+    LabelOn,
+    CaptionShown,
+    CrossNew,
+    CrossDraw,
+    CrossClass,
+    CrossInspect,
+    CrossView,
+    CrossReturn,
+    CrossDelete,
+    RestoreLabel,
+    Assist,
+    Layer,
+    Pick,
+    ShapeInput,
+    ShapeRestored,
+    SegmentMinimum,
+    SegmentWidth,
+    SegmentInside,
+    SegmentOutside,
+    SegmentOff,
+    MinimumOff,
+    HintEnabled,
+    HintGrowth,
+    HintTolerance,
+    HintComponents,
+    HintRestored,
+    PickPoint,
+    UsePick,
+    ColorDetails,
+    OuterPlus,
+    Connected,
+    AddSeed,
+    AddPoint,
+    ShowLayer,
+    EnableLayer,
+    Amplified,
+    HideLayer,
+    LayerHidden,
+    ShowLayerAgain,
+    LayerShown,
+    SubtractSeed,
+    SubtractPoint,
+    Undo,
+    UndoClick,
+    UndoPixels,
+    Redo,
+    RedoPixels,
+    Uniform,
+    PositiveClasses,
+    PositiveRow,
+    PositiveReturn,
+    NegativePolarity,
+    NegativeClasses,
+    NegativeRow,
+    NegativeReturn,
+    RestoreNormal,
+    Restore,
+    Suppress,
+    Invert,
+    InvertClick,
+    Amplify,
+    AmplifyClick,
+    Normal,
+    PreviewOnly,
+    RestorePixels,
+    PreviewOff,
+    DisableLayer,
+    EnableAgain,
+    ApplyLive,
+    ProfileName,
+    ProfileSave,
+    ProfileSaved,
+    Refine,
+    Inspect,
+    ReviewClass,
+    ReviewBaseline,
+    ReviewPick,
+    ReviewPickPoint,
+    ReviewColor,
+    TypedReviewOpacity,
+    RestoreReviewOpacity,
+    ReviewDetails,
+    ReviewOuterMinus,
+    ReviewOuterPlus,
+    ReviewConnected,
+    ReviewAdd,
+    ReviewPoint,
+    Create,
+    ReviewUndo,
+    ReviewRestored,
+    ReviewRedo,
+    ReviewAgain,
+    ApplyCreate,
+    Save,
+    Return,
+    Resume,
+    LiveEdges,
+    EdgeGap,
+    EdgeGapRestored,
+    WhiteFill,
+    BlackFill,
+    LivePreview,
+    EdgeLow,
+    EdgeHigh,
+    LivePick,
+    BlackWhiteEdges,
+    RestoreEdgeOverlay,
+    LivePickReady,
+    LivePickPoint,
+    LivePicked,
+    LivePreviewOff,
+    ZoomLive,
+    ZoomPersist,
+    ZoomFit,
+    ZoomFitted,
+    LiveCropPanel,
+    LiveCropBackground,
+    LiveCropSave,
+    LiveCropStart,
+    LiveCropCollect,
+    LiveCropStop,
+    LiveCropUnsave,
+    LiveCropReset,
+    LiveRegionDraw,
+    LiveRegionSaved,
+    LiveRegionRemoved,
+    LiveRegionReturn,
+    CleanupApply,
+    OriginalSamples,
+    OriginalWidth,
+    OriginalHeight,
+    OriginalMode,
+    Finish,
+    Pixels(Pixel),
+    WaitPixels(Pixel),
+    Input,
+    Reveal,
+}
+pub(super) fn start() -> Phase {
+    phase(Stage::Hold)
+}
+fn phase(stage: Stage) -> Phase {
+    Phase::Workflows(Step::Review(stage))
+}
+#[derive(Default)]
+pub(in crate::integration_control) struct State {
+    source: Option<LiveFrameId>,
+    hold: u64,
+    reference: i32,
+    candidate: Option<LiveDecision>,
+    candidate_index: u32,
+    original_samples: Option<LiveSampleSettings>,
+    class_id: String,
+    class_key: String,
+    layer_id: u32,
+    boxes: bool,
+    labels: bool,
+    masks: bool,
+    skeletons: bool,
+    neon_masks: bool,
+    mask_opacity: f32,
+    label: Option<AnnotationBox>,
+    cross: Option<[(f32, f32); 2]>,
+    filter_change: bool,
+    objects: usize,
+    save_generation: u64,
+    old_crop: Option<VisualRegion>,
+    manipulated_class: bool,
+    outer_region: Option<LivePolicyRegion>,
+    inside: Option<[(f32, f32); 2]>,
+    outside: Option<[(f32, f32); 2]>,
+    early_epoch: u64,
+    writer_segment: u64,
+    writer_root: String,
+    mark_text: bool,
+    after: Option<Stage>,
+    field: Option<(String, usize)>,
+    original_scalar: f32,
+    original_review_inverted: bool,
+    fraction: Option<f32>,
+    gesture: Option<[(f32, f32); 2]>,
+    expected: Option<VisualFrame>,
+    following_input: Option<(LiveSpatialBinding, LiveViewRequest)>,
+    following_bounds: Option<Rectangle>,
+    at: Option<probe::ProbeReceipt>,
+    retry: Option<Stage>,
+    zoom_receipt: Option<probe::ProbeReceipt>,
+    zoom_capture: Option<LiveFrameGeometry>,
+}
+impl State {
+    fn field(&mut self, value: impl ToString, old: impl ToString) {
+        self.field = Some((value.to_string(), old.to_string().len()));
+    }
+    fn fractional_edit(&self) -> f32 {
+        if self.original_scalar == 0.37 {
+            0.63
+        } else {
+            0.37
+        }
+    }
+    fn input(
+        &mut self,
+        widgets: &mut widget_ops::RevealState,
+        driver: &mut Driver,
+        id: impl Into<String>,
+        after: Stage,
+    ) -> Task<RootMessage> {
+        self.after = Some(after);
+        let id = id.into();
+        control(widgets, driver, id.clone())
+            .then(widget_ops::after_presentation)
+            .then(move |located| {
+                // Reflow can clamp a scroll offset when the preceding edit
+                // removes controls. Use the layout that was actually drawn.
+                let id = id.clone();
+                widget_ops::measure_control(id.clone().into()).map(move |bounds| {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.live.input_location",
+                            &id,
+                            &format!("located={located:?}; settled={bounds:?}"),
+                            [0, 0, 0, 0],
+                        );
+                    });
+                    let mut result = located.clone();
+                    if let RootMessage::Integration(crate::integration_control::Message::Scoped {
+                        message,
+                        ..
+                    }) = &mut result
+                    {
+                        if let crate::integration_control::Message::Located {
+                            bounds: previous,
+                            ..
+                        } = message.as_mut()
+                        {
+                            if bounds.is_none_or(|bounds| *previous != bounds.target) {
+                                *previous = Rectangle::default();
+                            }
+                        }
+                    }
+                    result
+                })
+            })
+    }
+    fn text(
+        &mut self,
+        widgets: &mut widget_ops::RevealState,
+        driver: &mut Driver,
+        id: impl Into<String>,
+        after: Stage,
+    ) -> Task<RootMessage> {
+        self.mark_text = true;
+        self.input(widgets, driver, id, after)
+    }
+    fn pixels(
+        &mut self,
+        widgets: &mut widget_ops::RevealState,
+        driver: &mut Driver,
+        what: Pixel,
+    ) -> Task<RootMessage> {
+        self.after = Some(Stage::Pixels(what));
+        control(widgets, driver, crate::view::workspace::STABLE_ID)
+            .then(widget_ops::after_presentation)
+    }
+    pub(super) fn advance(
+        &mut self,
+        widgets: &mut widget_ops::RevealState,
+        driver: &mut Driver,
+        stage: Stage,
+        model: &ApplicationModel,
+        settings: &SettingsModel,
+        active: FeatureId,
+        router: &crate::view::router::Router,
+    ) -> Task<RootMessage> {
+        use Stage::*;
+        // The located callback owns this stage's continuation. Native updates
+        // and redraws may arrive while its browser presentation is settling.
+        if widgets.location_pending() {
+            return Task::none();
+        }
+        // A stream can replace its slot during the asynchronous reveal. Once
+        // located, wait for a matching draw event without revealing it again.
+        if self.following_input.is_some()
+            && self.gesture.is_some()
+            && let Some(bounds) = self.following_bounds
+        {
+            self.located(driver, stage, crate::view::workspace::STABLE_ID, bounds);
+            return Task::none();
+        }
+        let Some(s) = &model.live_snapshot else {
+            return Task::none();
+        };
+        let Some(install) = &model.settings_snapshot else {
+            return Task::none();
+        };
+        let live = &install.settingsstate.workflows.live;
+        let a = model.annotation.snapshot.as_ref();
+        let image = surface::drawn_live().and_then(|(_, product, img)| {
+            (img.frame == product
+                && img.analyzed
+                && (s.hold == LiveHoldPhase::Following || s.heldframe.as_ref() == Some(&product))
+                && img.view == s.view)
+                .then_some(img)
+        });
+        let decision = image
+            .as_ref()
+            .zip(self.candidate.as_ref())
+            .and_then(|(img, c)| {
+                img.decisions.iter().find(|d| {
+                    d.region == c.region
+                        && d.candidate == c.candidate
+                        && d.classreference == c.classreference
+                })
+            });
+        let ready =
+            !model.has_pending(ApplicationIntentEndpoint::LiveEditPolicy) && !s.assistpending;
+        let layer = format!("live.assist.layer.{}", self.layer_id);
+        let review = "annotation.review.assist";
+        let annotation = a.filter(|a| {
+            a.trainingsource.as_ref().is_some_and(|src| {
+                Some(&src.frame) == self.source.as_ref() && src.hold == self.hold
+            }) && !a.busy
+        });
+        let draft = router.live().displayed_policy(live);
+        let current_layer = draft.layers.iter().find(|l| l.id.value == self.layer_id);
+        let ready = ready && !router.live().edit_pending();
+        self.expected = if active == FeatureId::Annotate {
+            annotation.and_then(|_| crate::presentation_surface::drawn_annotation(None))
+        } else {
+            image.as_ref().map(|image| image.frame.clone())
+        };
+
+        let point = |dx: i32, dy: i32| {
+            let x = (i64::from(s.capture.sourceextent.width / 2) - 96 + i64::from(dx)
+                - i64::from(s.capture.committed.x)) as f32;
+            let y = (i64::from(s.capture.sourceextent.height / 2) - 80 + i64::from(dy)
+                - i64::from(s.capture.committed.y)) as f32;
+            (
+                x / s.capture.committed.width as f32,
+                y / s.capture.committed.height as f32,
+            )
+        };
+        let principal = point(0, 0);
+        let workspace = crate::view::workspace::STABLE_ID;
+        let overlays = [
+            ("live.labels", live.display.labels, self.labels),
+            ("live.boxes", live.display.boxes, self.boxes),
+            ("live.masks", live.display.masks, self.masks),
+            ("live.keypoints", live.display.skeletons, self.skeletons),
+        ];
+        let (id, after) = match stage {
+            Reveal => return control(widgets, driver, workspace),
+            Hold => ("live.sample.next".into(), Classes),
+            Classes => {
+                let Some(img) = &image else {
+                    return Task::none();
+                };
+                if s.hold != LiveHoldPhase::Held
+                    || !s.running
+                    || s.admittedmodel
+                        .as_ref()
+                        .is_none_or(|m| m.generation != img.modelgeneration)
+                {
+                    return Task::none();
+                }
+                let displayed = || {
+                    img.decisions.iter().enumerate().filter(|(_, d)| {
+                        d.display
+                            && d.raw.is_finite()
+                            && d.adjusted.is_finite()
+                            && d.classreference >= 0
+                    })
+                };
+                let Some((_, d)) = displayed()
+                    .find(|(_, d)| d.adjusted < 1.0)
+                    .or_else(|| displayed().next())
+                else {
+                    driver.fail("Admitted real model produced no displayed proposal for threshold inspection");
+                    return Task::none();
+                };
+                self.filter_change = displayed().any(|(_, other)| {
+                    other.classreference == d.classreference && other.adjusted < 1.0
+                });
+                let Some(row) = model
+                    .live_catalog_rows
+                    .iter()
+                    .find(|r| r.cursor.row as i32 == d.classreference && r.key.is_some())
+                else {
+                    return Task::none();
+                };
+                self.candidate_index = img
+                    .regioncandidatecounts
+                    .iter()
+                    .take(d.region as usize)
+                    .sum::<u32>()
+                    + d.candidate;
+                self.candidate = Some(d.clone());
+                self.reference = d.classreference;
+                self.hold = s.heldselection;
+                self.source = Some(img.captureframe.clone());
+                self.class_id = format!("live.class.{}.{}", row.cursor.revision, row.cursor.row);
+                self.original_samples = Some(live.samples.clone());
+                self.boxes = live.display.boxes;
+                self.labels = live.display.labels;
+                self.masks = live.display.masks;
+                self.skeletons = live.display.skeletons;
+                self.neon_masks = live.display.neonmasks;
+                self.mask_opacity = live.display.maskopacity;
+                self.class_key = format!(
+                    "live.region.class.{}.{}",
+                    row.key.as_ref().unwrap().catalog,
+                    row.key.as_ref().unwrap().name.value
+                );
+                ("live.panel.Classes".into(), Boxes)
+            }
+            Boxes if !live.display.boxes => ("live.boxes".into(), BeforeThreshold),
+            Boxes | BeforeThreshold
+                if live.display.boxes && !settings.has_local_edits() && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::Proposals);
+            }
+            OpenClass => (self.class_id.clone(), Override),
+            Override => (format!("{}.override", self.class_id), Maximum),
+            Neon => ("live.neon-masks".into(), NeonPixels),
+            NeonPixels
+                if live.display.neonmasks && !settings.has_local_edits() && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::Neon);
+            }
+            NeonOpacity => {
+                self.fraction = Some(0.4);
+                ("live.mask-opacity".into(), NeonOpacityPixels)
+            }
+            NeonOpacityPixels
+                if (live.display.maskopacity - 0.4).abs() < 0.02
+                    && !settings.has_local_edits()
+                    && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::NeonOpacity);
+            }
+            NeonRestore => {
+                self.fraction = Some(self.mask_opacity);
+                ("live.mask-opacity".into(), NeonOff)
+            }
+            NeonOff
+                if (live.display.maskopacity - self.mask_opacity).abs() < 0.02
+                    && !settings.has_local_edits() =>
+            {
+                ("live.neon-masks".into(), NeonRestored)
+            }
+            NeonRestored
+                if live.display.neonmasks == self.neon_masks
+                    && !settings.has_local_edits()
+                    && image.is_some() =>
+            {
+                driver.phase = phase(OpenClass);
+                return Task::none();
+            }
+            Maximum if !live.policy.classes.is_empty() && ready => {
+                self.field(1, 0);
+                (format!("{}.maximum", self.class_id), MaximumSet)
+            }
+            MaximumSet
+                if ready
+                    && live
+                        .policy
+                        .classes
+                        .first()
+                        .is_some_and(|c| c.maximumdetections == 1)
+                    && image.as_ref().is_some_and(|i| {
+                        i.decisions
+                            .iter()
+                            .filter(|d| d.display && d.classreference == self.reference)
+                            .count()
+                            <= 1
+                    }) =>
+            {
+                self.field(0, 1);
+                (format!("{}.maximum", self.class_id), MaskFront)
+            }
+            MaskFront
+                if ready
+                    && live
+                        .policy
+                        .classes
+                        .first()
+                        .is_some_and(|c| c.maximumdetections == 0) =>
+            {
+                (format!("{}.front", self.class_id), MaskBack)
+            }
+            MaskBack if ready && live.policy.classes.first().is_some_and(|c| c.maskorder > 0) => {
+                (format!("{}.back", self.class_id), MaskRestored)
+            }
+            MaskRestored
+                if ready
+                    && live
+                        .policy
+                        .classes
+                        .first()
+                        .is_some_and(|c| c.maskorder == 0) =>
+            {
+                self.original_scalar = live.policy.classes[0].threshold;
+                self.field(self.fractional_edit(), self.original_scalar);
+                (format!("{}.maximum", self.class_id), TypedThreshold)
+            }
+            TypedThreshold
+                if ready
+                    && decision.is_some_and(|d| d.threshold == self.fractional_edit())
+                    && live.policy.classes.first().is_some_and(|c| {
+                        c.threshold == self.fractional_edit() && c.maximumdetections == 0
+                    }) =>
+            {
+                self.field(self.original_scalar, self.fractional_edit());
+                (format!("{}.maximum", self.class_id), RestoreThreshold)
+            }
+            RestoreThreshold
+                if ready
+                    && decision.is_some_and(|d| d.threshold == self.original_scalar)
+                    && live.policy.classes.first().is_some_and(|c| {
+                        c.threshold == self.original_scalar && c.maximumdetections == 0
+                    }) =>
+            {
+                driver.phase = phase(Threshold);
+                return Task::none();
+            }
+            Threshold
+                if live
+                    .policy
+                    .classes
+                    .first()
+                    .is_some_and(|c| c.maximumdetections == 0)
+                    && ready =>
+            {
+                self.fraction = Some(1.0);
+                (format!("{}.threshold", self.class_id), Reset)
+            }
+            Reset
+                if ready
+                    && decision.is_some_and(|d| {
+                        d.threshold == 1.0
+                            && d.display == (d.adjusted >= d.threshold)
+                            && Some(d.raw) == self.candidate.as_ref().map(|c| c.raw)
+                    }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Filtered);
+            }
+            ResetClick => (format!("{}.reset", self.class_id), Restored),
+            Restored
+                if ready
+                    && live.policy.classes.is_empty()
+                    && decision
+                        .is_some_and(|d| d.display && d.threshold == live.display.confidence) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Inherited);
+            }
+            OriginalBoxes if !self.boxes => ("live.boxes".into(), SamplePanel),
+            OriginalBoxes | SamplePanel
+                if live.display.boxes == self.boxes && !settings.has_local_edits() =>
+            {
+                ("live.panel.Samples".into(), Custom)
+            }
+            Custom => ("live.samples.size.Custom".into(), Width),
+            Width if live.samples.size == LiveSaveSize::Custom && !settings.has_local_edits() => {
+                self.field(320, live.samples.custom.width);
+                (
+                    constraint_workflowslivesamplescustomwidth()
+                        .stable_field_id
+                        .to_string(),
+                    Height,
+                )
+            }
+            Height if live.samples.custom.width == 320 && !settings.has_local_edits() => {
+                self.field(256, live.samples.custom.height);
+                (
+                    constraint_workflowslivesamplescustomheight()
+                        .stable_field_id
+                        .to_string(),
+                    Start,
+                )
+            }
+            Start
+                if !settings.has_local_edits()
+                    && s.savegeometry.phase == LiveSaveGeometryPhase::Ready
+                    && s.savegeometry.extent
+                        == (VisualExtent {
+                            width: 320,
+                            height: 256,
+                        }) =>
+            {
+                ("live.samples.start".into(), Keep)
+            }
+            Keep if s.collection.phase == LiveCollectionPhase::Collecting && image.is_some() => {
+                ("live.sample.keep".into(), Stop)
+            }
+            Stop if s.collection.last.as_ref().is_some_and(|v| {
+                v.origin == LiveSampleOrigin::Kept
+                    && v.disposition == LiveSampleDisposition::Published
+                    && Some(&v.frame) == self.source.as_ref()
+            }) && !s.collection.segmentpath.is_empty() =>
+            {
+                let kept = s.collection.last.as_ref().unwrap();
+                self.writer_segment = kept.segment;
+                self.writer_root = kept.path.clone();
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.segment",
+                        &kept.path,
+                        "kept",
+                        [320u64, 256, u64::from(kept.ordinal), kept.segment],
+                    )
+                });
+                return driver.advance_to(phase(ArmWriter));
+            }
+            ArmWriter => return driver.advance_to(phase(AwaitWriter(WriterGate::Arm))),
+            AwaitWriter(_) => return Task::none(),
+            TriggerWriter => ("live.panel.Regions".into(), DrawAll),
+            DrawAll => ("live.region.new.background".into(), WaitPending),
+            WaitPending if image.is_some() => {
+                let extent = &image.as_ref().unwrap().frame.extent;
+                let (x, y) = (0.5 / extent.width as f32, 0.5 / extent.height as f32);
+                // Draw through the first and last pixel centers: edge-touching
+                // pre-clip proposals must fit this whole-crop background rule.
+                self.gesture = Some([(x, y), (1.0 - x, 1.0 - y)]);
+                (workspace.into(), ShowPending)
+            }
+            ShowPending
+                if s.collection.pressure
+                    && s.collection.pending > 0
+                    && s.collection.outstanding.iter().any(|v| {
+                        v.segment == self.writer_segment
+                            && v.origin == LiveSampleOrigin::Automatic
+                            && v.disposition == LiveSampleDisposition::Pending
+                            && self.source.as_ref().is_some_and(|held| {
+                                v.frame.session == held.session && v.frame.sequence > held.sequence
+                            })
+                    }) =>
+            {
+                ("live.panel.Samples".into(), ShowPressure)
+            }
+            ShowPressure if s.running && s.collection.pressure => {
+                return self.text(widgets, driver, "live.samples.pending", ReleaseWriter);
+            }
+            ReleaseWriter if s.running && s.collection.pressure => {
+                return self.text(widgets, driver, "live.samples.pressure", PressureObserved);
+            }
+            PressureObserved
+                if s.running && s.collection.pressure && s.heldselection == self.hold =>
+            {
+                super::completed(
+                    "live-writer-pressure",
+                    [
+                        s.collection.pending as f64,
+                        s.collection.saved as f64,
+                        self.writer_segment as f64,
+                        self.hold as f64,
+                    ],
+                );
+                return driver.advance_to(phase(AwaitWriter(WriterGate::Release)));
+            }
+            FailedWriter
+                if s.running
+                    && s.collection.phase == LiveCollectionPhase::Failed
+                    && s.collection.failed > 0
+                    && s.collection.pending == 0
+                    && s.collection.saved == 1
+                    && s.collection.segmentpath == self.writer_root
+                    && !s.collection.detail.is_empty()
+                    && s.collection.outstanding.iter().any(|v| {
+                        v.segment == self.writer_segment
+                            && v.disposition == LiveSampleDisposition::Failed
+                    }) =>
+            {
+                return self.text(widgets, driver, "live.samples.failure", ShowFailure);
+            }
+            ShowFailure if s.running && s.heldselection == self.hold => {
+                super::completed(
+                    "live-writer-failure",
+                    [
+                        s.collection.failed as f64,
+                        s.collection.saved as f64,
+                        self.writer_segment as f64,
+                        self.hold as f64,
+                    ],
+                );
+                return driver.advance_to(phase(FailureObserved));
+            }
+            FailureObserved => ("live.panel.Regions".into(), RemoveAll),
+            RemoveAll => ("live.region.delete".into(), RemoveRule),
+            RemoveRule if ready && live.policy.regions.is_empty() => {
+                ("live.panel.Samples".into(), RestartCollection)
+            }
+            RestartCollection => ("live.samples.start".into(), StopCollection),
+            StopCollection if s.collection.phase == LiveCollectionPhase::Collecting => {
+                ("live.samples.stop".into(), OpenCandidate)
+            }
+            OpenCandidate if s.collection.phase == LiveCollectionPhase::Idle && image.is_some() => {
+                ("live.sample.refine".into(), FindCandidate)
+            }
+            FindCandidate
+                if active == FeatureId::Annotate
+                    && annotation.is_some_and(|a| a.candidatecount > self.candidate_index) =>
+            {
+                let current = model
+                    .annotation
+                    .selected_candidate
+                    .as_ref()
+                    .map_or(0, |r| r.index);
+                if current < self.candidate_index {
+                    ("annotation.review.next".into(), FindCandidate)
+                } else {
+                    ("annotation.review.inspect".into(), ReadCandidate)
+                }
+            }
+            ReadCandidate if active == FeatureId::Annotate && annotation.is_some() => {
+                let Some(f) = model.annotation.candidate.as_ref().filter(|f| {
+                    f.request.index == self.candidate_index
+                        && self.candidate.as_ref().is_some_and(|d| {
+                            d.region == f.candidate.decision.region
+                                && d.candidate == f.candidate.decision.candidate
+                                && d.raw == f.candidate.decision.raw
+                        })
+                }) else {
+                    return Task::none();
+                };
+                let [Some(x), Some(y), Some(right), Some(bottom)] = f.candidate.proposalxyxy else {
+                    driver.fail("Selected proposal has no finite pre-clip bounds");
+                    return Task::none();
+                };
+                let [rx, ry, _, _] = f.candidate.regionxywh;
+                let crop = &s.capture.committed;
+                let (w, h) = (crop.width as f32, crop.height as f32);
+                let (x, y, right, bottom) = (
+                    x + rx as f32,
+                    y + ry as f32,
+                    right + rx as f32,
+                    bottom + ry as f32,
+                );
+                if !(x >= 0.
+                    && y >= 0.
+                    && right <= w
+                    && bottom <= h
+                    && right > x + 5.
+                    && bottom > y + 5.)
+                {
+                    driver.fail(
+                        "Real proposal does not fit the held crop for the containment gesture",
+                    );
+                    return Task::none();
+                }
+                let first = ((x - 2.).max(0.5) / w, (y - 2.).max(0.5) / h);
+                let last = (
+                    (right + 2.).min(w - 0.5) / w,
+                    (bottom + 2.).min(h - 0.5) / h,
+                );
+                self.inside = Some([first, last]);
+                // The lower edge cuts the observed proposal. No clipping or threshold is involved.
+                self.outside = Some([first, (last.0, (y + (bottom - y) * 0.35) / h)]);
+                self.early_epoch = annotation.unwrap().reviewtarget.epoch;
+                ("annotation.review.return".into(), ReturnCandidate)
+            }
+            ReturnCandidate if active == FeatureId::Live && image.is_some() => {
+                ("live.panel.Regions".into(), Allowed)
+            }
+            Allowed if !live.display.boxes => ("live.boxes".into(), Allowed),
+            Allowed if live.display.boxes && !settings.has_local_edits() && image.is_some() => {
+                ("live.region.new.allowed".into(), AssignAllowed)
+            }
+            AssignAllowed => (self.class_key.clone(), DrawAllowed),
+            DrawAllowed => {
+                self.gesture = self.inside;
+                (workspace.into(), AllowedInside)
+            }
+            AllowedInside
+                if ready
+                    && live
+                        .policy
+                        .regions
+                        .first()
+                        .is_some_and(|r| r.kind == LiveRuleKind::Allowed && r.target.is_some())
+                    && decision.is_some_and(|d| d.allowed && d.display && d.training) =>
+            {
+                ("live.panel.Classes".into(), VisibleInside)
+            }
+            VisibleInside if image.is_some() => {
+                return self.pixels(widgets, driver, Pixel::Contained);
+            }
+            InsideReturn => ("live.panel.Regions".into(), InsideDelete),
+            InsideDelete => ("live.region.delete".into(), DeleteAllowed),
+            DeleteAllowed if ready && live.policy.regions.is_empty() => {
+                ("live.region.new.allowed".into(), OutsideAllowed)
+            }
+            OutsideAllowed => (self.class_key.clone(), AssignOutside),
+            AssignOutside => {
+                self.gesture = self.outside;
+                (workspace.into(), DrawOutside)
+            }
+            DrawOutside
+                if ready && decision.is_some_and(|d| !d.allowed && !d.display && d.training) =>
+            {
+                ("live.panel.Classes".into(), AllowedOutside)
+            }
+            AllowedOutside if ready && image.is_some() => {
+                return self.pixels(widgets, driver, Pixel::Excluded);
+            }
+            InspectEmpty if ready && image.is_some() => {
+                let img = image.as_ref().unwrap();
+                let Some(row) = model.live_catalog_rows.iter().find(|r| {
+                    r.key.is_some()
+                        && !img
+                            .decisions
+                            .iter()
+                            .any(|d| d.classreference == r.cursor.row as i32 && d.display)
+                }) else {
+                    return Task::none();
+                };
+                return self.text(
+                    widgets,
+                    driver,
+                    format!("live.class.{}.{}", row.cursor.revision, row.cursor.row),
+                    EmptyRow,
+                );
+            }
+            EmptyRow if !self.boxes && live.display.boxes => ("live.boxes".into(), RestoreBoxes),
+            EmptyRow | RestoreBoxes
+                if live.display.boxes == self.boxes && !settings.has_local_edits() =>
+            {
+                ("live.panel.Regions".into(), EnableCutoff)
+            }
+            EnableCutoff if ready => ("live.region.allow-cutoff".into(), CheckCutoff),
+            CheckCutoff
+                if ready
+                    && live.policy.regions.first().is_some_and(|r| r.allowcutoff)
+                    && decision
+                        .is_some_and(|d| d.allowed && d.display && d.displaybox.is_some()) =>
+            {
+                let area = &live.policy.regions[0].area;
+                let crop = &s.capture.committed;
+                let [x, y, right, bottom] = decision.unwrap().displaybox.unwrap();
+                if x < (area.x - crop.x) as f32
+                    || y < (area.y - crop.y) as f32
+                    || right > (area.x - crop.x + area.width) as f32
+                    || bottom > (area.y - crop.y + area.height) as f32
+                {
+                    driver.fail("Cutoff detection extends beyond its allowed region");
+                    return Task::none();
+                }
+                ("live.region.allow-cutoff".into(), RestoreContainment)
+            }
+            RestoreContainment
+                if ready
+                    && live.policy.regions.first().is_some_and(|r| !r.allowcutoff)
+                    && decision.is_some_and(|d| !d.allowed && !d.display) =>
+            {
+                driver.phase = phase(RemoveOutside);
+                return Task::none();
+            }
+            RemoveOutside => ("live.region.delete".into(), DeleteOutside),
+            DeleteOutside
+                if ready
+                    && live.policy.regions.is_empty()
+                    && decision.is_some_and(|d| d.allowed && d.display) =>
+            {
+                if self.manipulated_class {
+                    ("live.region.new.background".into(), Draw)
+                } else {
+                    ("live.region.new.allowed".into(), AssignManipulationClass)
+                }
+            }
+            AssignManipulationClass => (self.class_key.clone(), Draw),
+            Draw if image.is_some() => {
+                self.gesture = Some([(0.08, 0.12), (0.23, 0.29)]);
+                (
+                    workspace.into(),
+                    if self.manipulated_class {
+                        MoveRegion
+                    } else {
+                        NewNested
+                    },
+                )
+            }
+            NewNested if ready && live.policy.regions.len() == 1 => {
+                self.outer_region = Some(live.policy.regions[0].clone());
+                ("live.region.new.allowed".into(), AssignNested)
+            }
+            AssignNested => (self.class_key.clone(), DrawNested),
+            DrawNested => {
+                self.gesture = Some([(0.12, 0.16), (0.19, 0.24)]);
+                (workspace.into(), SelectOuter)
+            }
+            SelectOuter if ready && live.policy.regions.len() == 2 => {
+                let outer = self.outer_region.as_ref().unwrap();
+                self.old_crop = Some(live.policy.regions[1].area.clone());
+                (format!("live.region.{}", outer.id.value), DragNested)
+            }
+            DragNested => {
+                self.gesture = Some([(0.15, 0.20), (0.17, 0.22)]);
+                (workspace.into(), MovedNested)
+            }
+            MovedNested
+                if ready
+                    && live.policy.regions.len() == 2
+                    && self.old_crop.as_ref().is_some_and(|old| {
+                        &live.policy.regions[1].area != old
+                            || live.policy.regions.first() != self.outer_region.as_ref()
+                    }) =>
+            {
+                let inner = &live.policy.regions[1].area;
+                let old = self.old_crop.as_ref().unwrap();
+                if live.policy.regions.first() != self.outer_region.as_ref()
+                    || inner.x <= old.x
+                    || inner.y <= old.y
+                    || inner.width != old.width
+                    || inner.height != old.height
+                {
+                    driver.fail(
+                        "Dragging the enclosed class rectangle must move only that rectangle",
+                    );
+                    return Task::none();
+                }
+                ("live.region.delete".into(), MoveRegion)
+            }
+            MoveRegion if ready && live.policy.regions.len() == 1 => {
+                let r = &live.policy.regions[0];
+                if !self.manipulated_class
+                    && (r.kind != LiveRuleKind::Allowed || r.target.is_none())
+                {
+                    driver.fail("Class-region manipulation requires an assigned class rectangle");
+                    return Task::none();
+                }
+                self.old_crop = Some(r.area.clone());
+                self.gesture = Some([(0.16, 0.20), (0.20, 0.24)]);
+                (workspace.into(), ResizeRegion)
+            }
+            ResizeRegion
+                if ready
+                    && live.policy.regions.first().is_some_and(|r| {
+                        self.old_crop.as_ref().is_some_and(|old| {
+                            old.x < r.area.x
+                                && old.y < r.area.y
+                                && old.width == r.area.width
+                                && old.height == r.area.height
+                        })
+                    }) =>
+            {
+                let r = &live.policy.regions[0].area;
+                let b = &s.capture.committed;
+                self.old_crop = Some(r.clone());
+                let xy = (
+                    ((r.x - b.x + r.width) as f32) / b.width as f32,
+                    ((r.y - b.y + r.height) as f32) / b.height as f32,
+                );
+                self.gesture = Some([xy, (xy.0 + 0.04, xy.1 + 0.05)]);
+                (workspace.into(), ResizeEdge)
+            }
+            ResizeEdge
+                if ready
+                    && live
+                        .policy
+                        .regions
+                        .first()
+                        .zip(self.old_crop.as_ref())
+                        .is_some_and(|(r, old)| {
+                            r.area.width > old.width && r.area.height > old.height
+                        }) =>
+            {
+                let r = &live.policy.regions[0].area;
+                let b = &s.capture.committed;
+                let edge = (
+                    ((r.x - b.x + r.width) as f32) / b.width as f32,
+                    ((r.y - b.y) as f32 + 0.5 * r.height as f32) / b.height as f32,
+                );
+                self.old_crop = Some(r.clone());
+                self.gesture = Some([edge, (edge.0 + 0.035, edge.1)]);
+                (workspace.into(), DisableRegion)
+            }
+            DisableRegion
+                if ready
+                    && live
+                        .policy
+                        .regions
+                        .first()
+                        .zip(self.old_crop.as_ref())
+                        .is_some_and(|(r, old)| {
+                            r.area.x == old.x
+                                && r.area.y == old.y
+                                && r.area.height == old.height
+                                && r.area.width > old.width
+                        }) =>
+            {
+                ("live.region.enabled".into(), DeleteRegion)
+            }
+            DeleteRegion if ready && live.policy.regions.first().is_some_and(|r| !r.enabled) => {
+                let next = if self.manipulated_class {
+                    AcquireLabel
+                } else {
+                    self.manipulated_class = true;
+                    DeleteOutside
+                };
+                ("live.region.delete".into(), next)
+            }
+            AcquireLabel if ready && live.policy.regions.is_empty() && !live.display.labels => {
+                ("live.labels".into(), LabelsOff)
+            }
+            AcquireLabel | LabelsOff
+                if ready
+                    && live.policy.regions.is_empty()
+                    && live.display.labels
+                    && !settings.has_local_edits()
+                    && image.as_ref().is_some_and(|i| !i.labels.is_empty()) =>
+            {
+                let img = image.as_ref().unwrap();
+                let candidate = self.candidate.as_ref().unwrap();
+                let Some(ordinal) = img.decisions.iter().filter(|d| d.display).position(|d| {
+                    d.region == candidate.region && d.candidate == candidate.candidate
+                }) else {
+                    return Task::none();
+                };
+                let Some(label) = img
+                    .labels
+                    .get(ordinal)
+                    .filter(|label| label.classreference == self.reference)
+                else {
+                    driver.fail("Displayed proposal has no aligned caption");
+                    return Task::none();
+                };
+                self.label = Some(label.box_.clone());
+                return self.pixels(widgets, driver, Pixel::CaptionGeometry);
+            }
+            DisableLabel => ("live.labels".into(), CaptionBase),
+            CaptionBase
+                if ready
+                    && !live.display.labels
+                    && !settings.has_local_edits()
+                    && image.as_ref().is_some_and(|i| i.labels.is_empty()) =>
+            {
+                return self.pixels(widgets, driver, Pixel::NoCaption);
+            }
+            LabelOn => ("live.labels".into(), CaptionShown),
+            CaptionShown
+                if live.display.labels
+                    && !settings.has_local_edits()
+                    && image.as_ref().is_some_and(|i| !i.labels.is_empty()) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Caption);
+            }
+            CrossNew => ("live.region.new.background".into(), CrossDraw),
+            CrossDraw if image.is_some() => {
+                self.gesture = self.cross;
+                (workspace.into(), CrossClass)
+            }
+            CrossClass if ready && live.policy.regions.len() == 1 => {
+                (self.class_key.clone(), CrossInspect)
+            }
+            CrossInspect
+                if ready
+                    && live
+                        .policy
+                        .regions
+                        .first()
+                        .is_some_and(|r| r.target.is_some()) =>
+            {
+                ("live.panel.Classes".into(), CrossView)
+            }
+            CrossView
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        !i.background.is_empty()
+                            && decision.is_some_and(|d| {
+                                d.overlap && !d.background && d.display && d.training
+                            })
+                    }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Crossed);
+            }
+            CrossReturn => ("live.panel.Regions".into(), CrossDelete),
+            CrossDelete => ("live.region.delete".into(), RestoreLabel),
+            RestoreLabel if ready && live.policy.regions.is_empty() && !self.labels => {
+                ("live.labels".into(), Assist)
+            }
+            RestoreLabel if ready && live.policy.regions.is_empty() => {
+                ("live.panel.Assist".into(), Layer)
+            }
+            Assist if ready && live.policy.regions.is_empty() => {
+                ("live.panel.Assist".into(), Layer)
+            }
+            // Isolate assist preview pixels from ordinary detection overlays.
+            Layer if !settings.has_local_edits() => {
+                if let Some((id, _, _)) = overlays.iter().find(|(_, enabled, _)| *enabled) {
+                    ((*id).into(), Layer)
+                } else {
+                    ("live.assist.add".into(), Pick)
+                }
+            }
+            Pick if ready && image.is_some() => {
+                let Some(layer) = draft.layers.last() else {
+                    return Task::none();
+                };
+                self.layer_id = layer.id.value;
+                self.field(12, u32::from(layer.recipe.maximumislands));
+                (
+                    format!("live.assist.layer.{}.maximum-islands.value", self.layer_id),
+                    ShapeInput,
+                )
+            }
+            ShapeInput if ready && current_layer.is_some_and(|l| l.recipe.maximumislands == 12) => {
+                self.fraction = Some(0.0);
+                (format!("{layer}.maximum-islands"), ShapeRestored)
+            }
+            ShapeRestored
+                if ready && current_layer.is_some_and(|l| l.recipe.maximumislands == 1) =>
+            {
+                self.field(2, current_layer.unwrap().recipe.minimumsegmentwidth);
+                (format!("{layer}.min-width.value"), SegmentMinimum)
+            }
+            SegmentMinimum
+                if ready && current_layer.is_some_and(|l| l.recipe.minimumsegmentwidth == 2) =>
+            {
+                self.field(3, current_layer.unwrap().recipe.maximumsegmentwidth);
+                (format!("{layer}.max-width.value"), SegmentWidth)
+            }
+            SegmentWidth
+                if ready && current_layer.is_some_and(|l| l.recipe.maximumsegmentwidth == 3) =>
+            {
+                (format!("{layer}.width.inside"), SegmentInside)
+            }
+            SegmentInside
+                if ready
+                    && current_layer.is_some_and(|l| {
+                        l.recipe.widthfrominside
+                            && l.recipe.maximumsegmentwidth == 3
+                            && l.recipe.minimumsegmentwidth == 2
+                    }) =>
+            {
+                (format!("{layer}.width.outside"), SegmentOutside)
+            }
+            SegmentOutside if ready && current_layer.is_some_and(|l| !l.recipe.widthfrominside) => {
+                self.fraction = Some(0.0);
+                (format!("{layer}.max-width"), SegmentOff)
+            }
+            SegmentOff
+                if ready && current_layer.is_some_and(|l| l.recipe.maximumsegmentwidth == 0) =>
+            {
+                self.fraction = Some(0.0);
+                (format!("{layer}.min-width"), MinimumOff)
+            }
+            MinimumOff
+                if ready && current_layer.is_some_and(|l| l.recipe.minimumsegmentwidth == 0) =>
+            {
+                (format!("{layer}.hint-fill"), HintEnabled)
+            }
+            HintEnabled if ready && current_layer.is_some_and(|l| l.recipe.hint.enabled) => {
+                self.field(24, u32::from(current_layer.unwrap().recipe.hint.growth));
+                (format!("{layer}.hint-growth.value"), HintGrowth)
+            }
+            HintGrowth if ready && current_layer.is_some_and(|l| l.recipe.hint.growth == 24) => {
+                self.fraction = Some(0.25);
+                (format!("{layer}.hint-tolerance"), HintTolerance)
+            }
+            HintTolerance
+                if ready
+                    && current_layer
+                        .is_some_and(|l| (l.recipe.hint.colortolerance - 0.25).abs() < 0.02) =>
+            {
+                (format!("{layer}.hint-dominant"), HintComponents)
+            }
+            HintComponents
+                if ready && current_layer.is_some_and(|l| !l.recipe.hint.dominantcomponent) =>
+            {
+                (format!("{layer}.hint-fill"), HintRestored)
+            }
+            HintRestored if ready && current_layer.is_some_and(|l| !l.recipe.hint.enabled) => {
+                (format!("{layer}.pick"), PickPoint)
+            }
+            PickPoint if image.is_some() => {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), UsePick)
+            }
+            UsePick
+                if ready
+                    && s.assistresult.as_ref().is_some_and(|r| {
+                        r.request.layer.value == self.layer_id
+                            && r.swatch.as_ref().is_some_and(|swatch| {
+                                current_layer.is_some_and(|l| {
+                                    l.recipe.color.enabled && l.recipe.color.swatch == *swatch
+                                })
+                            })
+                    }) =>
+            {
+                (format!("{layer}.advanced-color"), ColorDetails)
+            }
+            ColorDetails if ready && image.is_some() => {
+                self.fraction = Some(0.12);
+                (format!("{layer}.outer.minus.Hue"), OuterPlus)
+            }
+            OuterPlus if ready && image.is_some() => {
+                self.fraction = Some(0.12);
+                (format!("{layer}.outer.plus.Hue"), Connected)
+            }
+            Connected if ready && image.is_some() => (format!("{layer}.connected"), AddSeed),
+            AddSeed if ready && image.is_some() => (format!("{layer}.seed.Add"), AddPoint),
+            AddPoint if image.is_some() => {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), ShowLayer)
+            }
+            ShowLayer
+                if ready
+                    && s.assistresult.as_ref().is_some_and(|r| {
+                        r.eligible && r.request.seed == Some(AssistSeedOperation::Add)
+                    }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Clean);
+            }
+            EnableLayer if ready && image.is_some() => ("live.assist.view.Layer".into(), Amplified),
+            Amplified
+                if ready
+                    && s.view.preview.view == LiveAssistView::Layer
+                    && image.as_ref().is_some_and(|img| img.previewapplied) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Amplify);
+            }
+            HideLayer if ready => (
+                format!("live.assist.{}.visible", self.layer_id),
+                LayerHidden,
+            ),
+            LayerHidden
+                if ready
+                    && s.view
+                        .preview
+                        .hidden
+                        .iter()
+                        .any(|id| id.value == self.layer_id)
+                    && image
+                        .as_ref()
+                        .is_some_and(|img| img.previewapplied && img.view == s.view) =>
+            {
+                return self.pixels(widgets, driver, Pixel::HiddenLayer);
+            }
+            ShowLayerAgain if ready => {
+                (format!("live.assist.{}.visible", self.layer_id), LayerShown)
+            }
+            LayerShown
+                if ready
+                    && s.view.preview.hidden.is_empty()
+                    && image
+                        .as_ref()
+                        .is_some_and(|img| img.previewapplied && img.view == s.view) =>
+            {
+                return self.pixels(widgets, driver, Pixel::ShownLayer);
+            }
+            Pixels(p) => return self.sample(driver, p, s, model),
+            WaitPixels(_) | Input => return Task::none(),
+            SubtractSeed if ready && image.is_some() => {
+                (format!("{layer}.seed.Subtract"), SubtractPoint)
+            }
+            SubtractPoint if image.is_some() => {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), Undo)
+            }
+            Undo if ready
+                && s.assistresult.as_ref().is_some_and(|r| {
+                    r.eligible && r.request.seed == Some(AssistSeedOperation::Subtract)
+                }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Subtract);
+            }
+            UndoClick if ready && image.is_some() => (format!("{layer}.undo"), UndoPixels),
+            UndoPixels
+                if ready
+                    && current_layer.is_some_and(|l| l.recipe.seeds.len() == 1)
+                    && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::Undo);
+            }
+            RedoPixels
+                if ready
+                    && current_layer.is_some_and(|l| l.recipe.seeds.len() == 2)
+                    && image.is_some() =>
+            {
+                return self.pixels(widgets, driver, Pixel::Redo);
+            }
+            Redo if ready && image.is_some() => (format!("{layer}.redo"), RedoPixels),
+            Uniform if ready && image.is_some() => (format!("{layer}.inverted"), PositiveClasses),
+            PositiveClasses if ready && decision.is_some_and(|d| self.original_confidence(d)) => {
+                ("live.panel.Classes".into(), PositiveRow)
+            }
+            PositiveRow if decision.is_some_and(|d| self.original_confidence(d)) => {
+                return self.text(widgets, driver, self.class_id.clone(), PositiveReturn);
+            }
+            PositiveReturn => ("live.panel.Assist".into(), NegativePolarity),
+            NegativePolarity => (
+                format!("live.assist.{}.mask.Subtract", self.layer_id),
+                NegativeClasses,
+            ),
+            NegativeClasses if ready && decision.is_some_and(|d| self.original_confidence(d)) => {
+                ("live.panel.Classes".into(), NegativeRow)
+            }
+            NegativeRow if decision.is_some_and(|d| self.original_confidence(d)) => {
+                return self.text(widgets, driver, self.class_id.clone(), NegativeReturn);
+            }
+            NegativeReturn => ("live.panel.Assist".into(), RestoreNormal),
+            RestoreNormal => (format!("{layer}.inverted"), Restore),
+            Restore if ready && image.is_some() => (format!("{layer}.undo"), Suppress),
+            Suppress if ready && image.is_some() => (
+                format!("live.assist.{}.mask.Subtract", self.layer_id),
+                Invert,
+            ),
+            Invert if ready && image.is_some() => {
+                return self.pixels(widgets, driver, Pixel::Suppress);
+            }
+            InvertClick if ready => (format!("{layer}.inverted"), Amplify),
+            AmplifyClick if ready => (format!("live.assist.{}.mask.Add", self.layer_id), Normal),
+            Amplify if ready && image.is_some() => {
+                return self.pixels(widgets, driver, Pixel::Invert);
+            }
+            Normal if ready && image.is_some() => (format!("{layer}.inverted"), PreviewOnly),
+            PreviewOnly if ready && image.is_some() => (
+                format!("live.assist.{}.mask.None", self.layer_id),
+                RestorePixels,
+            ),
+            RestorePixels
+                if ready
+                    && current_layer
+                        .is_some_and(|l| l.maskoperation == AssistMaskOperation::None)
+                    && decision.is_some_and(|d| d.evidenceavailable && d.raw == d.adjusted) =>
+            {
+                (
+                    format!("live.assist.{}.mask.Add", self.layer_id),
+                    PreviewOff,
+                )
+            }
+            PreviewOff
+                if ready
+                    && current_layer
+                        .is_some_and(|l| l.maskoperation == AssistMaskOperation::Add) =>
+            {
+                ("live.assist.view.Off".into(), DisableLayer)
+            }
+            DisableLayer
+                if ready && s.view.preview.view == LiveAssistView::Off && image.is_some() =>
+            {
+                (format!("{layer}.enabled"), EnableAgain)
+            }
+            EnableAgain
+                if ready
+                    && current_layer.is_some_and(|l| !l.enabled)
+                    && decision.is_some_and(|d| {
+                        d.evidenceavailable && d.evidence == 0.0 && d.adjusted == d.raw
+                    }) =>
+            {
+                (format!("{layer}.enabled"), ApplyLive)
+            }
+            ApplyLive if ready && current_layer.is_some_and(|l| l.enabled) && image.is_some() => {
+                ("live.assist.apply".into(), ProfileName)
+            }
+            ProfileName if ready && !settings.has_local_edits() => {
+                self.field = Some(("Wayland Live".into(), 0));
+                ("live.profile.name".into(), ProfileSave)
+            }
+            ProfileSave if ready => ("live.profile.save".into(), ProfileSaved),
+            ProfileSaved
+                if ready
+                    && model.settings_snapshot.as_ref().is_some_and(|state| {
+                        state
+                            .liveprofiles
+                            .iter()
+                            .any(|profile| profile.name == "Wayland Live")
+                    }) =>
+            {
+                driver.phase = phase(Refine);
+                return Task::none();
+            }
+            Refine if ready && !live.policy.layers.is_empty() && image.is_some() => {
+                ("live.sample.refine".into(), Inspect)
+            }
+            Inspect
+                if active == FeatureId::Annotate
+                    && annotation.is_some_and(|a| {
+                        a.reviewtarget.epoch > self.early_epoch
+                            && a.candidatecount > self.candidate_index
+                    }) =>
+            {
+                let a = annotation.unwrap();
+                let current = model
+                    .annotation
+                    .selected_candidate
+                    .as_ref()
+                    .map_or(0, |c| c.index);
+                if current < self.candidate_index {
+                    ("annotation.review.next".into(), Inspect)
+                } else {
+                    self.objects = a.ui.scene.objects.len();
+                    ("annotation.review.inspect".into(), ReviewClass)
+                }
+            }
+            ReviewClass if annotation.is_some_and(|a| !a.ui.scene.categories.is_empty()) => {
+                ("annotation.class.0".into(), ReviewBaseline)
+            }
+            ReviewBaseline
+                if annotation.is_some_and(|a| {
+                    a.reviewtarget.category.is_some() && surface::drawn_annotation(None).is_some()
+                }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::AnnotationBase);
+            }
+            ReviewPick
+                if annotation.is_some()
+                    && model.annotation.candidate.as_ref().is_some_and(|c| {
+                        c.request.index == self.candidate_index
+                            && self.candidate.as_ref().is_some_and(|p| {
+                                c.candidate.decision.candidate == p.candidate
+                                    && c.candidate.decision.region == p.region
+                                    && c.candidate.decision.raw == p.raw
+                            })
+                    }) =>
+            {
+                (format!("{review}.pick"), ReviewPickPoint)
+            }
+            ReviewPickPoint
+                if annotation.is_some() && surface::drawn_annotation(None).is_some() =>
+            {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), ReviewColor)
+            }
+            ReviewColor if annotation.is_some_and(|s| s.assist.swatch.is_some()) => {
+                let assist = &annotation.unwrap().assist;
+                self.original_scalar = assist.opacity;
+                self.original_review_inverted = assist.inverted;
+                self.field(self.fractional_edit(), self.original_scalar);
+                (format!("{review}.inverted"), TypedReviewOpacity)
+            }
+            TypedReviewOpacity
+                if annotation.is_some_and(|a| {
+                    a.assist.opacity == self.fractional_edit()
+                        && a.assist.inverted == self.original_review_inverted
+                        && a.ui.scene.objects.len() == self.objects
+                }) =>
+            {
+                self.field(self.original_scalar, self.fractional_edit());
+                (format!("{review}.inverted"), RestoreReviewOpacity)
+            }
+            RestoreReviewOpacity
+                if annotation.is_some_and(|a| {
+                    a.assist.opacity == self.original_scalar
+                        && a.assist.inverted == self.original_review_inverted
+                        && a.ui.scene.objects.len() == self.objects
+                }) =>
+            {
+                (format!("{review}.color"), ReviewDetails)
+            }
+            ReviewDetails if annotation.is_some_and(|s| s.assist.recipe.color.enabled) => {
+                (format!("{review}.advanced-color"), ReviewOuterMinus)
+            }
+            ReviewOuterMinus if annotation.is_some_and(|s| s.assist.recipe.color.enabled) => {
+                self.fraction = Some(0.12);
+                (format!("{review}.outer.minus.Hue"), ReviewOuterPlus)
+            }
+            ReviewOuterPlus
+                if annotation.is_some_and(|a| a.assist.recipe.color.outerminus.hue > 2.) =>
+            {
+                self.fraction = Some(0.12);
+                (format!("{review}.outer.plus.Hue"), ReviewConnected)
+            }
+            ReviewConnected
+                if annotation.is_some_and(|a| a.assist.recipe.color.outerplus.hue > 2.) =>
+            {
+                (format!("{review}.connected"), ReviewAdd)
+            }
+            ReviewAdd
+                if annotation.is_some_and(|a| {
+                    a.assist.recipe.connected && surface::drawn_annotation(None).is_some()
+                }) =>
+            {
+                (format!("{review}.seed.Add"), ReviewPoint)
+            }
+            ReviewPoint if annotation.is_some() && surface::drawn_annotation(None).is_some() => {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), Create)
+            }
+            Create
+                if annotation.is_some_and(|a| {
+                    a.assist.preview
+                        && a.assist.recipe.seeds.len() == 1
+                        && surface::drawn_annotation(Some(a.reviewtarget.reciperevision)).is_some()
+                }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::Annotation);
+            }
+            ReviewUndo if annotation.is_some() => (format!("{review}.undo"), ReviewRestored),
+            ReviewRestored
+                if annotation
+                    .is_some_and(|a| a.assist.recipe.seeds.is_empty() && a.assist.canredo) =>
+            {
+                return self.pixels(widgets, driver, Pixel::AnnotationRestored);
+            }
+            ReviewRedo if annotation.is_some() => (format!("{review}.redo"), ReviewAgain),
+            ReviewAgain if annotation.is_some_and(|a| a.assist.recipe.seeds.len() == 1) => {
+                return self.pixels(widgets, driver, Pixel::AnnotationAgain);
+            }
+            ApplyCreate if annotation.is_some_and(|a| a.reviewtarget.category.is_some()) => {
+                ("annotation.review.apply.Create".into(), Save)
+            }
+            Save if annotation.is_some_and(|a| {
+                a.ui.scene.objects.len() == self.objects + 1
+                    && a.reviewtarget.object != 0
+                    && !a.assist.preview
+                    && !a.busy
+            }) =>
+            {
+                self.save_generation = annotation.unwrap().trainingsave.generation;
+                ("annotation.review.save".into(), Return)
+            }
+            Return
+                if annotation.is_some_and(|a| {
+                    a.trainingsave.generation > self.save_generation
+                        && a.trainingsave.epoch == a.reviewtarget.epoch
+                        && a.trainingsave.revision == a.reviewtarget.revision
+                        && Some(&a.trainingsave.sample.frame) == self.source.as_ref()
+                        && a.trainingsave.sample.origin == LiveSampleOrigin::Reviewed
+                        && a.trainingsave.sample.disposition == LiveSampleDisposition::Published
+                }) =>
+            {
+                let save = &annotation.unwrap().trainingsave;
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.segment",
+                        &save.sample.path,
+                        "reviewed",
+                        [
+                            320u64,
+                            256,
+                            u64::from(save.sample.ordinal),
+                            save.sample.segment,
+                        ],
+                    )
+                });
+                ("annotation.review.return".into(), Resume)
+            }
+            Resume
+                if active == FeatureId::Live && s.heldselection == self.hold && image.is_some() =>
+            {
+                ("live.sample.resume".into(), LiveEdges)
+            }
+            LiveEdges if ready && s.hold == LiveHoldPhase::Following && image.is_some() => {
+                (format!("{layer}.edge.Canny"), LivePreview)
+            }
+            LivePreview
+                if ready
+                    && current_layer
+                        .is_some_and(|l| l.recipe.edge.algorithm == AssistEdgeAlgorithm::Canny) =>
+            {
+                // The camera's red selection on a dark background has less
+                // luminance contrast than the default strong-edge threshold.
+                self.field(0.05, current_layer.unwrap().recipe.edge.low);
+                (format!("{layer}.low.value"), EdgeLow)
+            }
+            EdgeLow if ready && current_layer.is_some_and(|l| l.recipe.edge.low == 0.05) => {
+                self.field(0.15, current_layer.unwrap().recipe.edge.high);
+                (format!("{layer}.high.value"), EdgeHigh)
+            }
+            EdgeHigh if ready && current_layer.is_some_and(|l| l.recipe.edge.high == 0.15) => {
+                self.field(3, u32::from(current_layer.unwrap().recipe.edge.gapradius));
+                (format!("{layer}.edge-gap.value"), EdgeGap)
+            }
+            EdgeGap if ready && current_layer.is_some_and(|l| l.recipe.edge.gapradius == 3) => {
+                self.fraction = Some(0.0);
+                (format!("{layer}.edge-gap"), EdgeGapRestored)
+            }
+            EdgeGapRestored
+                if ready && current_layer.is_some_and(|l| l.recipe.edge.gapradius == 0) =>
+            {
+                (format!("{layer}.fill-white"), WhiteFill)
+            }
+            WhiteFill if ready && current_layer.is_some_and(|l| l.recipe.edge.fillwhite) => {
+                (format!("{layer}.fill-white"), BlackFill)
+            }
+            BlackFill if ready && current_layer.is_some_and(|l| !l.recipe.edge.fillwhite) => {
+                ("live.assist.view.Edges".into(), LivePick)
+            }
+            LivePick
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        i.previewapplied && i.view.preview.view == LiveAssistView::Edges
+                    }) =>
+            {
+                ("live.assist.view.EdgesBlackWhite".into(), BlackWhiteEdges)
+            }
+            BlackWhiteEdges
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        i.previewapplied && i.view.preview.view == LiveAssistView::EdgesBlackWhite
+                    }) =>
+            {
+                return self.pixels(widgets, driver, Pixel::BlackWhiteEdges);
+            }
+            RestoreEdgeOverlay => ("live.assist.view.Edges".into(), LivePickReady),
+            LivePickReady
+                if ready
+                    && image.as_ref().is_some_and(|i| {
+                        i.previewapplied && i.view.preview.view == LiveAssistView::Edges
+                    }) =>
+            {
+                (format!("{layer}.pick"), LivePickPoint)
+            }
+            LivePickPoint => {
+                self.gesture = Some([principal; 2]);
+                (workspace.into(), LivePicked)
+            }
+            LivePicked
+                if ready
+                    && s.assistresult.as_ref().is_some_and(|r| {
+                        r.swatch.is_some() && s.hold == LiveHoldPhase::Following
+                    }) =>
+            {
+                ("live.assist.view.Off".into(), LivePreviewOff)
+            }
+            LivePreviewOff
+                if ready && s.view.preview.view == LiveAssistView::Off && image.is_some() =>
+            {
+                self.after = Some(ZoomLive);
+                driver.phase = phase(Reveal);
+                return control(widgets, driver, workspace);
+            }
+            ZoomLive if image.is_some() => {
+                let Some(receipt) = probe::current_receipt(workspace) else {
+                    return Task::none();
+                };
+                if !receipt
+                    .surface
+                    .frame
+                    .is_some_and(|f| f.matches_content(&image.as_ref().unwrap().frame))
+                {
+                    return Task::none();
+                }
+                let point = iced::Point::new(
+                    receipt.image.x + receipt.image.width * 0.4,
+                    receipt.image.y + receipt.image.height * 0.4,
+                );
+                if !receipt.clip.contains(point) {
+                    return Task::none();
+                }
+                self.zoom_capture = Some(image.as_ref().unwrap().capture.clone());
+                self.zoom_receipt = Some(receipt);
+                #[cfg(target_arch = "wasm32")]
+                if crate::integration_control::wheel_js(
+                    point.x.into(),
+                    point.y.into(),
+                    -500.0,
+                    true,
+                    true,
+                ) != 1
+                {
+                    driver.fail("Cannot zoom the running Live workspace");
+                    return Task::none();
+                }
+                driver.phase = phase(ZoomPersist);
+                return Task::none();
+            }
+            ZoomPersist | ZoomFitted if image.is_some() => {
+                let Some(receipt) = probe::current_receipt(workspace) else {
+                    return Task::none();
+                };
+                let before = self.zoom_receipt.as_ref().unwrap();
+                let image = image.as_ref().unwrap();
+                let Some(frame) = receipt
+                    .surface
+                    .frame
+                    .filter(|f| f.matches_content(&image.frame))
+                else {
+                    return Task::none();
+                };
+                if self.zoom_capture.as_ref() != Some(&image.capture) {
+                    driver.fail("Visual zoom changed Live capture geometry");
+                    return Task::none();
+                }
+                if frame.content_sequence < before.surface.frame.unwrap().content_sequence + 3 {
+                    return Task::none();
+                }
+                let ratio = if stage == ZoomPersist { 2.0 } else { 1.0 };
+                let expected = Rectangle {
+                    x: before.image.x - before.image.width * 0.4 * (ratio - 1.0),
+                    y: before.image.y - before.image.height * 0.4 * (ratio - 1.0),
+                    width: before.image.width * ratio,
+                    height: before.image.height * ratio,
+                };
+                if [
+                    receipt.image.x - expected.x,
+                    receipt.image.y - expected.y,
+                    receipt.image.width - expected.width,
+                    receipt.image.height - expected.height,
+                ]
+                .into_iter()
+                .any(|v| v.abs() > 0.75)
+                {
+                    return Task::none();
+                }
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.zoom",
+                        workspace,
+                        if stage == ZoomPersist {
+                            "retained"
+                        } else {
+                            "fitted"
+                        },
+                        [
+                            frame.content_sequence,
+                            before.surface.frame.unwrap().content_sequence,
+                            0,
+                            0,
+                        ],
+                    )
+                });
+                if stage == ZoomPersist {
+                    driver.phase = phase(ZoomFit);
+                    return Task::none();
+                }
+                ("live.assist.apply".into(), LiveCropPanel)
+            }
+            LiveCropPanel if ready => ("live.panel.Regions".into(), LiveCropBackground),
+            LiveCropBackground if ready => ("live.crop.0.background".into(), LiveCropSave),
+            LiveCropSave if ready && live.policy.crops.first().is_some_and(|r| r.background) => {
+                ("live.crop.0.save".into(), LiveCropStart)
+            }
+            LiveCropStart
+                if ready
+                    && live
+                        .policy
+                        .crops
+                        .first()
+                        .is_some_and(|r| r.savefalsepositives) =>
+            {
+                ("live.samples.save_fps".into(), LiveCropCollect)
+            }
+            LiveCropCollect
+                if ready
+                    && s.collection.phase == LiveCollectionPhase::Collecting
+                    && s.collection.saved > 0 =>
+            {
+                ("live.samples.save_fps".into(), LiveCropStop)
+            }
+            LiveCropStop if ready && s.collection.phase == LiveCollectionPhase::Idle => {
+                ("live.crop.0.save".into(), LiveCropUnsave)
+            }
+            LiveCropUnsave
+                if ready
+                    && live
+                        .policy
+                        .crops
+                        .first()
+                        .is_some_and(|r| !r.savefalsepositives) =>
+            {
+                ("live.crop.0.background".into(), LiveCropReset)
+            }
+            LiveCropReset if ready && live.policy.crops.is_empty() => {
+                ("live.region.new.background".into(), LiveRegionDraw)
+            }
+            LiveRegionDraw if ready && s.hold == LiveHoldPhase::Following && image.is_some() => {
+                self.gesture = Some([(0.35, 0.35), (0.50, 0.50)]);
+                (workspace.into(), LiveRegionSaved)
+            }
+            LiveRegionSaved
+                if ready
+                    && s.hold == LiveHoldPhase::Following
+                    && live.policy.regions.first().is_some_and(|r| {
+                        r.kind == LiveRuleKind::Background && r.area.width > 1 && r.area.height > 1
+                    }) =>
+            {
+                ("live.region.delete".into(), LiveRegionRemoved)
+            }
+            LiveRegionRemoved if ready && live.policy.regions.is_empty() => {
+                ("live.panel.Assist".into(), LiveRegionReturn)
+            }
+            LiveRegionReturn if ready => (
+                format!("live.assist.{}.delete", self.layer_id),
+                CleanupApply,
+            ),
+            ZoomFit => {
+                let Some(receipt) = probe::current_receipt(workspace) else {
+                    return Task::none();
+                };
+                self.zoom_receipt.as_mut().unwrap().surface.frame = receipt.surface.frame;
+                #[cfg(target_arch = "wasm32")]
+                if crate::integration_control::wheel_js(
+                    receipt.bounds.center_x().into(),
+                    receipt.bounds.center_y().into(),
+                    10000.0,
+                    true,
+                    true,
+                ) != 1
+                {
+                    driver.fail("Cannot fit the running Live workspace");
+                    return Task::none();
+                }
+                driver.phase = phase(ZoomFitted);
+                return Task::none();
+            }
+            CleanupApply if ready => ("live.assist.apply".into(), OriginalSamples),
+            OriginalSamples if live.policy.layers.is_empty() && ready => {
+                ("live.panel.Samples".into(), OriginalWidth)
+            }
+            OriginalWidth => {
+                self.field(
+                    self.original_samples.as_ref().unwrap().custom.width,
+                    live.samples.custom.width,
+                );
+                (
+                    constraint_workflowslivesamplescustomwidth()
+                        .stable_field_id
+                        .to_string(),
+                    OriginalHeight,
+                )
+            }
+            OriginalHeight
+                if !settings.has_local_edits()
+                    && self
+                        .original_samples
+                        .as_ref()
+                        .is_some_and(|p| p.custom.width == live.samples.custom.width) =>
+            {
+                self.field(
+                    self.original_samples.as_ref().unwrap().custom.height,
+                    live.samples.custom.height,
+                );
+                (
+                    constraint_workflowslivesamplescustomheight()
+                        .stable_field_id
+                        .to_string(),
+                    OriginalMode,
+                )
+            }
+            OriginalMode
+                if !settings.has_local_edits()
+                    && self
+                        .original_samples
+                        .as_ref()
+                        .is_some_and(|p| p.custom == live.samples.custom) =>
+            {
+                (
+                    format!(
+                        "live.samples.size.{:?}",
+                        self.original_samples.as_ref().unwrap().size
+                    ),
+                    Finish,
+                )
+            }
+            Finish
+                if !settings.has_local_edits()
+                    && overlays
+                        .iter()
+                        .any(|(_, current, original)| current != original) =>
+            {
+                let (id, _, _) = overlays
+                    .iter()
+                    .find(|(_, current, original)| current != original)
+                    .unwrap();
+                ((*id).into(), Finish)
+            }
+            Finish
+                if self.original_samples.as_ref() == Some(&live.samples)
+                    && !settings.has_local_edits()
+                    && live.policy.layers.is_empty()
+                    && s.hold == LiveHoldPhase::Following
+                    && ready =>
+            {
+                super::completed(
+                    "live-reviewed-directory",
+                    [
+                        self.candidate_index as f64,
+                        self.reference as f64,
+                        320.,
+                        256.,
+                    ],
+                );
+                let next = if driver.viewer_scenario == "keypoints" {
+                    Step::Keypoints(super::keypoints::Stage::StopLive(1))
+                } else {
+                    Step::Screen(super::live_screen::Stage::Stop)
+                };
+                return driver.advance_to(Phase::Workflows(next));
+            }
+            _ => {
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.review_wait",
+                        crate::view::workspace::STABLE_ID,
+                        &format!(
+                            "stage={stage:?}; ready={ready}; labels={}; edits={}; frame={}; held={:?}; view={}; drawn={:?}; image={:?}; class={:?}; decision={:?}",
+                            live.display.labels,
+                            settings.has_local_edits(),
+                            image.as_ref().map_or(0, |source| source.frame.revision),
+                            s.heldframe.as_ref().map(|f| f.revision),
+                            s.view.revision,
+                            surface::drawn_live().map(|(_, p, i)| (p.revision, i.view.revision, i.labels.len(), i.analyzed)),
+                            image.as_ref().map(|i| (i.frame.revision, i.view.revision, i.labels.len())),
+                            live.policy.classes.first().map(|c| (c.threshold, c.maximumdetections)),
+                            decision.map(|d| d.threshold),
+                        ),
+                        [0, 0, 0, 0],
+                    );
+                    if stage == Return {
+                        if let Some(a) = annotation {
+                            sink.record(
+                                "integration.live.review_save_wait",
+                                "annotation.review.save",
+                                &format!(
+                                    "busy={}; target={:?}; save={:?}; destination={:?}",
+                                    a.busy,
+                                    a.reviewtarget,
+                                    a.trainingsave,
+                                    a.trainingsource
+                                        .as_ref()
+                                        .map(|s| (&s.destination, &s.saveerror))
+                                ),
+                                [self.save_generation, 0, 0, 0],
+                            );
+                        }
+                    }
+                });
+                return Task::none();
+            }
+        };
+
+        self.following_input = None;
+        self.following_bounds = None;
+        if self.gesture.is_some() && active == FeatureId::Live {
+            // Revealing controls may scroll the image offscreen. Live input
+            // selects an exact draw after revealing the workspace again; held
+            // input must still select the originally committed held product.
+            if s.hold == LiveHoldPhase::Following {
+                let Some(draw) = model.live_controls() else {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.live.input_unavailable",
+                            workspace,
+                            "retained controls",
+                            [0, 0, 0, 0],
+                        )
+                    });
+                    return Task::none();
+                };
+                let Some(image) = draw.native() else {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.live.input_unavailable",
+                            workspace,
+                            "native input",
+                            [0, 0, 0, 0],
+                        )
+                    });
+                    return Task::none();
+                };
+                self.following_input = Some((image.capture.spatial_binding(), s.view.clone()));
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.input_reveal",
+                        workspace,
+                        "following",
+                        [image.frame.revision, s.view.revision, 0, 0],
+                    )
+                });
+            } else {
+                self.expected = s
+                    .heldframe
+                    .as_ref()
+                    .filter(|frame| {
+                        surface::drawn_live().is_some_and(|(_, product, source)| {
+                            product == **frame && source.frame == product
+                        })
+                    })
+                    .cloned();
+                if self.expected.is_none() {
+                    return Task::none();
+                }
+            }
+        }
+        self.input(widgets, driver, id, after)
+    }
+
+    fn original_confidence(&self, d: &LiveDecision) -> bool {
+        let raw = self.candidate.as_ref().unwrap().raw;
+        d.raw == raw && d.evidenceavailable && d.evidence == 0.0 && d.adjusted == raw
+    }
+    pub(super) fn located(
+        &mut self,
+        driver: &mut Driver,
+        stage: Stage,
+        id: &str,
+        bounds: Rectangle,
+    ) {
+        if self.following_input.is_some() && bounds.width > 0.0 && bounds.height > 0.0 {
+            self.following_bounds = Some(bounds);
+        }
+        if self.following_input.is_some() {
+            super::reporting::emit(|sink| {
+                sink.record(
+                "integration.live.input_draw", id,
+                &format!("stage={stage:?}; bounds={bounds:?}; receipt={:?}; drawn={:?}; metadata={:?}; expected={:?}",
+                    probe::current_receipt(id).map(|r| (r.bounds, r.surface.frame)),
+                    surface::drawn_detail().map(|(s, _)| (s.frame, s.frame.map(surface::has_live_read))),
+                    surface::drawn_live().map(|(_, p, i)| (p.revision, i.analyzed, i.view.clone(), i.capture.clone())), self.following_input),
+                [0, 0, 0, 0],
+            )
+            });
+        }
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return;
+        }
+        if id == crate::view::workspace::STABLE_ID
+            && (self.gesture.is_some() || matches!(self.after, Some(Stage::Pixels(_))))
+        {
+            let Some(receipt) = probe::current_receipt(id) else {
+                return;
+            };
+            // Revealing a control can move the workspace before its next draw.
+            // Its previous receipt still names the same pixels but addresses
+            // their old screen position. Wait for the newly located layout.
+            if receipt.bounds != surface::physical_bounds(bounds, receipt.scale) {
+                self.following_bounds = None;
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.layout_wait",
+                        id,
+                        &format!("stage={stage:?}; located={bounds:?}; drawn={:?}; scale={}; image={:?}; clip={:?}", receipt.bounds, receipt.scale, receipt.image, receipt.clip),
+                        [0, 0, 0, 0],
+                    );
+                });
+                return;
+            }
+        }
+        if stage == Stage::Reveal {
+            if let Some(after) = self.after.take() {
+                driver.phase = phase(after);
+            }
+            return;
+        }
+        if let Some(Stage::Pixels(p)) = self.after {
+            self.after = None;
+            driver.phase = phase(Stage::Pixels(p));
+            return;
+        }
+        let input = surface::physical_bounds(bounds, driver.input_scale);
+        let receipt = probe::current_receipt(id);
+        let points = if let Some(ends) = self.gesture {
+            let Some(r) = &receipt else { return };
+            if let Some((binding, view)) = &self.following_input {
+                let Some((_, product, image)) = surface::drawn_live() else {
+                    return;
+                };
+                if !image.analyzed
+                    || image.frame != product
+                    || image.capture.spatial_binding() != *binding
+                    || image.view != *view
+                {
+                    return;
+                }
+                self.expected = Some(product);
+            }
+            if !self
+                .expected
+                .as_ref()
+                .is_some_and(|f| r.surface.frame.is_some_and(|draw| draw.matches_content(f)))
+            {
+                super::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.live.gesture_wait",
+                        id,
+                        &format!("expected={:?}; drawn={:?}", self.expected, r.surface.frame),
+                        [r.generation, 0, 0, 0],
+                    );
+                });
+                return;
+            }
+            let mut points = [0.0; 4];
+            for (n, (x, y)) in ends.into_iter().enumerate() {
+                let mut point = iced::Point::new(
+                    r.image.x + r.image.width * x,
+                    r.image.y + r.image.height * y,
+                );
+                if !r.clip.contains(point) {
+                    // The integer GPU scissor can trim part of an edge pixel.
+                    // Select its visible footprint without changing the source
+                    // pixel addressed by the gesture or accepting a hidden pixel.
+                    let extent = &self.expected.as_ref().unwrap().extent;
+                    let (w, h) = (extent.width as f32, extent.height as f32);
+                    let pixel = Rectangle {
+                        x: r.image.x + (x * w).floor() * r.image.width / w,
+                        y: r.image.y + (y * h).floor() * r.image.height / h,
+                        width: r.image.width / w,
+                        height: r.image.height / h,
+                    };
+                    let Some(visible) = pixel
+                        .intersection(&r.clip)
+                        .filter(|visible| visible.width > 0.0 && visible.height > 0.0)
+                    else {
+                        driver.fail("Review input outside drawn image clip");
+                        return;
+                    };
+                    point = visible.center();
+                }
+                points[2 * n] = point.x;
+                points[2 * n + 1] = point.y;
+            }
+            points
+        } else if let Some(fraction) = self.fraction {
+            // Press inside the track and drag to its exact endpoint. A click
+            // inset by one pixel rounds to 0.99 on a narrow confidence slider.
+            [
+                input.center_x(),
+                input.center_y(),
+                input.x + fraction * input.width,
+                input.center_y(),
+            ]
+        } else {
+            [
+                input.center_x(),
+                input.center_y(),
+                input.center_x(),
+                input.center_y(),
+            ]
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            use crate::integration_control::{
+                Message, capture_probe_js, replace_number_js, review_input_js,
+            };
+            let Some(mut output) = probe::scenario_output() else {
+                driver.fail("Missing review input owner");
+                return;
+            };
+            output.probe = None;
+            output.receipt = if self.gesture.is_some() {
+                receipt.clone()
+            } else {
+                None
+            };
+            let callback = wasm_bindgen::closure::Closure::once_into_js(move |ok: bool| {
+                output.send(Message::ReviewDelivered(stage, ok))
+            });
+            let submitted = if let Some((value, length)) = &self.field {
+                replace_number_js(
+                    points[0].into(),
+                    points[1].into(),
+                    value,
+                    *length as u32,
+                    &callback,
+                    match self.after {
+                        Some(Stage::TypedThreshold | Stage::RestoreThreshold) => -1,
+                        Some(Stage::TypedReviewOpacity | Stage::RestoreReviewOpacity) => 1,
+                        _ => 0,
+                    },
+                )
+            } else {
+                let physical = capture_probe_js(id);
+                let key = if self.gesture.is_some() {
+                    receipt.as_ref().unwrap().draw_key()
+                } else {
+                    String::new()
+                };
+                if self.mark_text {
+                    let rect = [input.x, input.y, input.width, input.height];
+                    review_input_js(&physical, "visible-text", &rect, &callback)
+                } else {
+                    review_input_js(&physical, &key, &points, &callback)
+                }
+            };
+            if submitted != 1 {
+                driver.fail("Could not deliver rendered review input");
+                return;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = points;
+        self.mark_text = false;
+        self.at = if self.gesture.is_some() {
+            receipt
+        } else {
+            None
+        };
+        self.gesture = None;
+        self.fraction = None;
+        self.field = None;
+        self.retry = Some(stage);
+        driver.phase = phase(Stage::Input);
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::integration_control) fn delivered(
+        &mut self,
+        driver: &mut Driver,
+        stage: Stage,
+        delivered: bool,
+        receipt: Option<probe::ProbeReceipt>,
+    ) {
+        if driver.phase != phase(Stage::Input) || self.retry != Some(stage) || self.at != receipt {
+            return;
+        }
+        self.at = None;
+        self.retry = None;
+        if !delivered
+            && receipt
+                .as_ref()
+                .is_some_and(|r| probe::current_receipt(r.control).as_ref() != Some(r))
+        {
+            self.after = Some(stage);
+            driver.phase = phase(Stage::Reveal);
+            return;
+        }
+        if !delivered {
+            driver.fail("Rendered review input lost its draw or keyboard delivery");
+            return;
+        }
+        driver.phase = phase(Stage::Reveal);
+    }
+
+    fn sample(
+        &mut self,
+        driver: &mut Driver,
+        which: Pixel,
+        live: &LiveSnapshot,
+        model: &ApplicationModel,
+    ) -> Task<RootMessage> {
+        let id = crate::view::workspace::STABLE_ID;
+        let Some(receipt) = probe::current_receipt(id) else {
+            return Task::none();
+        };
+        let Some(expected) = &self.expected else {
+            return Task::none();
+        };
+        if !receipt
+            .surface
+            .frame
+            .is_some_and(|f| f.matches_content(expected))
+        {
+            return Task::none();
+        }
+        if matches!(
+            which,
+            Pixel::Annotation | Pixel::AnnotationRestored | Pixel::AnnotationAgain
+        ) {
+            let Some(review) = &model.annotation.snapshot else {
+                return Task::none();
+            };
+            if !surface::annotation_draw_matches(expected, Some(review.reviewtarget.reciperevision))
+            {
+                return Task::none();
+            }
+        } else if matches!(
+            which,
+            Pixel::Amplify
+                | Pixel::HiddenLayer
+                | Pixel::ShownLayer
+                | Pixel::Undo
+                | Pixel::Redo
+                | Pixel::Subtract
+                | Pixel::Suppress
+                | Pixel::Invert
+        ) && (live.view.preview.view != LiveAssistView::Layer
+            || !surface::drawn_live()
+                .is_some_and(|(_, _, i)| i.view == live.view && i.previewapplied))
+        {
+            return Task::none();
+        }
+        let crop = &live.capture.committed;
+        let dx = i64::from(live.capture.sourceextent.width / 2) - 96 - i64::from(crop.x);
+        let dy = i64::from(live.capture.sourceextent.height / 2) - 80 - i64::from(crop.y);
+        let mut points = Vec::new();
+        if matches!(
+            which,
+            Pixel::CaptionGeometry | Pixel::NoCaption | Pixel::Caption | Pixel::Crossed
+        ) {
+            let Some(label) = &self.label else {
+                driver.fail("No paired label for the admitted proposal");
+                return Task::none();
+            };
+            let u = label.first.x / crop.width as f32;
+            let v = label.first.y / crop.height as f32;
+            let px = receipt.scale / receipt.image.width;
+            let py = receipt.scale / receipt.image.height;
+            let left = u.max(0.0) + px;
+            let top = v.max(0.0) + py;
+            let right = (left + 26.0 * px).min(0.99);
+            let bottom = (top + 17.0 * py).min(0.99);
+            if which == Pixel::CaptionGeometry {
+                self.cross = Some([(left, top), (right, bottom)]);
+            }
+            let x = receipt.image.x + left * receipt.image.width + 3.0 * receipt.scale;
+            let y = receipt.image.y + top * receipt.image.height + 3.0 * receipt.scale;
+            let area = Rectangle {
+                x,
+                y,
+                width: 16.0 * receipt.scale,
+                height: 8.0 * receipt.scale,
+            };
+            if !receipt.clip.contains(area.center()) {
+                driver.fail(&format!(
+                    "Paired proposal caption lies beyond the drawn workspace: stage={which:?} label={label:?} crop={crop:?} image={:?} clip={:?} region={:?} scale={} area={area:?}",
+                    receipt.image, receipt.clip, receipt.surface.content_region(), receipt.scale
+                ));
+                return Task::none();
+            }
+            points.extend([area.x, area.y, area.width, area.height]);
+        } else if matches!(
+            which,
+            Pixel::Proposals
+                | Pixel::Filtered
+                | Pixel::Inherited
+                | Pixel::Contained
+                | Pixel::Excluded
+                | Pixel::Neon
+                | Pixel::NeonOpacity
+                | Pixel::BlackWhiteEdges
+        ) {
+            let Some(area) = receipt.image.intersection(&receipt.clip) else {
+                return Task::none();
+            };
+            points.extend([
+                area.x,
+                area.y,
+                area.width,
+                area.height,
+                if self.filter_change { 1.0 } else { 0.0 },
+            ]);
+        } else {
+            for (ox, oy) in [(0, 0), (-20, 0), (0, 20), (52, 0), (20, 20)] {
+                let x = receipt.image.x
+                    + receipt.image.width * ((dx + ox) as f32 + 0.5) / crop.width as f32;
+                let y = receipt.image.y
+                    + receipt.image.height * ((dy + oy) as f32 + 0.5) / crop.height as f32;
+                if !receipt.clip.contains(iced::Point::new(x, y)) {
+                    driver.fail("Review pattern is clipped on the drawn canvas");
+                    return Task::none();
+                }
+                points.extend([x, y]);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Some(mut output) = probe::scenario_output() else {
+                driver.fail("Missing review pixel owner");
+                return Task::none();
+            };
+            output.probe = None;
+            output.receipt = Some(receipt.clone());
+            let callback =
+                crate::integration_control::pixel_checks::pixel_result_callback(move |outcome| {
+                    output.send(crate::integration_control::Message::ReviewPixels(
+                        which, outcome,
+                    ))
+                });
+            crate::integration_control::review_pixels_js(
+                &crate::integration_control::capture_probe_js(id),
+                &receipt.draw_key(),
+                &format!("{which:?}"),
+                &points,
+                &callback,
+            );
+        }
+        self.at = Some(receipt);
+        driver.phase = phase(Stage::WaitPixels(which));
+        Task::none()
+    }
+
+    pub(in crate::integration_control) fn observed(
+        &mut self,
+        driver: &mut Driver,
+        which: Pixel,
+        outcome: ProbeOutcome,
+        receipt: Option<probe::ProbeReceipt>,
+    ) {
+        if driver.phase != phase(Stage::WaitPixels(which))
+            || self.at.is_none()
+            || self.at != receipt
+        {
+            return;
+        }
+        self.at = None;
+        if outcome == ProbeOutcome::Invalidated {
+            self.after = Some(Stage::Pixels(which));
+            driver.phase = phase(Stage::Reveal);
+            return;
+        }
+        if !matches!(outcome,ProbeOutcome::Observed(n,m) if n>0 && n==m) {
+            driver.fail(&format!(
+                "Held image {which:?} pixel comparison failed: {outcome:?}"
+            ));
+            return;
+        }
+        driver.phase = phase(match which {
+            Pixel::Contained => Stage::InsideReturn,
+            Pixel::Excluded => Stage::InspectEmpty,
+            Pixel::CaptionGeometry => Stage::DisableLabel,
+            Pixel::NoCaption => Stage::LabelOn,
+            Pixel::Caption => Stage::CrossNew,
+            Pixel::Crossed => Stage::CrossReturn,
+            Pixel::Proposals => {
+                if driver.viewer_scenario == "live-screen-masks" {
+                    Stage::Neon
+                } else {
+                    Stage::OpenClass
+                }
+            }
+            Pixel::Neon => Stage::NeonOpacity,
+            Pixel::NeonOpacity => Stage::NeonRestore,
+            Pixel::BlackWhiteEdges => Stage::RestoreEdgeOverlay,
+            Pixel::Filtered => Stage::ResetClick,
+            Pixel::Inherited => Stage::OriginalBoxes,
+            Pixel::AnnotationBase => Stage::ReviewPick,
+            Pixel::Clean => Stage::EnableLayer,
+            Pixel::Amplify => Stage::HideLayer,
+            Pixel::HiddenLayer => Stage::ShowLayerAgain,
+            Pixel::ShownLayer => Stage::SubtractSeed,
+            Pixel::Subtract => Stage::UndoClick,
+            Pixel::Undo => Stage::Redo,
+            Pixel::Redo => Stage::Uniform,
+            Pixel::Suppress => Stage::InvertClick,
+            Pixel::Invert => Stage::AmplifyClick,
+            Pixel::Annotation => Stage::ReviewUndo,
+            Pixel::AnnotationRestored => Stage::ReviewRedo,
+            Pixel::AnnotationAgain => Stage::ApplyCreate,
+        });
+    }
+}

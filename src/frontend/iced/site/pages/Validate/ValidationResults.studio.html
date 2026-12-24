@@ -1,0 +1,43 @@
+<bindings>
+  page results: ValidationResults
+</bindings>
+<template>
+  <div class="site fill results">
+    <div class="stack fill results__scroll" id="validate.results.metrics.scroll">
+      <div class="flex-row">
+        <div class="grow"><span class="field__hint heading">COCO</span></div>
+        <for each={results.columns} as="column" key={column}>
+          <div class="stack grow value">
+            <span class="field__hint heading">{match column {
+              EvaluationMetricKind.Box => "Boxes",
+              EvaluationMetricKind.Mask => "Masks",
+              EvaluationMetricKind.Keypoint => "OKS"
+            }}</span>
+          </div>
+        </for>
+      </div>
+      <if let="provenance" value={results.provenance}><span class="field__hint">{provenance}</span></if>
+      <for each={results} as="metric" key={metric.field}>
+        <div class="flex-row results__row" class:results__primary={metric.highlight}>
+          <div class="grow"><span class="field__hint">{metric.heading}</span></div>
+          <for each={metric} as="cell" key={cell.kind}>
+            <if test={cell.primary}>
+              <div class="stack grow value" id="validate.results.oks.ap"><span class="field__hint">{cell.text}</span></div>
+              <else>
+                <div class="stack grow value"><span class="field__hint">{cell.text}</span></div>
+              </else>
+            </if>
+          </for>
+        </div>
+      </for>
+    </div>
+  </div>
+</template>
+<style>
+  .results { padding: 0 7px 0 4px; }
+  .results__scroll { overflow-y: auto; gap: 5px; scrollbar-spacing: 4px; scrollbar-width: $scrollbar-width; }
+  .results__row { padding: 4px 0; }
+  .results__primary { font-weight: 600; background: card; }
+  .value { align-items: end; font-family: mono; }
+  .heading { font-weight: 600; }
+</style>

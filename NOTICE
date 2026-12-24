@@ -1,0 +1,209 @@
+mmltk
+Copyright 2026 Ryan Michael Lewkowicz
+
+This repository is licensed under the Apache License, Version 2.0.
+
+Vendored third-party code under third_party/ and bundled font assets under
+src/frontend/iced/assets/ retain their respective upstream licenses and
+notices.
+
+Apache Arrow / Parquet 25.0.1
+-----------------------------
+
+The native COCONut importer statically links Apache Arrow and Parquet, licensed
+under Apache-2.0, with pinned bundled Snappy, Zstandard, zlib, xsimd, Apache
+Thrift, and RapidJSON dependencies. Upstream licenses and notices, including
+Arrow vendored notices, are retained in share/mmltk/licenses/arrow in the
+packaged application. Source: https://arrow.apache.org/
+
+Explore upscaler model assets
+-----------------------------
+
+ShiftLUT_fp32.onnx implements ShiftLUT: Spatial Shift Enhanced Look-Up Tables
+for Efficient Image Restoration by Xiaolong Zeng, Yitong Yu, Shiyao Xiong,
+Jinhua Hao, Ming Sun, Chao Zhou, and Bin Wang.
+
+Upstream source: https://github.com/Sailor-t/ShiftLUT
+Source revision: c5db332fa168386296a1b05fd443a70d0ccae184
+Packaged SHA-256:
+3bbae4b359cf7c063e87d9f8b8cb82bad989936313295ad753842b0270338484
+
+RealPLKSR_fp16.onnx is an FP16 ONNX deployment conversion of
+4xNomosWebPhoto_RealPLKSR by Philip Hofmann, based on the RealPLKSR/PLKSR
+architecture by Dongheon Lee, Seokju Yun, and Youngmin Ro. The deployment
+graph was corrected for this application.
+
+Model source: https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR
+Architecture source: https://github.com/dslisleedh/PLKSR
+Model license: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Architecture license: MIT
+Packaged SHA-256:
+294d117eb8e7093417cc972d41c7c5b84f3d452193c952e58bc7c94e2143692d
+
+NVIDIA Image Scaling coefficient data
+-------------------------------------
+
+The fallback coefficient tables retained in
+src/backend/imaging/upscale/detail/image_upscaler_nis_coefficients.h are
+derived from NVIDIA Image Scaling.
+
+The MIT License (MIT)
+
+Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+RF-DETR and RF-DETR+
+--------------------
+
+RF-DETR source-derived implementations and core model assets: Copyright (c)
+2025 Roboflow. Licensed under Apache License, Version 2.0.
+Source: https://github.com/roboflow/rf-detr
+
+RF-DETR+ source-derived PE-Core-T and DINOv2 Base implementations and Atto,
+Femto, Pico, XLarge and 2XLarge model assets: Copyright (c) 2026 Roboflow, Inc.
+All Rights Reserved. Licensed under the Platform Model License 1.0 below.
+Source: https://github.com/roboflow/rf-detr_plus
+
+Platform Model License 1.0 (PML-1.0)
+Copyright (c) 2026 Roboflow, Inc
+
+This license applies to the software, model weights, checkpoints, artifacts, and
+associated documentation that are made available under this license (the "Software").
+
+1. Platform Plan Required
+
+You may only use, reproduce, modify, or distribute the Software if you (and any entity
+that you represent) have accepted and are complying with the terms (including pricing,
+usage limits, and other usage metrics) of a separate platform plan, subscription, order
+form, or other agreement with the Software's provider that governs your access to and
+use of the provider's platform and/or models (collectively, the "Platform Agreement").
+
+2. Good Standing Requirement
+
+If your account is terminated, suspended, or otherwise not in good standing under the
+Platform Agreement (including, for example, non-payment on a paid plan or exceeding
+usage limits on a free or paid plan), then you have no license to use the Software
+unless and until your account returns to good standing, and you must immediately cease
+all use of the Software. Upon request, you must certify in writing that all use has
+ceased and all copies in your control (other than archival copies required by law) have
+been deleted or disabled. Rights automatically reinstate upon return to good standing.
+
+3. Modifications & Patches
+
+You may modify the Software and publish patches to the Software. Any distribution of the
+Software or any modified version of the Software must remain subject to, and in compliance
+with, the Platform Agreement.
+
+4. Usage Tracking and Reporting
+
+The Software may include license checks, usage tracking, metering, telemetry, reporting,
+watermarking, or other mechanisms to measure, report, or enforce plan entitlements,
+pricing, or usage metrics ("Usage Tracking").
+
+You may not alter, bypass, disable, interfere with, or circumvent Usage Tracking, and you
+may not remove or obscure any functionality that is protected by or used to enforce
+entitlements, pricing, or plan limitations, except as expressly permitted by the provider
+in writing.
+
+If you use the Software in an environment, workflow, or deployment context that does not
+include Usage Tracking, you are responsible for accurately tracking and reporting your
+usage as required by the Platform Agreement and ensuring your usage remains within its
+limits and terms.
+
+5. No Reverse Engineering / No Extraction of Provider Base Weights
+
+You may not reverse engineer, decompile, disassemble, or otherwise attempt to derive the
+Software or any portion of the Software, nor may you attempt to extract, reconstruct, or
+otherwise obtain the provider's pre-training checkpoint weights or parameters used to
+create, train, initialize, distill, or fine-tune the Software (the "Base Weights"), except
+to the extent such restriction is prohibited by applicable law.
+
+6. Third-Party Components
+
+For all third-party components incorporated into or required to use the Software,
+those components are licensed under the original license provided by the owner of the
+applicable component, and you must comply with those licenses in addition to this license.
+In the event of a conflict between this license and an upstream license of a
+third-party component included in the Software, the upstream license governs your use
+of that component.
+
+7. Required Notice
+
+You must include the full text of this license with all copies or substantial portions
+of the Software and retain all attribution, copyright, and license notices contained in
+the Software. No rights to provider's names, logos, or trademarks are granted, except to
+the extent necessary to comply with this provision.
+
+8. Export Compliance
+
+You represent that you are not, and will not permit the Software to be used by, any party
+or in any jurisdiction subject to trade or economic sanctions or export restrictions where
+such use would be prohibited by applicable law.
+
+9. Disclaimer
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+10. Miscellaneous
+
+This license is governed by the laws specified in the Platform Agreement, and any disputes
+will be resolved as provided therein. This license (together with the Platform Agreement)
+is the entire agreement concerning the Software's licensing. You may not assign this
+license except as permitted under the Platform Agreement. If any provision is
+unenforceable, it will be modified to the minimum extent necessary to make it enforceable.
+All rights not expressly granted are reserved. No implied licenses are granted.
+
+PyTorch Image Models (timm) PE-Core-T
+-------------------------------------
+
+The native PE-Core-T trunk projects the EVA/AttentionRope implementation in
+timm 1.0.27. Copyright Ross Wightman and contributors, Apache License 2.0.
+EVA and EVA02 model contributions retain Copyright (c) 2022 and 2023
+BAAI-Vision; the timm modifications retain Copyright 2023 Ross Wightman.
+Source: https://github.com/huggingface/pytorch-image-models/tree/v1.0.27
+The packaged Apache-2.0 license is retained in LICENSE.
+
+Pretrained base encoder assets
+-------------------------------
+
+DINOv2 Small and Base weights: Copyright (c) Meta Platforms, Inc. and
+affiliates. Released under the Apache License, Version 2.0.
+Sources: https://huggingface.co/facebook/dinov2-small
+         https://huggingface.co/facebook/dinov2-base
+         https://github.com/facebookresearch/dinov2
+
+PE-Core-T vision weights: Copyright (c) Meta Platforms, Inc. and affiliates.
+The Perception Encoder checkpoints are released under the Apache License,
+Version 2.0. The acquired vision-only safetensors conversion is published by
+timm (Ross Wightman and contributors), also marked Apache-2.0.
+Sources: https://huggingface.co/timm/vit_pe_core_tiny_patch16_384.fb
+         https://huggingface.co/facebook/PE-Core-T16-384
+         https://github.com/facebookresearch/perception_models/tree/main/apps/pe
+
+The canonical immutable source identities and integrity pins are maintained in
+src/backend/models/rfdetr/contract/encoder_pretraining.h. The Apache-2.0 license
+is retained in LICENSE. Base encoder attribution does not replace the RF-DETR,
+RF-DETR+, or timm implementation notices above.

@@ -1,0 +1,20 @@
+<use component="OperationProgress" from="../components/OperationProgress.studio.html" />
+<use component="Card" from="../components/Card.studio.html" />
+<bindings>
+  page settings: ExportDraft
+  prop progress: Progress
+  derive frame = id("export.card.formats")
+</bindings>
+<template>
+  <Card symbol={Icon.Folder} frame={frame} title="Output formats">
+    <div class="field-list">
+      <div class="grid grid--pair-short">
+        <input type="checkbox" class="control toggle" label="ONNX" id="export.format.onnx"
+               bind={settings.workflows.export_state.export_onnx} cadence="debounced" />
+        <input type="checkbox" class="control toggle" label="TensorRT" id="export.format.tensorrt"
+               bind={settings.workflows.export_state.build_tensorrt} cadence="debounced" />
+      </div>
+      <OperationProgress frame={frame} report={progress} />
+    </div>
+  </Card>
+</template>

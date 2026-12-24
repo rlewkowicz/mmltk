@@ -1,0 +1,14 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page source: PredictionSource
+  prop kind: SourceKind
+  prop field: U64
+  prop path: Text
+  prop label: Text
+</bindings>
+<template>
+  <LabeledField label={label}>
+    <input type="text" id={debug(field)} value={path} placeholder={label}
+           disabled={!source.editable} on:change={source.path(typed(SourceKind, kind), $event)} class="control" />
+  </LabeledField>
+</template>

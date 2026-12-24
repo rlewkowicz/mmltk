@@ -1,0 +1,186 @@
+@theme light {
+  $ink: #19283c;
+  $secondary: #526278;
+  $panel: #ffffff;
+  $hover: #e9edf4;
+  $pressed: #dbe2ee;
+  $tint: #e3edff;
+  $edge: #d7dee6;
+  $primary: #144fc7;
+  $disabled: #6e798b;
+  $ground: #e9edf3;
+  $well: #f6f8fb;
+  $raised: #f5f7fb;
+  $disabled-panel: #eef1f6;
+  $hover-edge: #8593a3;
+  $strong: #b9c4d0;
+  $selected-edge: #8eb0f6;
+  $action: #096747;
+  $action-hover: #075a3d;
+  $action-pressed: #064b33;
+  $on-action: #ffffff;
+  $danger: #b22d3b;
+  $success: #086445;
+  $viewport: #e9edf3;
+  $plot-surface: $panel;
+  $plot-loss: #2055d0;
+  $plot-ap: #007c74;
+  $plot-recall: #ad5618;
+  $plot-rate: #7a44b6;
+}
+@theme dark {
+  $ink: #f3f4fa;
+  $secondary: #adb2c0;
+  $panel: #202126;
+  $hover: #343741;
+  $pressed: #3a3d49;
+  $tint: #383654;
+  $edge: #373940;
+  $primary: #b1abff;
+  $disabled: #878c99;
+  $ground: #15161a;
+  $well: #191a20;
+  $raised: #292b32;
+  $disabled-panel: #25262d;
+  $hover-edge: #73798a;
+  $strong: #51555f;
+  $selected-edge: #656291;
+  $action: #66d5a8;
+  $action-hover: #7be5b9;
+  $action-pressed: #54c59a;
+  $on-action: #0c2a20;
+  $danger: #b43146;
+  $success: #78e1b8;
+  $viewport: #101115;
+  $plot-surface: $panel;
+  $plot-loss: #a8a0ff;
+  $plot-ap: #55d3ba;
+  $plot-recall: #ffb269;
+  $plot-rate: #80c6ff;
+}
+
+$control-radius: 5px;
+$rail-width: 0px;
+$mast-padding: 14px;
+$mast-gap: 6px;
+$mast-height: 51px;
+$sidebar-portion: 19.4%;
+$sidebar-min: 225px;
+$sidebar-max: 332px;
+$inspector-min: 258px;
+$inspector-max: 464px;
+$inspector-portion: 22%;
+$drawer-width: 0px;
+$command-height: 0px;
+$pane-gap: 1px;
+$work-padding: 10px;
+$strip-height: 0px;
+$tile-inset: 6px;
+$caption-height: 24px;
+$caption-min: 128px;
+$lead-plot: 0%;
+$plot-columns: 2;
+$plot-min-width: 280px;
+$plot-min-height: 180px;
+$plot-gap: 1px;
+$route-font: 13px;
+$brand-size: 20px;
+
+@export $ink;
+@export $secondary;
+@export $panel;
+@export $hover;
+@export $pressed;
+@export $tint;
+@export $edge;
+@export $primary;
+@export $disabled;
+@export $ground;
+@export $well;
+@export $raised;
+@export $disabled-panel;
+@export $hover-edge;
+@export $strong;
+@export $selected-edge;
+@export $action;
+@export $action-hover;
+@export $action-pressed;
+@export $on-action;
+@export $danger;
+@export $success;
+@export $viewport;
+@export $plot-surface;
+@export $plot-loss;
+@export $plot-ap;
+@export $plot-recall;
+@export $plot-rate;
+@export $control-radius;
+@export $rail-width;
+@export $mast-padding;
+@export $mast-gap;
+@export $sidebar-portion;
+@export $sidebar-min;
+@export $sidebar-max;
+@export $inspector-min;
+@export $inspector-max;
+@export $inspector-portion;
+@export $drawer-width;
+@export $command-height;
+@export $pane-gap;
+@export $work-padding;
+@export $strip-height;
+@export $tile-inset;
+@export $caption-height;
+@export $caption-min;
+@export $lead-plot;
+@export $plot-columns;
+@export $plot-min-width;
+@export $plot-min-height;
+@export $plot-gap;
+@export $route-font;
+@export $brand-size;
+
+.layout-fill { width: 100%; height: 100%; box-sizing: border-box; }
+.layout-wide { width: 100%; box-sizing: border-box; }
+.layout-row { display: flex; box-sizing: border-box; }
+.layout-column { display: flex; flex-direction: column; box-sizing: border-box; }
+.layout-grow { flex: 1; min-width: 0; min-height: 0; }
+.layout-middle { align-items: center; }
+.layout-mast { height: $mast-height; background: $well; padding: 0 $mast-padding; gap: $mast-gap; flex-shrink: 0; }
+.layout-mast-line { height: $pane-gap; background: $edge; flex-shrink: 0; }
+.modal-layer { padding-left: $rail-width; }
+.header-space { height: $mast-height; margin-bottom: $pane-gap; }
+.layout-command {
+  min-height: $command-height;
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding-left: 18px;
+  gap: 12px;
+  background: $panel;
+}
+.layout-primary { min-width: 182px; max-width: 244px; flex-shrink: 0; }
+.layout-panels { background: $edge; gap: $pane-gap; }
+.plot-grid { background: $edge; }
+.plot { background: $plot-surface; }
+.layout-controls {
+  width: $sidebar-portion;
+  min-width: $sidebar-min;
+  max-width: $sidebar-max;
+  height: 100%;
+  background: $panel;
+  flex-shrink: 0;
+}
+.work { padding: $work-padding; }
+.work, .workflow-center, .workspace-notice { background: $ground; }
+.dock-row, .dock-stack { gap: $pane-gap; background: $edge; }
+.hairline { background: $edge; }
+.headings { background: $raised; }
+.segments { background: $well; border: 1px solid $edge; border-radius: $control-radius; }
+.property-row { display: grid; grid-template-columns: 1fr; align-items: center; gap: 3px 8px; }
+@container (min-width: 206px) {
+  .property-row { grid-template-columns: 1fr 1fr; }
+}
+.property-caption { font-size: 13px; }
+.action.segment:disabled { background: $disabled-panel; }
+.quiet:hover { background: $raised; }
+.quiet:selected, .quiet:selected:hover, .quiet:active { background: $tint; }

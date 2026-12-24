@@ -1,0 +1,36 @@
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use component="ClassLabel" from="../../components/ClassLabel.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page setup: AnnotationSetup
+</bindings>
+<template>
+  <if let="objects" value={setup.objects}>
+    <CardPanel symbol={Icon.Layers} title="Objects">
+      <div class="field-list">
+        <if let="selected" value={objects.selected}>
+          <span class="field__hint">Object {selected + 1} of {objects.count}</span>
+          <else><span class="field__hint">{objects.count} objects</span></else>
+        </if>
+        <div class="stack wide annotate-list list" id="annotation.objects.list">
+          <for each={objects} as="object" key={object.index}>
+            <button class="action quiet" id={id("annotation.object", object.index)} selected={object.selected}
+                    disabled={!setup.available} on:press={setup.object(typed(U16, object.index))}>
+              <ClassLabel name={object.ordinal + " · " + (object.category ?? "Unknown class") + " · " + match object.shape {
+                  AnnotationShape.Box => "Rectangle",
+                  AnnotationShape.Mask => "Mask",
+                  AnnotationShape.Spline => "Spline",
+                  AnnotationShape.Point => "Point",
+                  AnnotationShape.Skeleton => "Skeleton"
+                } + (object.enabled ? "" : " (hidden)")}
+                swatch={object.swatch} stretch={true} active={false} />
+            </button>
+          </for>
+        </div>
+      </div>
+    </CardPanel>
+  </if>
+</template>
+<style>
+  .list { gap: 3px; }
+</style>

@@ -1,0 +1,97 @@
+<use component="CalculatedField" from="../../components/CalculatedField.studio.html" />
+<use component="EffectiveBatch" from="../../components/EffectiveBatch.studio.html" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<use component="TrainWorkers" from="./TrainWorkers.studio.html" />
+<use component="Optimizer" from="./Optimizer.studio.html" />
+<use component="TrainingData" from="./TrainingData.studio.html" />
+<use component="TaskWeights" from="./TaskWeights.studio.html" />
+<use component="Supervision" from="./Supervision.studio.html" />
+<use component="ModelSoup" from="./ModelSoup.studio.html" />
+<bindings>
+  page train: TrainingForm
+  input settings: TrainDraft
+  derive locked = !train.editable
+</bindings>
+<template>
+  <CardPanel symbol={Icon.Adjust} title="Advanced training settings">
+    <div class="stack">
+      <CardSection title="Training batches and lanes" minor={false}>
+        <div class="field-list">
+          <TrainWorkers train={train} settings={settings} locked={locked} />
+          <div class="wide" id="train.advanced.training_fields">
+            <div class="grid grid--four-wide">
+              <if let="rank" value={train.rank}>
+                <CalculatedField frame="train.rank_batch"
+                                 label={rank.admitted ? "Admitted batch / worker" : "Starting batch / worker"}
+                                 value={rank.lower == rank.upper ? debug(rank.lower) : rank.lower + "–" + rank.upper} />
+                <else>
+                  <CalculatedField frame="train.rank_batch" label="Starting batch / worker" value="Updating" />
+                </else>
+              </if>
+              <EffectiveBatch feature={FeatureId.Train} facts={train.execution} />
+              <LabeledField label="Logical training lanes">
+                <input type="number" value-type="I32" value={train.request.lanes} disabled={locked}
+                       constraint={fieldConstraint(settings.workflows.train.request.lanes)}
+                       on:change={train.lanes($event)} class="control" />
+              </LabeledField>
+              <if let="execution" value={train.execution}>
+                <CalculatedField frame="train.aggregate_batch" label="Images / session round"
+                                 value={debug(execution.aggregateroundimages)} />
+                <else>
+                  <CalculatedField frame="train.aggregate_batch" label="Images / session round" value="Updating" />
+                </else>
+              </if>
+            </div>
+          </div>
+          <span class="field__hint">Global batch is split across the selected GPUs for each microbatch. Every model uses all selected GPUs; lanes do not select GPUs.</span>
+          <span class="field__hint">{train.request.laneconfiguration.mode == TrainLaneMode.SharedGradients ?
+            "One model: effective batch per update = global batch × training lanes × gradient accumulation." :
+            "One model per lane: effective batch per model update = global batch × gradient accumulation. A session round includes every model."}</span>
+        </div>
+      </CardSection>
+      <hr class="rule rule--section" />
+      <CardSection title="Validation during training" minor={false}>
+        <div class="field-list">
+          <div class="grid grid--six">
+            <NumberField label="Batch / validation lane" value={settings.workflows.train.request.val_batch_size}
+                         disabled={locked} />
+            <NumberField label="Validation lanes" value={settings.workflows.train.request.validation_lanes}
+                         disabled={locked} />
+            <EffectiveBatch feature={FeatureId.Train} validation={true} facts={train.validation} />
+          </div>
+          <span class="field__hint">Validation runs on the primary training GPU. A batch of 0 uses the global training batch size.</span>
+        </div>
+      </CardSection>
+      <hr class="rule rule--section" />
+      <button class="action disclosure" id="train.recipe.options" selected={train.open}
+              on:press={train.showRecipe(typed(Bool, !train.open))}>
+        <span>Model recipe and optimizer</span><img src={Icon.Disclosure(train.open)} alt="" />
+      </button>
+      <div id="train.recipe.fields" reveal={train.open}>
+        <Optimizer train={train} settings={settings} locked={locked} />
+      </div>
+      <hr class="rule rule--section" />
+      <CardSection title="Precision and encoder" minor={false}>
+        <div class="grid grid--trio-wide">
+          <input type="checkbox" class="control toggle" id="train.ema" label="Exponential moving average"
+                 bind={settings.workflows.train.request.use_ema} disabled={locked} cadence="debounced" />
+          <input type="checkbox" class="control toggle" label="Freeze encoder"
+                 bind={settings.workflows.train.request.freeze_encoder} disabled={locked} cadence="debounced" />
+          <NumberField label="Unfreeze encoder: final epochs" disabled={locked}
+                       value={settings.workflows.train.request.unfreeze_encoder_last_epochs} />
+        </div>
+      </CardSection>
+      <hr class="rule rule--section" />
+      <TrainingData train={train} settings={settings} locked={locked} />
+      <hr class="rule rule--section" />
+      <TaskWeights train={train} />
+      <hr class="rule rule--section" />
+      <Supervision train={train} settings={settings} locked={locked} />
+      <hr class="rule rule--section" />
+      <ModelSoup train={train} />
+    </div>
+  </CardPanel>
+</template>

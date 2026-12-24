@@ -1,0 +1,47 @@
+<use component="BenchmarkValidation" from="./BenchmarkValidation.studio.html" />
+<bindings>
+  page data: DatasetControls
+  derive train = data.train
+</bindings>
+<template>
+  <div class="site stack">
+    <input type="checkbox" id="train.dataset.benchmark_override" class="control benchmark"
+           label="Compile Benchmark Dataset Override" checked={train.compilebenchmarkdatasetoverride}
+           disabled={!data.editable} on:change={data.benchmark($event)} />
+    <div id="train.dataset.benchmark_choices" reveal={train.compilebenchmarkdatasetoverride}>
+      <div class="stack choices">
+        <div class="field-list">
+          <input type="radio" id="train.dataset.benchmark.custom" label="Coco custom"
+                 checked={train.benchmarkselection.dataset == BenchmarkDatasetVariant.CocoCustom} disabled={!data.selectable}
+                 on:press={data.dataset(BenchmarkDatasetVariant.CocoCustom)} class="control" />
+          <input type="radio" id="train.dataset.benchmark.coconut" label="Coconut"
+                 checked={train.benchmarkselection.dataset == BenchmarkDatasetVariant.Coconut} disabled={!data.selectable}
+                 on:press={data.dataset(BenchmarkDatasetVariant.Coconut)} class="control" />
+        </div>
+        <div id="train.dataset.coconut_options" reveal={train.benchmarkselection.dataset == BenchmarkDatasetVariant.Coconut}>
+          <div class="field-list coconut">
+            <input type="checkbox" id="train.dataset.coconut.recover_dropped_masks" class="control field__hint"
+                   label="Recover dropped masks from original annotations" checked={train.benchmarkselection.recoverdroppedmasks}
+                   disabled={!data.selectable} on:change={data.recover($event)} />
+            <BenchmarkValidation data={data} frame="train.dataset.validation.coconut"
+                option={CoconutValidation.Coconut} label="Coconut validation"
+                detail="COCO val2017 and Objects365 validation with Coconut annotations." />
+            <BenchmarkValidation data={data} frame="train.dataset.validation.stock"
+                option={CoconutValidation.Stock} label="Stock validation"
+                detail="COCO val2017 with stock instance annotations." />
+            <BenchmarkValidation data={data} frame="train.dataset.validation.coconut_stock"
+                option={CoconutValidation.CoconutStock} label="Coconut stock"
+                detail="COCO val2017 with Coconut enhanced annotations." />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  @theme light { $benchmark: #8a2be2; }
+  @theme dark { $benchmark: #c5a0ed; }
+  .benchmark { color: $benchmark; }
+  .choices { padding-top: $field-gap; }
+  .coconut { padding-left: 16px; padding-top: $field-gap; }
+</style>

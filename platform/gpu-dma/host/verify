@@ -1,0 +1,400 @@
+#!/usr/bin/python3 -I
+def package(active=True):
+    manifest = package_integrity()
+    require("deployment.json" in manifest["files"], "missing GPU deployment identity")
+    verify_gpu_targets(manifest)
+    operative(active)
+    return manifest
+
+
+def verify_files():
+    manifest = package()
+    installed = read_receipt("install")
+    require(installed["stock"] == stock(), "stock selection or boot artifacts changed")
+    started = read_receipt("install-started")
+    for name in started["paths"]:
+        require(fingerprint(Path(name)) == started["owned"][name], "changed installed path " + name)
+    for name, expected in installed["files"].items():
+        require(digest(Path(name)) == expected, "boot file changed: " + name)
+    if unlock := manifest.get("unlock"):
+        verify_installed_module(manifest["release"], "gpu_unlock", unlock)
+    # Installed modules are all part of the enrolled, immutable module tree.
+    # Loading an optional producer has a separate route-specific receipt.
+    for name, module in manifest["modules"].items():
+        verify_installed_module(manifest["release"], name, module)
+    producers = json.loads((PREFIX / "sources.lock.json").read_text())["producers"]
+    require(manifest["producers"].keys() == producers.keys(), "producer inventory changed")
+    require(not (producers.keys() & manifest["modules"].keys()), "producer aliases exporter")
+    for name, module in manifest["producers"].items():
+        verify_installed_module(manifest["release"], name, module)
+        require(module["uapi"] == manifest["files"][producers[name]["uapi"]] and module["abi"] == producers[name]["abi"], "producer UAPI changed")
+    return manifest
+
+
+def inspection(checked):
+    trial = trial_boot()
+    installed = (BASE / "install.json").exists()
+    installation = read_receipt("install") if installed else {}
+    pending = read_receipt("trial-pending") if (BASE / "trial-pending.json").exists() else {}
+    closed = bool(pending and (BASE / "closed.json").exists() and
+                  read_receipt("closed")["nonce"] == pending["nonce"])
+    if pending and pending["timestamp"] >= installation.get("timestamp", ""):
+        restored = closed
+    else:
+        restored = bool(installed and (BASE / "restore.json").exists() and
+                        read_receipt("restore")["timestamp"] > installation["timestamp"])
+    armed = False
+    verified = False
+    if checked:
+        if (BASE / "install-started.json").exists() and not installed:
+            raise RuntimeError("partial installation, inspect the enrolled package before retrying")
+        if installed:
+            verify_files()
+        else:
+            package()
+        if ARMING.exists() or CHECKING.exists():
+            raise RuntimeError("unfinished operation, reconcile the DMA boot or restore stock")
+        if trial and UBUNTU:
+            require(not selection().get("next_entry"), "unexpected next-boot selection")
+        if not trial:
+            armed = selection().get("saved_entry" if UBUNTU else "next_entry") == TRIAL
+            if armed:
+                armed_trial = read_receipt("trial")
+                require(installed and pending.get("boot") == BOOT == armed_trial["boot"] and
+                        pending["nonce"] == armed_trial["nonce"] and
+                        pending["stock"] == installation["stock"] == armed_trial["stock"] == stock() and
+                        not closed, "unowned DMA selection")
+                restored = False
+            preflight(armed)
+        if (LIVE / "verified.json").exists():
+            live = json.loads((LIVE / "verified.json").read_text())
+            active = read_receipt("active")
+            require(trial and active["boot"] == BOOT == live["boot"] and
+                    active["nonce"] == live["trial"] == read_receipt("trial")["nonce"] and
+                    live == read_receipt("verify") and
+                    (not (BASE / "closed.json").exists() or read_receipt("closed")["nonce"] != live["trial"]),
+                    "stale live verification")
+            verified = True
+    return dict(enrolled=True, trial=trial, installed=installed, package_checked=checked,
+                verified=verified, qualified=False, armed=armed, restored=bool(restored),
+                reboot_required=bool(restored if trial else installed and not restored),
+                application_enrolled=bool(read_receipt("enrolling").get("application")))
+
+
+def verify_gpu_targets(manifest, pci_root=Path("/sys/bus/pci/devices"), gpu_root=Path("/proc/driver/nvidia/gpus"), *, prefix=None):
+    prefix = PREFIX if prefix is None else prefix
+    binding = (prefix / "deployment.json").read_bytes()
+    require(hashlib.sha256(binding).hexdigest() == manifest["sources"]["deployment"] == manifest["files"]["deployment.json"],
+            "changed GPU deployment identity")
+    selected = json.loads(binding)
+    require(selected["platform"] == OS_RELEASE.get("ID") and not (UBUNTU and "stock" in manifest),
+            "DMA deployment targets another platform")
+    expected = selected["devices"]
+    targets = manifest["driver"]["pci"]
+    require(targets and targets == sorted(expected) == sorted(path.name for path in gpu_root.iterdir() if path.is_dir()),
+            "changed NVIDIA GPU inventory")
+    devices = {}
+    for target in targets:
+        require(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", target), "invalid GPU PCI address")
+        pci = pci_root / target
+        require(pci.is_dir() and (pci / "vendor").read_text().strip() == "0x10de" and
+                (pci / "device").read_text().strip() == expected[target]["device"] and
+                int((pci / "class").read_text().strip(), 16) >> 16 == 3,
+                "GPU topology changed; package target is not an NVIDIA GPU: " + target)
+        information = gpu_root / target / "information"
+        require(information.is_file(), "NVIDIA driver does not own package GPU target: " + target)
+        match = re.search(r"GPU UUID:\s+(GPU-[0-9a-f-]+)", information.read_text())
+        require(match and match[1] == expected[target]["uuid"] and match[1] not in devices.values(),
+                "changed or ambiguous physical GPU identity: " + target)
+        devices[target] = match[1]
+    policy = json.loads((prefix / "gpu-unlock.lock.json").read_text())["sources"]["gpu-unlock-ada"]
+    matched = expected.get(policy["pci"], {}).get("device") == policy["device"]
+    require(("unlock" in manifest) == matched, "GPU unlock policy changed")
+    if matched:
+        require(all(manifest["unlock"][key] == policy[key] for key in ("pci", "device", "version", "parameter")),
+                "GPU unlock target changed")
+    else:
+        require(not any(name.startswith("unlock-firmware/") or name.endswith("/gpu_unlock.ko") for name in manifest["files"]),
+                "unselected GPU unlock artifacts")
+    return devices
+
+
+def verify_installed_module(release, name, module):
+    path = Path(run("modinfo", "-k", release, "-n", name))
+    require(digest(path) == module["sha256"], "unexpected installed module " + name)
+    require(run("modinfo", "-F", "signer", path) == module["signer"], "module signature changed")
+    require(run("modinfo", "-F", "vermagic", path) == module["vermagic"], "module vermagic changed")
+    if "abi" in module:
+        require(run("modinfo", "-F", "version", path) == str(module["abi"]), "installed producer ABI changed")
+
+
+def verified_producer(name, module, sys_modules=Path("/sys/module"), activate=False):
+    directory = sys_modules / name
+    if not directory.is_dir():
+        if not activate:
+            return None
+        run("modprobe", "--ignore-install", name)
+    try:
+        require(digest(directory / "notes/.note.gnu.build-id") == module["note"], "producer changed")
+        require((directory / "version").read_text().strip() == str(module["abi"]), "producer ABI changed")
+        require("E" not in (directory / "taint").read_text(), "unsigned producer")
+        return module
+    except (RuntimeError, OSError):
+        if activate:
+            raise
+        return None
+
+
+def health():
+    require(run("systemctl", "is-active", "display-manager") == "active", "desktop failed to return")
+    require(not int(Path("/proc/sys/kernel/tainted").read_text()) & ((1 << 7) | (1 << 9)), "kernel Oops or warning")
+
+
+def current_trial():
+    trial = read_receipt("trial")
+    persistent = (BASE / "default.json").exists()
+    require(not selection().get("next_entry"), "unexpected next-boot selection")
+    require(trial_boot() and (persistent or trial["boot"] != BOOT) and trial["stock"] == stock() and
+            trial["nonce"] == read_receipt("trial-pending")["nonce"] and not ARMING.exists(), "unacknowledged DMA activation")
+    if (BASE / "closed.json").exists():
+        require(read_receipt("closed")["nonce"] != trial["nonce"], "closed DMA activation")
+    if persistent:
+        default = read_receipt("default")
+        require(default["nonce"] == trial["nonce"] and default["entry"] == fingerprint(TRIAL_ENTRY) and
+                selection().get("saved_entry") == TRIAL, "persistent boot selection changed")
+    if (BASE / "active.json").exists():
+        active = read_receipt("active")
+        if active["nonce"] == trial["nonce"]:
+            if active["boot"] == BOOT:
+                return trial
+            require(persistent, "stale DMA activation")
+            revoke()
+    if not persistent:
+        require(run("journalctl", "--list-boots", "--no-pager", "-n", "2").splitlines()[-2].split()[1] ==
+                trial["boot"].replace("-", ""), "not the next boot")
+    receipt("active", nonce=trial["nonce"])
+    return trial
+
+
+def verified_trial():
+    trial = current_trial()
+    verified = read_receipt("verify")
+    require(verified["boot"] == BOOT and verified["trial"] == trial["nonce"] and
+            json.loads((LIVE / "verified.json").read_text()) == verified, "incomplete verification")
+    return trial["nonce"]
+
+
+def baseline(manifest, notes, unlock):
+    require(notes == manifest["files"]["kernel.notes"], "running kernel build differs")
+    require(unlock == bool(manifest.get("unlock")), "GPU unlock boot differs from selected package")
+
+
+def verify_boot(manifest):
+    require(trial_boot(boot_identity(manifest)) and os.uname().release == manifest["release"], "reboot into the reviewed DMA kernel first")
+    require(not selection().get("next_entry"), "nonstock next entry")
+    words = Path("/proc/cmdline").read_text().split()
+    require([word for word in words if word.startswith("mitigations=")] == ["mitigations=off"],
+            "DMA mitigation selection changed")
+    if UBUNTU:
+        kernel = boot_files(manifest["release"])[0]
+        require(words == ["BOOT_IMAGE=/boot/" + kernel.name, *trial_options(stock(), manifest).split()],
+                "Ubuntu DMA command line changed")
+        for path in (Path("/sys/class/iommu"), Path("/sys/kernel/iommu_groups")):
+            require(not path.exists() or not any(path.iterdir()), "disable the IOMMU in firmware before Ubuntu DMA verification")
+    notes = digest(Path("/sys/kernel/notes"))
+    unlock = Path("/sys/module/gpu_unlock").exists() or any(
+        word.startswith(("gpu_unlock.", "gpu-unlock.")) for word in words)
+    baseline(manifest, notes, unlock)
+    if unlock:
+        expected = manifest["unlock"]
+        directory = Path("/sys/module/gpu_unlock")
+        arguments = [word for word in words if word.startswith(("gpu_unlock.", "gpu-unlock."))]
+        require(sorted(arguments) == sorted(["gpu_unlock.targets=" + expected["pci"], "gpu_unlock." + expected["parameter"] + "=1"]),
+                "GPU unlock arguments changed")
+        require(digest(directory / "notes/.note.gnu.build-id") == expected["note"] and
+                (directory / "version").read_text().strip() == expected["version"] and
+                "E" not in (directory / "taint").read_text(), "loaded GPU unlock module differs")
+        require((directory / "parameters/targets").read_text().strip() == expected["pci"] and
+                (directory / "parameters" / expected["parameter"]).read_text().strip() == "Y", "GPU unlock target not selected")
+        marker = re.escape(expected["pci"]) + r": gpu_unlock: unlocked$"
+        result = run("journalctl", "--boot=" + BOOT.replace("-", ""), "--dmesg", "--no-pager", "--quiet", "--output=cat", "--grep=" + marker)
+        require(re.search(marker, result, re.MULTILINE), "GPU unlock did not complete for " + expected["pci"])
+    for name, module in manifest["modules"].items():
+        directory = Path("/sys/module") / name
+        if name == "nvidia_uvm" and not directory.is_dir():
+            # CUDA loads UVM on demand; the desktop can boot successfully
+            # before any CUDA client has started. Runtime proof still needs it.
+            continue
+        require(digest(directory / "notes/.note.gnu.build-id") == module["note"], "loaded module mismatch: " + name)
+        require((directory / "version").read_text().strip() == manifest["driver"]["version"], "wrong live driver")
+        require("E" not in (directory / "taint").read_text(), "unsigned module " + name)
+    require(run("systemctl", "is-active", "display-manager") == "active", "desktop failed to return")
+    require(not int(Path("/proc/sys/kernel/tainted").read_text()) & ((1 << 7) | (1 << 9)), "kernel Oops or warning")
+    # A lost GPU need not taint Linux or stop an independently driven desktop.
+    # This administrative check reads one bounded journal result, without GPU
+    # calls or a runtime polling worker. The boot header distinguishes a clean
+    # journal from missing evidence; a recorded fatal GPU fault requires reboot.
+    targets = "|".join(re.escape(pci.rsplit(".", 1)[0]) for pci in manifest["driver"]["pci"])
+    failure = rf"NVRM: Xid \(PCI:(?:{targets})(?:\.[0-7])?\): (?:79|154),"
+    message = run("journalctl", "--boot=" + BOOT.replace("-", ""), "--dmesg", "--no-pager", "--quiet", "--output=cat", "--lines=1",
+                  "--grep=^Linux version|" + failure)
+    require(bool(message.strip()), "kernel GPU health evidence is unavailable")
+    require(not re.search(failure, message), "kernel GPU failure recorded: " + message[:512])
+    return notes
+
+
+def verify(previous=None):
+    if previous is None:
+        revoke()
+    manifest = verify_files()
+    notes = verify_boot(manifest)
+    require(Path("/sys/module/nvidia_uvm").is_dir(), "CUDA UVM module is not loaded")
+    trial = current_trial()
+    unlock = bool(manifest.get("unlock"))
+    parameters = Path("/sys/module/nvidia_drm/parameters")
+    require((parameters / "peer_vidmem_dmabuf").read_text().strip() == "Y", "exporter inactive")
+    targets = manifest["driver"]["pci"]
+    require((parameters / "peer_vidmem_target").read_text().strip().split(",") == targets, "exporter allowlist mismatch")
+    devices = {}
+    for target, gpu_uuid in verify_gpu_targets(manifest).items():
+        pci = Path("/sys/bus/pci/devices") / target
+        resource = (pci / "resource").read_text().splitlines()[1].split()
+        first, last = (int(value, 16) for value in resource[:2])
+        require(first and last > first, "missing PCI BAR1")
+        group = pci / "iommu_group"
+        domain = (group / "type").read_text().strip() if group.exists() else "none"
+        require(domain == "none" if UBUNTU else domain in ("identity", "none"), "unverified translated IOMMU path")
+        devices[target] = {"uuid": gpu_uuid, "bar_start": first, "bar_bytes": last - first + 1, "domain": domain}
+    lock = json.loads((PREFIX / "sources.lock.json").read_text())
+    # Explicit verification activates the already checked producer modules.
+    # Capture revalidation only observes them and cannot repair a lost route.
+    producers = {name: module for name, module in manifest["producers"].items()
+                 if verified_producer(name, module, activate=previous is None)}
+    health()
+    result = prepare_receipt("verify", producers=producers, file_uapi=manifest["files"]["io_uring.h"], trial=trial["nonce"], desktop=True, devices=devices,
+                    kernel=manifest["release"], kernel_notes=notes, selection=manifest["selection"], unlock=unlock, modules=manifest["modules"], driver=manifest["driver"]["version"],
+                    uapi=lock["input_sha256"]["platform/gpu-dma/uapi/nv_drm_common_ioctl.h"],
+                    donor=lock["input_sha256"]["docker/nvidia-payload.json"], watchdog_reset_observed=False)
+
+
+    if previous is not None:
+        # Only the timestamp may differ.
+        for key in result.keys() - {"timestamp"}:
+            require(result[key] == previous[key], "live verification changed: " + key)
+    return result
+
+
+def application_identity(pid, live):
+    reviewed = read_receipt("enrolling").get("application", "")
+    require(re.fullmatch("[a-f0-9]{64}", reviewed), "enroll the reviewed native browser host first")
+    process = Path("/proc") / str(pid)
+    binary = process / "exe"
+    require(binary.samefile(process / "root/opt/mmltk/bin/mmltk-browser-host") and digest(binary) == reviewed,
+            "running application differs from the reviewed stage")
+    payload = process / "root/usr/share/mmltk/nvidia-payload.json"
+    info = payload.lstat()
+    require(stat.S_ISREG(info.st_mode) and not info.st_uid and not info.st_mode & 0o022 and info.st_size <= 64 << 20,
+            "untrusted application runtime inventory")
+    payload_bytes = payload.read_bytes()
+    inventory = json.loads(payload_bytes)
+    require(inventory["selection_sha256"] == live["donor"] and inventory["nccl"] == package()["nccl"],
+            "capture runtime selection changed")
+    artifacts = inventory["artifacts"]
+    selected = {}
+    for row in (process / "maps").read_text().splitlines():
+        fields = row.split(maxsplit=5)
+        if len(fields) != 6 or "x" not in fields[1] or not fields[5].startswith("/"):
+            continue
+        region, _, _, device, inode, path = fields
+        name = Path(path).name
+        if path not in artifacts and not name.startswith(("libtorch", "libc10", "libnccl.so", "libnvinfer", "libcudart.so")):
+            continue
+        require(path in artifacts and (not name.startswith("libnccl.so") or path == inventory["nccl"]["path"]),
+                "substituted application mapping")
+        if path in selected:
+            require(selected[path] == (device, inode), "ambiguous application mapping")
+            continue
+        # Hash the mapped object itself. Never open a caller-supplied pathname.
+        mapped = process / "map_files" / region
+        current = mapped.stat()
+        require(stat.S_ISREG(current.st_mode) and current.st_ino == int(inode) and
+                current.st_dev == os.makedev(*(int(part, 16) for part in device.split(":"))) and
+                digest(mapped) == artifacts[path], "loaded GPU payload changed")
+        selected[path] = (device, inode)
+    require(selected, "no mapped GPU runtime")
+    # Match the application's immutable complete-payload identity. Lazy loading
+    # may change the mapped subset, whose exact objects remain checked above.
+    runtime = hashlib.sha256(payload_bytes).hexdigest()
+    return reviewed, runtime
+
+
+def check_capture(request, evidence, pid):
+    require(request["session"] and not CHECKING.exists() and not ARMING.exists(), "capture verification unavailable")
+    trial = verified_trial()
+    live = read_receipt("verify")
+    verify(live)
+    application, runtime = application_identity(pid, live)
+    identity = evidence["identity"]
+    route = identity["route"]
+    require(route in ("Usb", "Desktop") and all(evidence[key] is True for key in
+            ("installed", "physical_transfer", "visible", "final_release", "exact_result", "all_consumers")) and
+            all(evidence[key] is False for key in ("fixture_only", "explicit_raw_authority")) and evidence["unlock_boot_verified"] is live["unlock"],
+            "capture lacks completed native consumers and release")
+    require(identity["package"] == IDENTITY and identity["boot"] == BOOT and identity["trial"] == trial and
+            identity["application"] == application and identity["runtime"] == runtime and
+            identity["graphics_session"] == request["session"] and identity["unlock"] is live["unlock"] and
+            live["selection"] == request["selection"], "capture session or installed identity changed")
+    pci = identity["pci"]
+    device = live["devices"][pci]
+    topology = "{}:{}:{}:{}".format(pci, device["bar_start"], device["bar_bytes"], device["domain"])
+    producer = live["driver"]
+    if route == "Usb":
+        module = live["producers"]["usb_vram"]
+        producer = module["note"] + "/" + module["uapi"]
+    require(identity["gpu_uuid"] == device["uuid"] and identity["topology"] == topology and
+            identity["producer"] == producer and all(0 < len(identity[key].encode()) <= 256 for key in
+            ("consumers", "negotiated_format")), "capture device, mode or physical producer changed")
+    require(route == request["route"], "capture route changed")
+    return capture_paths(route)[0]
+
+
+def complete_capture(connection, record, same_peer, intent, evidence, pid):
+    destination, marker = capture_paths(record["route"])
+
+    def recheck():
+        require(same_peer() and read_receipt(marker.stem) == intent and intent["nonce"] == record["nonce"] and
+                intent["boot"] == BOOT and intent["trial"] == evidence["identity"]["trial"] and
+                intent["pid"] == pid and intent["session"] == record["session"] and
+                check_capture(record, evidence, pid) == destination and same_peer(), "capture request changed before commit")
+
+    recheck()
+    proof = dict(nonce=intent["nonce"], evidence=evidence)
+    publish(destination, json.dumps(proof, separators=(",", ":")) + "\n")
+    connection.sendall(json.dumps(dict(record, ok=True, complete=True)).encode())
+    acknowledge(connection, record, same_peer)
+    recheck()
+    require(json.loads(destination.read_text()) == proof, "capture publication changed")
+    receipt("acknowledged", operation="capture", nonce=intent["nonce"], pid=pid, uid=intent["uid"],
+            route=record["route"], trial=intent["trial"])
+    import select
+    require(same_peer() and not select.select([connection], [], [], 0)[0], "capture peer disconnected before commit")
+    # Both the result and final delivery were acknowledged. This unlink
+    # is the only visibility transition, after durable publication.
+    marker.unlink()
+    try:
+        sync_parent(marker)
+    except OSError:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def confirm_result(connection, request, same_peer, result):
+    acknowledge(connection, request, same_peer)
+    if request["action"] == "verify":
+        intent = read_receipt("checking")
+        require(intent["operation"] == result["action"] == "verify" and
+                intent["nonce"] == request["nonce"] and intent["boot"] == result["boot"] == BOOT and
+                result["package"] == IDENTITY and intent["trial"] == result["trial"] == current_trial()["nonce"],
+                "verification request changed before commit")
+        commit_receipt(result)
+        publish(LIVE / "verified.json", json.dumps(result) + "\n")

@@ -1,0 +1,19 @@
+<use component="CalculatedField" from="./CalculatedField.studio.html" />
+<bindings>
+  prop feature: FeatureId
+  prop inline: Bool = false
+  prop validation: Bool = false
+  prop facts: BatchFacts
+  derive frame = id(debug(feature), validation, "effective_batch")
+  derive training = feature == FeatureId.Train && !validation
+  derive estimate = training ? "Effective batch / model update" : "Effective batch (pre-admission)"
+</bindings>
+<template>
+  <if let="execution" value={facts}>
+    <CalculatedField inline={inline} frame={frame} value={debug(execution.effectivebatchpermodel)}
+                     label={!training && execution.admittedcapacity > 0 ? "Effective batch (admitted)" : estimate} />
+    <else>
+      <CalculatedField inline={inline} frame={frame} label={estimate} value="Updating" />
+    </else>
+  </if>
+</template>

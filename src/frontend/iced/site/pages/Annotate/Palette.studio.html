@@ -1,0 +1,35 @@
+<use component="DrawingTool" from="./DrawingTool.studio.html" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page setup: AnnotationSetup
+</bindings>
+<template>
+  <CardPanel symbol={Icon.Route(FeatureId.Annotate)} title="Drawing tools">
+    <div class="control-list">
+      <div class="grid tools">
+        <for each={setup.tools} as="tool" key={tool.kind}>
+          <DrawingTool setup={setup} frame={tool.id} icon={tool.icon} kind={tool.kind}
+                       shortcut={tool.shortcut} enabled={tool.enabled} selected={tool.selected} />
+        </for>
+      </div>
+      <if let="state" value={setup.state}>
+        <span class="muted">{match state.editor.tool {
+          AnnotationTool.Select => "Click an object to select it. Drag its body or a visible handle. Click empty image space to deselect.",
+          AnnotationTool.Box => "Drag from one corner to the opposite corner to create a rectangle.",
+          AnnotationTool.MaskPaint => "Drag to paint a continuous circular stroke. Select an existing mask to extend it.",
+          AnnotationTool.MaskErase => "Drag to erase support from the selected mask.",
+          AnnotationTool.MaskFill => "Click an empty connected region to fill it in the selected mask.",
+          AnnotationTool.Spline => "Click to add knots. Select mode moves knots and handles. Deselect first to start another spline.",
+          AnnotationTool.Point => "Click to create a point. Use Select to move it.",
+          AnnotationTool.Skeleton => "Click to append connected joints. Use Select to reposition them.",
+          AnnotationTool.ColorSample => "Click the clean image to sample the selected mask's supported HSV color."
+        }}</span>
+        <else><span class="muted">Open an image to begin</span></else>
+      </if>
+    </div>
+  </CardPanel>
+</template>
+<style>
+  .tools { grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); }
+</style>

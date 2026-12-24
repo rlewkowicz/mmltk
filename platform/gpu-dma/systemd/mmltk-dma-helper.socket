@@ -1,0 +1,11 @@
+[Unit]
+Description=Local mmltk DMA package requests
+
+[Socket]
+ListenSequentialPacket=/run/mmltk-dma-helper.sock
+Accept=yes
+SocketMode=0666
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

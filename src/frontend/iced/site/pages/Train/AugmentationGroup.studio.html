@@ -1,0 +1,25 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  prop label: Text
+  prop disabled: Bool
+  prop probability: Field
+  prop minimum: Field
+  prop maximum: Field
+</bindings>
+<template>
+  <CardSection title={label} minor={true}>
+    <div class="grid grid--trio">
+      <NumberField label="Probability" value={probability} disabled={disabled} typedOnly={true} />
+      <LabeledField label="Minimum strength">
+        <input type="number" bind={minimum} disabled={disabled} max={maximum.value}
+               typed-only={true} cadence="debounced" class="control" />
+      </LabeledField>
+      <LabeledField label="Maximum strength">
+        <input type="number" bind={maximum} disabled={disabled} min={minimum.value}
+               typed-only={true} cadence="debounced" class="control" />
+      </LabeledField>
+    </div>
+  </CardSection>
+</template>

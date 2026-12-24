@@ -1,0 +1,16 @@
+<bindings>
+  slot model
+  prop provenance: OptionText
+  slot inputs
+  slot options
+  slot settings?
+</bindings>
+<template>
+  <div class="site dock-stack">
+    <slot name="model" />
+    <if let="source" value={provenance}><div class="card-content"><span class="muted selectable">{source}</span></div></if>
+    <slot name="inputs" />
+    <slot name="options" />
+    <slot name="settings" />
+  </div>
+</template>

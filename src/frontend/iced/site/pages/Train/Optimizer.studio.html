@@ -1,0 +1,144 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page train: TrainingForm
+  input settings: TrainDraft
+  prop locked: Bool
+  derive global = train.modelId == none
+</bindings>
+<template>
+  <div class="site stack">
+    <CardSection title="Optimizer settings" minor={false}>
+      <div class="panel-list">
+        <CardSection title="Recipe scope" minor={true}>
+          <div class="panel-list">
+            <div class="grid scopes">
+              <button class="action" id="train.recipe.global" selected={global}
+                      on:press={train.global}>Global defaults</button>
+              <for each={train.request.laneconfiguration.models} as="model" key={model.modelid}>
+                <button class="action" id={id("train.recipe.model", model.modelid)}
+                        selected={!global && (train.modelId ?? 0) == model.modelid}
+                        on:press={train.scope(typed(U64, model.modelid))}>Model {model.modelid}</button>
+              </for>
+            </div>
+            <span class="field__hint">New models copy the settled global recipe. Existing model recipes and overrides remain independent.</span>
+            <if let="model" value={train.model}>
+              <div class="grid grid--six">
+                <LabeledField label="Model seed">
+                  <input type="number" value-type="U64" constraint={train.seed} value={model.seed}
+                         disabled={locked} on:change={train.seedChanged($event)} class="control" />
+                </LabeledField>
+                <LabeledField label="Soup coefficient">
+                  <input type="number" value-type="F64" constraint={train.coefficient} value={model.coefficient}
+                         disabled={locked} on:change={train.coefficientChanged($event)} class="control" />
+                </LabeledField>
+              </div>
+            </if>
+          </div>
+        </CardSection>
+        <CardSection title={global ? "Global optimizer defaults" : "Model optimizer"} minor={true}>
+          <div class="field-list">
+            <div class="grid grid--trio">
+              <for each={train.optimizers} as="entry" key={entry.optimizer}>
+                <button class="action" id={id("train.recipe.optimizer", debug(entry.optimizer))}
+                        selected={train.recipe.optimizer == entry.optimizer} disabled={locked}
+                        on:press={train.recipe(TrainRecipeSettingsEdit.Optimizer(entry.optimizer))}>
+                  {match entry.optimizer {
+                    TrainOptimizerKind.AdamW => "AdamW",
+                    TrainOptimizerKind.Muon => "Muon",
+                    TrainOptimizerKind.SGD => "SGD"
+                  }}
+                </button>
+              </for>
+            </div>
+            <div class="grid grid--six">
+              <LabeledField label="Decoder learning rate">
+                <input type="number" value-type="F64" value={train.recipe.lr} disabled={locked}
+                       constraint={fieldConstraint(settings.workflows.train.request.recipe.lr)}
+                       on:change={train.recipe(TrainRecipeSettingsEdit.Lr($event))} class="control" />
+              </LabeledField>
+              <LabeledField label="Encoder learning rate">
+                <input type="number" value-type="F64" value={train.recipe.lrencoder} disabled={locked}
+                       constraint={fieldConstraint(settings.workflows.train.request.recipe.lr_encoder)}
+                       on:change={train.recipe(TrainRecipeSettingsEdit.LrEncoder($event))} class="control" />
+              </LabeledField>
+              <LabeledField label="Weight decay">
+                <input type="number" value-type="F64" value={train.recipe.weightdecay} disabled={locked}
+                       constraint={fieldConstraint(settings.workflows.train.request.recipe.weight_decay)}
+                       on:change={train.recipe(TrainRecipeSettingsEdit.WeightDecay($event))} class="control" />
+              </LabeledField>
+              <LabeledField label="Momentum">
+                <input type="number" value-type="F64" value={train.recipe.momentum} disabled={locked}
+                       constraint={fieldConstraint(settings.workflows.train.request.recipe.momentum)}
+                       on:change={train.recipe(TrainRecipeSettingsEdit.Momentum($event))} class="control" />
+              </LabeledField>
+            </div>
+            <input type="checkbox" id="train.recipe.nesterov" class="control toggle" label="Nesterov momentum"
+                   checked={train.recipe.nesterov} disabled={locked}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.Nesterov($event))} />
+            <button class="action" id="train.recipe.reset" disabled={locked}
+                    on:press={train.recipe(TrainRecipeSettingsEdit.Reset)}>Use optimizer defaults</button>
+          </div>
+        </CardSection>
+      </div>
+    </CardSection>
+    <hr class="rule rule--section" />
+    <CardSection title="Learning-rate schedule" minor={false}>
+      <div class="field-list">
+        <div class="grid grid--four">
+          <for each={train.schedulers} as="option" key={option.kind}>
+            <button class="action" id={id("train.recipe.scheduler", debug(option.kind))}
+                    selected={train.recipe.lrscheduler == option.kind} disabled={locked || !option.available}
+                    on:press={train.recipe(TrainRecipeSettingsEdit.LrScheduler(option.kind))}>
+              {match option.kind {
+                TrainLrSchedulerKind.Step => "Step",
+                TrainLrSchedulerKind.Cosine => "Cosine",
+                TrainLrSchedulerKind.UltralyticsLinear => "Ultralytics linear"
+              }}
+            </button>
+          </for>
+        </div>
+        <div class="grid grid--six">
+          <LabeledField label="Component LR factor">
+            <input type="number" value-type="F64" value={train.recipe.lrcomponentdecay} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.lr_component_decay)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.LrComponentDecay($event))} class="control" />
+          </LabeledField>
+          <LabeledField label="Encoder layer LR factor">
+            <input type="number" value-type="F64" value={train.recipe.encoderlayerdecay} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.encoder_layer_decay)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.EncoderLayerDecay($event))} class="control" />
+          </LabeledField>
+          <LabeledField label="Warmup epochs">
+            <input type="number" value-type="F64" value={train.recipe.warmupepochs} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.warmup_epochs)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.WarmupEpochs($event))} class="control" />
+          </LabeledField>
+          <LabeledField label="Warmup momentum">
+            <input type="number" value-type="F64" value={train.recipe.warmupmomentum} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.warmup_momentum)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.WarmupMomentum($event))} class="control" />
+          </LabeledField>
+          <LabeledField label="Minimum LR factor">
+            <input type="number" value-type="F64" value={train.recipe.lrminfactor} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.lr_min_factor)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.LrMinFactor($event))} class="control" />
+          </LabeledField>
+          <LabeledField label="LR drop epoch">
+            <input type="number" value-type="I32" value={train.recipe.lrdrop} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.lr_drop)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.LrDrop($event))} class="control" />
+          </LabeledField>
+          <LabeledField label="Bias warmup LR">
+            <input type="number" value-type="F64" value={train.recipe.warmupbiaslr} disabled={locked}
+                   constraint={fieldConstraint(settings.workflows.train.request.recipe.warmup_bias_lr)}
+                   on:change={train.recipe(TrainRecipeSettingsEdit.WarmupBiasLr($event))} class="control" />
+          </LabeledField>
+        </div>
+      </div>
+    </CardSection>
+  </div>
+</template>
+<style>
+  @container (min-width: 524px) { .scopes { grid-template-columns: 1fr 1fr 1fr 1fr 1fr; } }
+</style>

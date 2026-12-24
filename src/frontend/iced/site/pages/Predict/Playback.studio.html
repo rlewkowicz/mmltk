@@ -1,0 +1,12 @@
+<bindings>
+  page player: PredictionPlayback
+</bindings>
+<template>
+  <div class="site grid grid--pair-long">
+    <button class="action" id="predict.pause" disabled={!player.available}
+            on:press={player.pause(typed(Bool, !player.paused))}>
+      {player.paused ? "Resume video" : "Pause video"}
+    </button>
+    <button class="action" id="predict.stop" on:press={player.stop}>Stop prediction</button>
+  </div>
+</template>

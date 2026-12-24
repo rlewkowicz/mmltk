@@ -1,0 +1,14 @@
+<bindings>
+  prop width: F32
+  prop height: F32
+  prop plots: Bool
+  slot default
+</bindings>
+<template>
+  <div id="train.metrics.plot" width={width} height={height} class="site" class:plot-grid={plots}>
+    <slot />
+  </div>
+</template>
+<style>
+  .plot-grid { padding: 1px; }
+</style>

@@ -1,0 +1,28 @@
+<bindings>
+  global overlay: OverlayOptions
+  prop wrapped: Bool
+  prop base: Bool
+  prop skeletons: Bool
+  slot trailing?
+</bindings>
+<template>
+  <div class="site control-row" class:overlays--wrap={wrapped}>
+    <if test={base}>
+      <input type="checkbox" id={overlay.prefix + ".labels"} checked={overlay.labels} label="Labels"
+             disabled={!overlay.labelsEnabled} on:change={overlay.labels($event)} class="control overlay-option" />
+      <input type="checkbox" id={overlay.prefix + ".boxes"} checked={overlay.boxes} label="Boxes"
+             disabled={!overlay.editable} on:change={overlay.boxes($event)} class="control overlay-option" />
+      <input type="checkbox" id={overlay.prefix + ".masks"} checked={overlay.masks} label="Masks"
+             disabled={!overlay.editable} on:change={overlay.masks($event)} class="control overlay-option" />
+    </if>
+    <if test={skeletons}>
+      <input type="checkbox" id={overlay.prefix + ".keypoints"} checked={overlay.keypoints} label="Skeletons"
+             disabled={!overlay.editable} on:change={overlay.keypoints($event)} class="control overlay-option" />
+    </if>
+    <slot name="trailing" />
+  </div>
+</template>
+<style>
+  .overlay-option { font-size: 12px; box-size: 14px; gap: 4px; }
+  .overlays--wrap { flex-wrap: wrap; }
+</style>

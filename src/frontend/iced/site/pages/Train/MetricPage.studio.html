@@ -1,0 +1,54 @@
+<use component="MetricToolbar" from="./MetricToolbar.studio.html" />
+<use component="MetricOptions" from="./MetricOptions.studio.html" />
+<bindings>
+  page charts: ChartControls
+  prop width: F32
+  slot workspace
+</bindings>
+<template>
+  <div width={width} class="site control-list align-center">
+    <div class="control-list wide">
+      <MetricToolbar charts={charts} />
+      <MetricOptions charts={charts} />
+    </div>
+    <slot name="workspace" message="MetricMessage" on:message={charts.forward($event)} />
+    <if test={charts.paging}>
+      <div class="control-row align-center wrap">
+        <span class="field__hint">Chart pages</span>
+        <for each={charts.pages} as="page" key={page.index}>
+          <button class="action" id={id("train.metrics.page", page.index)}
+                  selected={page.active} on:press={charts.page(typed(Usize, page.index))}>{page.number}</button>
+        </for>
+      </div>
+    </if>
+    <if test={!empty(charts.readings)}>
+      <div class="panel-list wide readings" id="train.metrics.readings">
+        <h3 class="subheading">Latest readings</h3>
+        <div class="panel-row align-center headings">
+          <span class="muted grow">Chart</span>
+          <span class="series muted">Series</span>
+          <span class="number muted">Epoch</span>
+          <span class="number muted">Step</span>
+          <span class="number muted">Value</span>
+        </div>
+        <for each={charts.readings} as="row" key={row.index}>
+          <div class="panel-row align-center reading">
+            <span class="muted grow">{row.chart}</span>
+            <span class="series selectable">{row.series}</span>
+            <span class="number selectable">{fixed(row.epoch, 2)}</span>
+            <span class="number selectable">{row.step}</span>
+            <span class="number selectable result truncate" title={debug(row.value)}>{row.value}</span>
+          </div>
+        </for>
+      </div>
+    </if>
+  </div>
+</template>
+<style>
+  .readings { padding: 10px 0; font-size: 13px; }
+  .headings { padding: 8px; }
+  .reading { padding: 4px 8px; }
+  .series { flex: 2; }
+  .number { width: 84px; text-align: right; font-family: mono; font-size: 12px; }
+  .result { color: primary; }
+</style>

@@ -1,0 +1,55 @@
+<use component="OperationProgress" from="../components/OperationProgress.studio.html" />
+<use component="Card" from="../components/Card.studio.html" />
+<use component="SourcePath" from="./Predict/SourcePath.studio.html" />
+<bindings>
+  page source: PredictionSource
+  prop progress: Progress
+  derive frame = id("predict.card.inputs")
+</bindings>
+<template>
+  <Card symbol={Icon.Folder} frame={frame} title="Source">
+    <div class="field-list">
+      <div class="grid segments grid--choices">
+        <for each={source.kinds} as="choice" key={choice.kind}>
+          <button class="action quiet segment" selected={choice.active} disabled={!source.editable}
+                  id={match choice.kind {
+                    SourceKind.CompiledDataset => "predict.source.compiled",
+                    SourceKind.SingleImage => "predict.source.image",
+                    SourceKind.VideoFile => "predict.source.video",
+                    SourceKind.ImageFolder => "predict.source.folder",
+                    SourceKind.VideoStream => "predict.source.stream"
+                  }}
+                  on:press={source.choose(typed(SourceKind, choice.kind))}>
+            {match choice.kind {
+              SourceKind.CompiledDataset => "Dataset",
+              SourceKind.SingleImage => "Image",
+              SourceKind.VideoFile => "Video",
+              SourceKind.ImageFolder => "Folder",
+              SourceKind.VideoStream => "Stream"
+            }}
+          </button>
+        </for>
+      </div>
+      <if let="active" value={source.active}>
+        <div key={active.id} class="field-list">
+          <SourcePath source={source} kind={active.kind} field={active.id} path={active.value}
+                      label={match active.kind {
+                        SourceKind.CompiledDataset => "Compiled dataset",
+                        SourceKind.SingleImage => "Image file",
+                        SourceKind.VideoFile => "Video file",
+                        SourceKind.ImageFolder => "Image directory",
+                        SourceKind.VideoStream => "Video stream"
+                      }} />
+          <if let="title" value={active.title}>
+            <button class="action" id={id("dialog", active.id)} disabled={!active.available}
+                    on:press={source.browse(typed(U64, active.id))}>{title}</button>
+          </if>
+        </div>
+      </if>
+      <if test={source.unsupported}>
+        <span class="field__hint">Select a supported prediction source</span>
+      </if>
+      <OperationProgress frame={frame} report={progress} />
+    </div>
+  </Card>
+</template>

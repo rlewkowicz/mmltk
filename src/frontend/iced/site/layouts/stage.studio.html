@@ -1,0 +1,12 @@
+<template name="workspace">
+  <div class="layout-column layout-fill layout-panels">
+    <div class="layout-command layout-row layout-middle layout-wide">
+      <slot name="context" />
+      <div class="layout-primary"><slot name="primary" /></div>
+    </div>
+    <div class="stage-workspace layout-wide layout-grow">
+      <div class="layout-row layout-fill"><slot name="content" /></div>
+      <div class="stage-layer layout-column"><slot name="setup" /></div>
+    </div>
+  </div>
+</template>

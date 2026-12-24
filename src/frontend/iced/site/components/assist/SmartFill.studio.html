@@ -1,0 +1,25 @@
+<use component="Scalar" from="../Scalar.studio.html" />
+<use style="./assist.scss" />
+<bindings>
+  global assist: ImageAssist
+  global actions: ScalarActions
+  derive recipe = assist.editor.recipe
+</bindings>
+<template>
+  <span class="site">Smart fill</span>
+  <input type="checkbox" class="control toggle" label="Fill from current mask" checked={recipe.hint.enabled}
+         id={assist.editor.id + ".hint-fill"} on:change={assist.recipe(RecipeEdit.HintFill($event))} />
+  <span class="site muted">Use the current mask or selection as a hint. Grow matching colors toward edges, within the chosen area.</span>
+  <if test={recipe.hint.enabled}>
+    <div class="site grid sliders">
+      <Scalar actions={actions} value={assist.hintTolerance} frame={assist.editor.id + ".hint-tolerance"}
+              label="Color tolerance (%)" />
+      <Scalar actions={actions} value={assist.hintGrowth} frame={assist.editor.id + ".hint-growth"}
+              label="Maximum growth (px)" />
+    </div>
+    <input type="checkbox" class="control toggle" label="Keep the shape best supported by the hint"
+           id={assist.editor.id + ".hint-dominant"} checked={recipe.hint.dominantcomponent}
+           on:change={assist.recipe(RecipeEdit.HintDominant($event))} />
+    <span class="site muted">Color is sampled from the current mask with small outliers removed. Empty hints stay empty. Use a color or paint layer first to create a hint.</span>
+  </if>
+</template>

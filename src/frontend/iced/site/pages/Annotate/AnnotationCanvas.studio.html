@@ -1,0 +1,20 @@
+<use component="CanvasFrame" from="./CanvasFrame.studio.html" />
+<bindings>
+  prop surface: Id
+  prop visual: Id
+  prop empty: Bool
+  slot default
+</bindings>
+<template>
+  <if test={empty}>
+    <CanvasFrame surface={surface} visual={visual}>
+      <div class="layer-stack fill">
+        <slot />
+        <div class="cover stack centered"><span class="viewport-hint">Open an image from Explore to begin annotating</span></div>
+      </div>
+    </CanvasFrame>
+    <else>
+      <CanvasFrame surface={surface} visual={visual}><slot /></CanvasFrame>
+    </else>
+  </if>
+</template>

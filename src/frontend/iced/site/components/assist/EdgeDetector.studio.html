@@ -1,0 +1,38 @@
+<use component="Scalar" from="../Scalar.studio.html" />
+<use style="./assist.scss" />
+<bindings>
+  global assist: ImageAssist
+  global actions: ScalarActions
+  derive recipe = assist.editor.recipe
+  derive canny = recipe.edge.algorithm == AssistEdgeAlgorithm.Canny
+</bindings>
+<template>
+  <span class="site">Edge detector</span>
+  <div class="site grid grid--four-short">
+    <for each={assist.algorithms} as="algorithm" key={algorithm.kind}>
+      <button class="action" id={assist.editor.id + ".edge." + debug(algorithm.kind)} selected={algorithm.active}
+              on:press={assist.recipe(RecipeEdit.EdgeAlgorithm(algorithm.kind))}>
+        {algorithm.kind == AssistEdgeAlgorithm.Bypass ? "Off" : debug(algorithm.kind)}
+      </button>
+    </for>
+  </div>
+  <if test={recipe.edge.algorithm != AssistEdgeAlgorithm.Bypass}>
+    <span class="site">Kernel</span>
+    <div class="site grid grid--four-short">
+      <for each={assist.kernels} as="kernel" key={kernel.kind}>
+        <button class="action" id={assist.editor.id + ".kernel." + kernel.kind} selected={kernel.active}
+                on:press={assist.recipe(RecipeEdit.Kernel(kernel.kind))}>
+          {kernel.kind} × {kernel.kind}
+        </button>
+      </for>
+    </div>
+    <Scalar actions={actions} value={assist.smoothing} frame={assist.editor.id + ".smoothing"}
+            label="Smooth image before finding edges (px)" />
+    <if test={canny}>
+      <Scalar actions={actions} value={assist.low} frame={assist.editor.id + ".low"} label="Low threshold" />
+    </if>
+    <Scalar actions={actions} value={assist.high} frame={assist.editor.id + ".high"}
+            label={canny ? "High threshold" : "Magnitude threshold"} />
+    <Scalar actions={actions} value={assist.gap} frame={assist.editor.id + ".edge-gap"} label="Close edge gaps (px)" />
+  </if>
+</template>

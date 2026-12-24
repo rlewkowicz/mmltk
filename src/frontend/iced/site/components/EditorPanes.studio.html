@@ -1,0 +1,52 @@
+<use style="../shell.scss" />
+<use component="Panes" from="./Panes.studio.html" />
+<use component="Inspector" from="./Inspector.studio.html" />
+<use component="WorkspaceCenter" from="./WorkspaceCenter.studio.html" />
+<bindings>
+  prop page: FeatureId
+  prop panes: PaneLayout
+  prop summary: Text
+  prop caption: Text
+  prop setup_position: ScrollPosition
+  prop center_position: ScrollPosition
+  prop tools_position: ScrollPosition
+  slot setup
+  slot workspace
+  slot settings?
+  slot inspector
+  slot footer
+  derive editor = page == FeatureId.Live || page == FeatureId.Annotate
+  derive live = page == FeatureId.Live
+</bindings>
+<template>
+  <Panes layout={panes} page={page} summary={summary} caption={caption}>
+    <fill name="setup">
+      <div class="workflow-side fill" id="workflow.setup">
+        <div class="fill pane-scroll" id={editor ? "workflow.setup.scroll" : "application.page.scroll"} remember={setup_position}>
+          <slot name="setup" />
+        </div>
+      </div>
+    </fill>
+    <fill name="primary"><slot name="footer" /></fill>
+    <fill name="content">
+      <div class="dock-row fill">
+        <if test={live}>
+          <WorkspaceCenter page={page} width={panes.center} position={center_position} editor={editor}>
+            <fill name="workspace"><slot name="workspace" /></fill>
+          </WorkspaceCenter>
+          <Inspector width={panes.inspector} position={tools_position}>
+            <slot name="inspector" />
+            <slot name="settings" />
+          </Inspector>
+          <else>
+            <WorkspaceCenter page={page} width={panes.center} position={center_position} editor={editor}>
+              <fill name="workspace"><slot name="workspace" /></fill>
+              <fill name="options"><slot name="settings" /></fill>
+            </WorkspaceCenter>
+            <Inspector width={panes.inspector} position={tools_position}><slot name="inspector" /></Inspector>
+          </else>
+        </if>
+      </div>
+    </fill>
+  </Panes>
+</template>

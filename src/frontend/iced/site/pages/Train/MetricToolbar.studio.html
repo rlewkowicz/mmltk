@@ -1,0 +1,27 @@
+<bindings>
+  page charts: ChartControls
+</bindings>
+<template>
+  <div class="site control-row wide wrap">
+    <button class="action disclosure quiet grow" id="train.metrics.sources" selected={charts.sourcesOpen}
+            on:press={charts.toggle(MetricSelector.Sources)}>
+      <span class="grow truncate card-name">{charts.saved ? "Saved history" : "Current run"} · {charts.sourceLabel}</span>
+      <img src={Icon.Disclosure(charts.sourcesOpen)} alt="" />
+    </button>
+    <button class="action disclosure" id="train.metrics.charts" selected={charts.chartsOpen}
+            on:press={charts.toggle(MetricSelector.Charts)}>
+      <img src={Icon.Route(FeatureId.Train)} alt="" />
+      <span class="selector-label">Charts ({charts.count})</span><img src={Icon.Disclosure(charts.chartsOpen)} alt="" />
+    </button>
+    <button class="action disclosure" id="train.metrics.display" selected={charts.displayOpen}
+            on:press={charts.toggle(MetricSelector.Display)}>
+      <span class="selector-label">Plot settings</span><img src={Icon.Disclosure(charts.displayOpen)} alt="" />
+    </button>
+    <if test={charts.back}>
+      <button class="action" id="train.metrics.back" on:press={charts.back}>Back to charts</button>
+    </if>
+  </div>
+</template>
+<style>
+  .selector-label { white-space: nowrap; }
+</style>

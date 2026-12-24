@@ -1,0 +1,56 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<bindings>
+  page train: TrainingForm
+  input settings: TrainDraft
+  prop locked: Bool
+  derive denoising = train.request.trainingsupervision.denoising.enabled
+</bindings>
+<template>
+  <CardSection title="Assignment" minor={false}>
+    <div class="field-list">
+      <div class="control-row" id={fieldId(settings.workflows.train.request.training_supervision.assignment)}>
+        <for each={train.assignments} as="option" key={option.kind}>
+          <match value={option.kind}>
+            <case value={TrainAssignmentKind.Hungarian}>
+              <button class="action" focusable={false} selected={option.active} disabled={locked}
+                      on:press={train.assign(typed(TrainAssignmentKind, option.kind))}>Hungarian</button>
+            </case>
+            <case value={TrainAssignmentKind.MatchFree}>
+              <div id="train.advanced.assignment.match_free" class="stack">
+                <button class="action" focusable={false} selected={option.active}
+                        disabled={locked || !train.matchFree}
+                        on:press={train.assign(typed(TrainAssignmentKind, option.kind))}>Match-Free</button>
+              </div>
+            </case>
+          </match>
+        </for>
+      </div>
+      <input type="checkbox" class="control" id={fieldId(settings.workflows.train.request.training_supervision.denoising.enabled)}
+             focusable={false} checked={denoising} label="Denoising supervision"
+             disabled={locked || (!train.denoising && !denoising)} on:change={train.denoise($event)} />
+      <if test={train.matchFree && train.request.trainingsupervision.assignment == TrainAssignmentKind.MatchFree}>
+        <div class="grid grid--six">
+          <NumberField label="Match-Free rho" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.match_free.rho} />
+          <NumberField label="Correspondence weight" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.match_free.correspondence_weight} />
+          <NumberField label="Query weight" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.match_free.query_weight} />
+        </div>
+      </if>
+      <if test={train.denoising && denoising}>
+        <div class="grid grid--six">
+          <NumberField label="DN groups" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.denoising.groups} />
+          <NumberField label="Label noise ratio" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.denoising.label_noise_ratio} />
+          <NumberField label="Center noise scale" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.denoising.center_noise_scale} />
+          <NumberField label="Size noise scale" disabled={locked}
+                       value={settings.workflows.train.request.training_supervision.denoising.size_noise_scale} />
+        </div>
+      </if>
+    </div>
+  </CardSection>
+</template>

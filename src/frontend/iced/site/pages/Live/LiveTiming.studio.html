@@ -1,0 +1,77 @@
+<use component="Header" from="../../components/Header.studio.html" />
+<use component="TimingMeasure" from="./TimingMeasure.studio.html" />
+<use component="TimingLine" from="./TimingLine.studio.html" />
+<bindings>
+  prop timing: LiveTiming
+  slot header
+  derive budgetHint = "Mean observed source interval minus elapsed time from availability of that image. Negative values are over budget."
+  derive rateHint = "Rate of real completions. Capture and inference can overlap."
+  derive dropHint = "Drops since Start. FPS-cap skips are excluded."
+</bindings>
+<template>
+  <div id="live.card.ttd" class="site wide">
+    <div class="control-list wide card-content">
+      <Header><slot name="header" /></Header>
+      <div class="stack wide">
+        <if let="current" value={timing.current}>
+          <div class="field-list timing">
+            <if test={!current.snapshot.running}>
+              <span>{current.snapshot.capture.identity.session == 0 && current.snapshot.completedframes == 0
+                       ? "Start Live to measure frame timing" : "Stopped"}</span>
+              <else><if test={current.snapshot.hold == LiveHoldPhase.Held}><span>Held</span></if></else>
+            </if>
+            <TimingMeasure label="Time between frames" measure={current.between.state} amount={current.between.amount}
+                           hint="Measured time between usable frame deliveries before rate caps, including skipped images. A capture card may repeat HDMI images; this is not a measurement of distinct HDMI frames." />
+            <TimingMeasure label="Time before detect" measure={current.before.state} amount={current.before.amount}
+                           hint="Time from source availability until preprocessing has finished for the first crop and its detector begins." />
+            <TimingMeasure label="Time to detect" measure={current.detector.state} amount={current.detector.amount}
+                           hint="Wall time from the first crop starting its detector to the last crop finishing. Concurrent crops share one interval." />
+            <TimingMeasure label="Time to post process" measure={current.post.state} amount={current.post.amount}
+                           hint="Time from the last detector completion until the matching native image, decisions, assistance and drawing are ready." />
+            <TimingMeasure label="Time to screen" measure={current.screen.state} amount={current.screen.amount} />
+            <TimingMeasure label="Frame budget post detect" measure={current.detectBudget.state} amount={current.detectBudget.amount} hint={budgetHint} />
+            <TimingMeasure label="Frame budget post processing" measure={current.processingBudget.state} amount={current.processingBudget.amount} hint={budgetHint} />
+            <TimingMeasure label="Frame budget post display" measure={current.screenBudget.state} amount={current.screenBudget.amount} />
+            <TimingMeasure label="Display frames behind" measure={current.lag.state} amount={current.lag.amount} />
+            <if let="details" value={current.details}>
+              <hr class="rule" />
+              <span id="live.ttd.details">Last {details.metrics.windowsize} frames</span>
+              <TimingLine label="Initial decision" hint={rateHint}
+                          amount={details.metrics.detectionfps > 0.0 ? fixed(details.metrics.detectionfps, 1) + " FPS" : "—"} />
+              <TimingLine label="Producer ready" hint={rateHint}
+                          amount={details.metrics.producerfps > 0.0 ? fixed(details.metrics.producerfps, 1) + " FPS" : "—"} />
+              <TimingLine label="Capture" hint={rateHint}
+                          amount={details.metrics.capturefps > 0.0 ? fixed(details.metrics.capturefps, 1) + " FPS" : "—"} />
+              <TimingLine label="Capture → GPU" hint="Source timestamp to completed GPU conversion."
+                          amount={details.metrics.capturesamples > 0 ? fixed(details.metrics.capturems, 2) + " ms" : "—"} />
+              <if test={current.snapshot.capture.source == LiveSource.VideoDevice}>
+                <TimingLine label="Source → host" hint="Source timestamp to driver delivery."
+                            amount={details.metrics.sourcesamples > 0 ? fixed(details.metrics.sourcems, 2) + " ms" : "—"} />
+                <TimingLine label="Host → GPU" hint="Driver delivery through upload, conversion and completion dispatch."
+                            amount={details.metrics.uploadsamples > 0 ? fixed(details.metrics.uploadms, 2) + " ms" : "—"} />
+              </if>
+              <TimingLine label="Model inference" hint="Complete provider work including input and output processing."
+                          amount={details.metrics.inferencesamples > 0 ? fixed(details.metrics.inferencems, 2) + " ms" : "—"} />
+              <TimingLine label="Source → initial decision" hint="Source timestamp to initial decisions."
+                          amount={details.metrics.totalsamples > 0 ? fixed(details.metrics.totalms, 2) + " ms" : "—"} />
+              <TimingLine label="Source → producer ready" hint="Source timestamp to committed native pixels and matching analysis."
+                          amount={details.metrics.producersamples > 0 ? fixed(details.metrics.producerms, 2) + " ms" : "—"} />
+              <TimingLine label="Negotiated frame period" hint="Period agreed with the source." amount={details.period} />
+              <TimingLine label="Consumer drops" hint={dropHint} amount={debug(details.dropped)} />
+              <TimingLine label="Capture drops" hint={dropHint} amount={debug(details.metrics.capturedropped)} />
+              <TimingLine label="GPU drops" hint={dropHint} amount={debug(details.metrics.ingressdropped)} />
+              <TimingLine label="Model drops" hint={dropHint} amount={debug(details.metrics.modeldropped)} />
+              <if test={details.metrics.capturesamples == 0}>
+                <span>Capture timing needs a source timestamp.</span>
+              </if>
+            </if>
+          </div>
+          <else><span>Start Live to measure frame timing</span></else>
+        </if>
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  .timing { font-size: $secondary-size; }
+</style>

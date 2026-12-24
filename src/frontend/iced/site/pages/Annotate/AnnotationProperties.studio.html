@@ -1,0 +1,93 @@
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use component="ClassLabel" from="../../components/ClassLabel.studio.html" />
+<use component="SplineControls" from="./SplineControls.studio.html" />
+<use component="SkeletonControls" from="./SkeletonControls.studio.html" />
+<use component="MaskControls" from="./MaskControls.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page inspector: AnnotationProperties
+</bindings>
+<template>
+  <div id="annotation.sidebar" class="site">
+    <CardPanel symbol={Icon.Adjust} title="Object">
+      <div class="control-list">
+        <if let="active" value={inspector.active}>
+          <ClassLabel name={active.name} swatch={active.swatch} stretch={true} active={true} />
+          <else><span>Select a class to draw</span></else>
+        </if>
+        <if let="document" value={inspector.snapshot}>
+          <if let="list" value={inspector.classes}>
+            <span class="selectable">{list.objects} objects · {list.count} classes · revision {document.ui.documentrevision}</span>
+          </if>
+          <span class="field__hint" id="annotation.operation">{document.cancellationrequested ? "Stopping" : (document.busy ? "Active" : (document.ui.documentrevision != document.ui.savedrevision ? "Unsaved changes" : "All changes saved"))}</span>
+          <else>
+            <span class="selectable">No document open</span>
+            <span class="field__hint" id="annotation.operation">Operation unavailable</span>
+          </else>
+        </if>
+        <if let="classes" value={inspector.classes}>
+          <div class="control-list">
+            <span class="field__hint">Class for new objects</span>
+            <div class="wide annotate-list" id="annotation.classes.list">
+              <div class="class-frame">
+                <div class="grid grid--pair">
+                  <for each={classes} as="entry" key={entry.index}>
+                    <button class="action quiet" id={id("annotation.class", entry.index)}
+                            selected={entry.selected} disabled={!inspector.available}
+                            on:press={inspector.select(typed(U16, entry.index))}>
+                      <ClassLabel name={entry.name} swatch={entry.swatch} stretch={true} active={false} />
+                    </button>
+                  </for>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <input type="text" placeholder="New category" value={inspector.category}
+                     on:focus={inspector.focused} on:change={inspector.category($event)} class="control grow" />
+              <button class="action" on:press={inspector.add}>Add</button>
+            </div>
+            <if test={inspector.selected}>
+              <div class="field-list">
+                <input type="checkbox" class="control toggle" label="Selected object enabled"
+                       checked={inspector.selectedEnabled} on:change={inspector.enabled($event)} />
+                <button class="action" id="annotation.properties.apply"
+                        disabled={!inspector.available || classes.selected == none}
+                        on:press={inspector.apply(typed(U16, classes.selected ?? 0))}>Apply class and visibility</button>
+              </div>
+            </if>
+            <div class="grid grid--pair">
+              <for each={classes.commands} as="command" key={command}>
+                <button class="action" id={id("annotation.command", debug(command))}
+                        disabled={!inspector.available} on:press={inspector.command(typed(AnnotationSidebarCommand, command))}>{match command {
+                  AnnotationSidebarCommand.Assist => "Run assistance",
+                  AnnotationSidebarCommand.Delete => "Delete selected object",
+                  AnnotationSidebarCommand.Duplicate => "Duplicate selected object",
+                  AnnotationSidebarCommand.Undo => "Undo",
+                  AnnotationSidebarCommand.Redo => "Redo",
+                  AnnotationSidebarCommand.RedrawBox => "Redraw rectangle",
+                  AnnotationSidebarCommand.SplineInsertKnot => "Insert spline knot",
+                  AnnotationSidebarCommand.SplineClose => "Close spline",
+                  AnnotationSidebarCommand.SplineReopen => "Open spline",
+                  AnnotationSidebarCommand.SplineDeleteKnot => "Delete selected knot",
+                  AnnotationSidebarCommand.SkeletonSkip => "Select next joint",
+                  AnnotationSidebarCommand.SkeletonHide => "Unannotated",
+                  AnnotationSidebarCommand.SkeletonShow => "Visible",
+                  AnnotationSidebarCommand.SkeletonOccluded => "Occluded",
+                  AnnotationSidebarCommand.SkeletonReseed => "Reset selected joint"
+                }}</button>
+              </for>
+            </div>
+            <SplineControls inspector={inspector} />
+            <SkeletonControls inspector={inspector} />
+            <MaskControls inspector={inspector} />
+            <button class="action destructive" id="annotation.scene.clear" on:press={inspector.clear}>Clear scene objects</button>
+          </div>
+        </if>
+        <button class="action" id="annotation.stop" on:press={inspector.stop}>Stop</button>
+      </div>
+    </CardPanel>
+  </div>
+</template>
+<style>
+  .class-frame { padding-bottom: 1px; }
+</style>

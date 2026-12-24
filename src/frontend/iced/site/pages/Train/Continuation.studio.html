@@ -1,0 +1,45 @@
+<use component="Lineage" from="../../components/Lineage.studio.html" />
+<bindings>
+  page continuation: TrainContinuationState
+  derive scratch = continuation.scratch
+</bindings>
+<template>
+  <div class="site field-list">
+    <div class="flex-row align-center wrap segments">
+      <input type="checkbox" class="control scratch" label="Scratch" checked={scratch}
+             disabled={!continuation.editable} id="train.model.from_scratch"
+             on:change={continuation.fromScratch($event)} />
+      <div id="train.model.continuation" class="grid grow continuation">
+        <button class="action quiet segment" id="train.model.transfer" selected={!scratch && !continuation.resuming}
+                on:press={continuation.transfer}>Transfer</button>
+        <button class="action quiet segment" id="train.model.resume" selected={!scratch && continuation.resuming}
+                on:press={continuation.resume}>Resume</button>
+      </div>
+    </div>
+    <if test={scratch}>
+      <span class="field__hint">Pretrained base encoder; new RF-DETR detector weights.</span>
+    </if>
+    <div class="field-list">
+      <if test={continuation.pending}>
+        <span class="field__hint selectable">Inspecting checkpoint…</span>
+      </if>
+      <for each={continuation.checkpoint} as="checkpoint" key={checkpoint.path}>
+        <if test={checkpoint.resumable}>
+          <span class="field__hint selectable">Resume uses the latest saved session: {checkpoint.path}</span>
+          <else>
+            <span class="field__hint selectable">{empty(checkpoint.resumeerror) ?
+              "No complete saved session is available for these weights. Use Transfer." :
+              checkpoint.resumeerror}</span>
+          </else>
+        </if>
+        <for each={checkpoint.encoderpretraining} as="source" key={source.sha256}>
+          <Lineage source={source} />
+        </for>
+      </for>
+    </div>
+  </div>
+</template>
+<style>
+  .scratch { width: auto; padding: 5px; font-size: 12px; box-size: 14px; gap: 4px; }
+  .continuation { min-width: 132px; gap: 2px; grid-template-columns: 1fr 1fr; }
+</style>

@@ -1,0 +1,14 @@
+<bindings>
+  slot base
+  slot picker?
+  slot settings?
+  slot reset?
+</bindings>
+<template>
+  <div class="site layer-stack fill">
+    <slot name="base" />
+    <slot name="picker" absolute={true} />
+    <slot name="settings" absolute={true} />
+    <slot name="reset" absolute={true} />
+  </div>
+</template>

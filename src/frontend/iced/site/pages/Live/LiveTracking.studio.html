@@ -1,0 +1,33 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page tracking: LiveTracking
+</bindings>
+<template>
+  <Card symbol={Icon.Route(FeatureId.Predict)} frame="live.card.tracking" title="Tracking">
+    <if let="current" value={tracking.value}>
+      <div class="panel-list">
+        <div id="live.tracking.enabled">
+          <input class="control toggle" type="checkbox" label="Multi-object tracking" checked={current.enabled}
+                 disabled={!tracking.editable} on:change={tracking.enabled($event)} />
+        </div>
+        <div id="live.tracking.smooth">
+          <input class="control toggle" type="checkbox" label="Smooth boxes and masks" checked={current.smoothboxes}
+                 disabled={!tracking.editable} on:change={tracking.smooth($event)} />
+        </div>
+        <div class="grid grid--pair">
+          <LabeledField label="Smoothing frames">
+            <input type="number" value-type="U64" value={tracking.history} constraint={tracking.historyLimit}
+                   disabled={!tracking.editable || !current.smoothboxes} on:change={tracking.history($event)} class="control" />
+          </LabeledField>
+          <LabeledField label="Keep lost (frames)">
+            <input type="number" value-type="U64" value={tracking.lost} constraint={tracking.lostLimit}
+                   disabled={!tracking.editable || (!current.enabled && !current.smoothboxes)}
+                   on:change={tracking.lost($event)} class="control" />
+          </LabeledField>
+        </div>
+      </div>
+      <else><span class="selectable">Loading settings</span></else>
+    </if>
+  </Card>
+</template>

@@ -1,0 +1,345 @@
+use crate::fluent_theme::Element;
+use crate::generated::{EvaluationMetricKind, MetricSummary, MetricSummaryField};
+use crate::studio::validation_results;
+
+// The table groups the generated slots differently from the plotted series.
+fn table_fields(populated: bool) -> impl Iterator<Item = MetricSummaryField> {
+    use MetricSummaryField::*;
+    let fields = MetricSummary::FIELDS.iter().map(|&(field, _)| field);
+    [Ap, Ap50, Ap75]
+        .into_iter()
+        .chain(fields.clone().filter(|field| matches!(field, AreaAp(_))))
+        .chain(
+            fields.clone().filter(
+                move |field| matches!(field, AverageRecall(index) if populated || *index == 0),
+            ),
+        )
+        .chain(fields.filter(|field| matches!(field, AreaAr(_))))
+}
+
+fn cell_text(summary: Option<&MetricSummary>, field: MetricSummaryField) -> String {
+    let value = summary
+        .filter(|summary| summary.available)
+        .and_then(|summary| summary.value(field))
+        .map_or_else(|| "—".to_owned(), |value| format!("{value:.4}"));
+    if let MetricSummaryField::AverageRecall(index) = field
+        && let Some(cap) = summary.and_then(|summary| summary.detectionlimits.get(index))
+    {
+        return format!("{value} @ {cap}");
+    }
+    value
+}
+
+fn heading(
+    field: MetricSummaryField,
+    columns: &[(EvaluationMetricKind, Option<&MetricSummary>)],
+) -> String {
+    use MetricSummaryField::*;
+    let index = match field {
+        Ap => return "mAP 50:95".into(),
+        Ap50 => return "AP50".into(),
+        Ap75 => return "AP75".into(),
+        AreaAp(index) | AreaAr(index) => {
+            let metric = if matches!(field, AreaAp(_)) {
+                "AP"
+            } else {
+                "AR"
+            };
+            return match ["small", "medium", "large"].get(index) {
+                Some(area) => format!("{metric} {area}"),
+                None => format!("{metric} area {index}"),
+            };
+        }
+        AverageRecall(index) => index,
+        Available | DetectionLimits(_) | ConfidenceThreshold | Confidence(_) => unreachable!(),
+    };
+    use std::fmt::Write;
+    let cap = |summary: Option<&MetricSummary>| {
+        summary.and_then(|s| s.detectionlimits.get(index).copied())
+    };
+    let mut label = String::new();
+    for (i, (_, summary)) in columns.iter().enumerate() {
+        if let Some(limit) = cap(*summary)
+            && !columns[..i]
+                .iter()
+                .any(|(_, prior)| cap(*prior) == Some(limit))
+        {
+            label.push_str(if label.is_empty() { "AR @ " } else { " / " });
+            write!(label, "{limit}").unwrap();
+        }
+    }
+    if label.is_empty() {
+        "AR by detection cap".into()
+    } else {
+        label
+    }
+}
+pub(crate) struct MetricColumns<'a>([(EvaluationMetricKind, Option<&'a MetricSummary>); 3]);
+
+impl MetricColumns<'_> {
+    fn visible(&self) -> impl Iterator<Item = (EvaluationMetricKind, Option<&MetricSummary>)> {
+        self.0
+            .iter()
+            .copied()
+            .filter(|(kind, summary)| *kind == EvaluationMetricKind::Box || summary.is_some())
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = EvaluationMetricKind> {
+        self.visible().map(|(kind, _)| kind)
+    }
+}
+
+pub(crate) struct ValidationResults<'a> {
+    populated: bool,
+    pub(crate) columns: MetricColumns<'a>,
+    pub(crate) provenance: Option<String>,
+}
+
+impl crate::studio::Page for ValidationResults<'_> {
+    const FEATURE: crate::generated::FeatureId = crate::generated::FeatureId::Validate;
+}
+
+pub(crate) struct MetricRow<'a> {
+    columns: &'a MetricColumns<'a>,
+    pub(crate) field: MetricSummaryField,
+    pub(crate) heading: String,
+    pub(crate) highlight: bool,
+}
+
+pub(crate) struct MetricCell {
+    pub(crate) kind: EvaluationMetricKind,
+    pub(crate) primary: bool,
+    pub(crate) text: String,
+}
+
+impl ValidationResults<'_> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = MetricRow<'_>> {
+        table_fields(self.populated).map(|field| MetricRow {
+            columns: &self.columns,
+            field,
+            heading: heading(field, &self.columns.0),
+            highlight: field == MetricSummaryField::Ap,
+        })
+    }
+}
+
+impl MetricRow<'_> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = MetricCell> {
+        self.columns.visible().map(|(kind, summary)| MetricCell {
+            kind,
+            primary: kind == EvaluationMetricKind::Keypoint && self.field == MetricSummaryField::Ap,
+            text: cell_text(summary, self.field),
+        })
+    }
+}
+
+pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Element<'a, Message> {
+    use EvaluationMetricKind::{Box, Keypoint, Mask};
+    let result = model
+        .workflow
+        .validation
+        .as_ref()
+        .filter(|s| s.metrics.is_some());
+    let summary = result.and_then(|s| s.metrics.as_ref());
+    let data = ValidationResults {
+        populated: summary.is_some(),
+        columns: MetricColumns([
+            (Box, summary.map(|summary| &summary.bbox)),
+            (Mask, summary.and_then(|summary| summary.mask.as_ref())),
+            (
+                Keypoint,
+                summary.and_then(|summary| summary.keypoint.as_ref()),
+            ),
+        ]),
+        provenance: result
+            .map(|result| crate::view::shared::deployment::provenance(result.deployment.as_ref())),
+    };
+    validation_results::view(&validation_results::State::default(), &data)
+        .map(|never| match never {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use EvaluationMetricKind::{Box, Keypoint, Mask};
+    use MetricSummaryField::{Ap, Ap50, Ap75, AreaAp, AreaAr, AverageRecall};
+    #[test]
+    fn recall_cells_keep_each_native_metric_limit_and_missing_value() {
+        let mut boxes = crate::view::metrics::tests::evaluation().bbox;
+        boxes.averagerecall[2] = None;
+        let mut joints = boxes.clone();
+        joints.detectionlimits = [20, 20, 20];
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(0)), "0.2000 @ 1");
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(1)), "0.4000 @ 10");
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(2)), "— @ 300");
+        assert_eq!(cell_text(Some(&joints), AverageRecall(0)), "0.2000 @ 20");
+        assert_eq!(cell_text(Some(&joints), AverageRecall(2)), "— @ 20");
+        assert_eq!(
+            heading(
+                AverageRecall(1),
+                &[(Box, Some(&boxes)), (Keypoint, Some(&joints))]
+            ),
+            "AR @ 10 / 20"
+        );
+        assert_eq!(
+            heading(
+                AverageRecall(2),
+                &[(Box, Some(&boxes)), (Mask, Some(&boxes))]
+            ),
+            "AR @ 300"
+        );
+        assert_eq!(
+            heading(AverageRecall(0), &[(Box, None)]),
+            "AR by detection cap"
+        );
+        boxes.available = false;
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(0)), "— @ 1");
+        assert_eq!(cell_text(None, AverageRecall(0)), "—");
+        assert_eq!(cell_text(Some(&joints), Ap), "0.4200");
+    }
+    #[test]
+    fn unavailable_coco_values_are_missing_and_the_summary_has_twelve_rows() {
+        let expected = [
+            Ap,
+            Ap50,
+            Ap75,
+            AreaAp(0),
+            AreaAp(1),
+            AreaAp(2),
+            AverageRecall(0),
+            AverageRecall(1),
+            AverageRecall(2),
+            AreaAr(0),
+            AreaAr(1),
+            AreaAr(2),
+        ];
+        assert!(table_fields(true).eq(expected));
+        let unavailable = table_fields(false).collect::<Vec<_>>();
+        assert_eq!(unavailable.len(), 10);
+        assert_eq!(
+            unavailable
+                .iter()
+                .filter(|f| matches!(f, AverageRecall(_)))
+                .count(),
+            1
+        );
+        assert!(
+            unavailable
+                .iter()
+                .all(|field| cell_text(None, *field) == "—")
+        );
+        assert_eq!(
+            unavailable
+                .iter()
+                .map(|f| heading(*f, &[]))
+                .collect::<Vec<_>>(),
+            [
+                "mAP 50:95",
+                "AP50",
+                "AP75",
+                "AP small",
+                "AP medium",
+                "AP large",
+                "AR by detection cap",
+                "AR small",
+                "AR medium",
+                "AR large"
+            ]
+        );
+    }
+    #[test]
+    fn validation_table_presents_each_reported_task_and_its_recall_caps() {
+        use iced::advanced::{Layout, layout, renderer::Headless, widget};
+        use iced::{Rectangle, Size};
+        #[derive(Default)]
+        struct Table {
+            text: Vec<String>,
+            oks_ap: Option<Rectangle>,
+            content_width: Option<f32>,
+        }
+        impl widget::Operation for Table {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                visit(self);
+            }
+            fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, text: &str) {
+                self.text.push(text.into());
+            }
+            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+                if id == Some(&widget::Id::new("validate.results.oks.ap")) {
+                    self.oks_ap = Some(bounds);
+                }
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&widget::Id>,
+                _: Rectangle,
+                content: Rectangle,
+                _: iced::Vector,
+                _: &mut dyn widget::operation::Scrollable,
+            ) {
+                if id == Some(&widget::Id::new("validate.results.metrics.scroll")) {
+                    self.content_width = Some(content.width);
+                }
+            }
+        }
+
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("validation results require the container renderer");
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let mut summary = crate::view::metrics::tests::evaluation();
+        let mut masks = summary.bbox.clone();
+        masks.detectionlimits = [2, 25, 400];
+        masks.averagerecall[1] = None;
+        let mut joints = summary.bbox.clone();
+        joints.detectionlimits = [20; 3];
+        joints.available = false;
+        let size = Size::new(900.0, 500.0);
+        for (populated, mask, oks) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            summary.mask = mask.then(|| masks.clone());
+            summary.keypoint = oks.then(|| joints.clone());
+            model.workflow.validation.as_mut().unwrap().metrics =
+                populated.then(|| summary.clone());
+            let mut element = view::<()>(&model);
+            let mut tree = widget::Tree::new(&element);
+            tree.diff(&mut element);
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(size, size),
+            );
+            let mut table = Table::default();
+            element
+                .as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut table);
+            let has = |label: &str| table.text.iter().any(|text| text == label);
+            assert!(has("Boxes"));
+            assert!(has("mAP 50:95"));
+            assert_eq!(has("Masks"), mask);
+            assert_eq!(has("OKS"), oks);
+            assert_eq!(table.oks_ap.is_some(), oks);
+            if let Some(cell) = table.oks_ap {
+                let columns = if mask { 4.0 } else { 3.0 };
+                let content = table.content_width.expect("measured metric table");
+                assert!((cell.width - content / columns).abs() < 1.0);
+            }
+            assert_eq!(has("AR by detection cap"), !populated);
+            assert_eq!(has("0.4000 @ 10"), populated);
+            assert_eq!(has("— @ 25"), mask);
+            assert_eq!(has("— @ 20"), oks);
+            if mask && oks {
+                assert!(has("AR @ 1 / 2 / 20"));
+                assert!(has("AR @ 10 / 25 / 20"));
+                assert!(has("AR @ 300 / 400 / 20"));
+            }
+        }
+    }
+}

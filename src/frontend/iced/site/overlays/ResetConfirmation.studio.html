@@ -1,0 +1,23 @@
+<use component="Modal" from="./Modal.studio.html" />
+<bindings>
+  global reset: ResetConfirmation
+</bindings>
+<template>
+  <Modal frame="settings.modal" part-class:panel="modal-standard">
+    <div class="stack reset">
+      <h2 class="headline modal-title">Reset GUI settings?</h2>
+      <div class="stack reset">
+        <span>Restore appearance, typography and all workflow settings to their defaults?</span>
+        <div class="panel-row">
+          <button class="action" id="settings.reset.cancel" on:press={reset.cancel}>Cancel</button>
+          <div class="grow" />
+          <button class="action destructive" id="settings.reset.confirm"
+                  on:press={reset.confirm}>Restore defaults</button>
+        </div>
+      </div>
+    </div>
+  </Modal>
+</template>
+<style>
+  .reset { gap: 16px; }
+</style>

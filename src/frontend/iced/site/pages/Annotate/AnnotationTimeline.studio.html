@@ -1,0 +1,32 @@
+<use style="./annotate.scss" />
+<bindings>
+  page timeline: AnnotationTimeline
+</bindings>
+<template>
+  <div id="annotation.timeline" class="site field-list wide footer">
+    <if let="state" value={timeline.state}>
+      <if test={state.scene.frameready}>
+        <span class="field__hint">{state.sourcenavigationavailable ? "Timeline" : "Still image"} · Frame {state.scene.frameindex} · {state.scene.framewidth} × {state.scene.frameheight}</span>
+        <else><span class="field__hint">Waiting for an annotation frame</span></else>
+      </if>
+      <if test={state.sourcenavigationavailable}>
+        <div class="grid actions">
+          <for each={timeline} as="entry" key={entry.action}>
+            <button class="action" id={entry.id} disabled={!timeline.available}
+                    on:press={timeline.action(typed(AnnotationSetupAction, entry.action))}>{match entry.action {
+              AnnotationSetupAction.StartLive => "Start live input",
+              AnnotationSetupAction.StopLive => "Stop live input",
+              AnnotationSetupAction.ReloadFrame => "Reload frame",
+              AnnotationSetupAction.PreviousFrame => "Previous frame",
+              AnnotationSetupAction.NextFrame => "Next frame"
+            }}</button>
+          </for>
+        </div>
+      </if>
+      <else><span class="field__hint">No annotation frame</span></else>
+    </if>
+  </div>
+</template>
+<style>
+  @container (min-width: 649px) { .actions { grid-template-columns: 1fr 1fr 1fr 1fr 1fr; } }
+</style>

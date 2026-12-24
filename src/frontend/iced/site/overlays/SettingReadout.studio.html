@@ -1,0 +1,22 @@
+<bindings>
+  global settings: Preferences
+  prop editor: Editor
+  prop frame: Id
+  prop unit: Text
+</bindings>
+<template>
+  <div class="site flex-row align-center readout" id={id(frame, "value")}>
+    <if let="range" value={editor.range}>
+      <input type="number" class="grow control readout__value" id={id(frame, "input")} typed-only={true}
+             min={range.minimum * editor.adjustment.factor} max={range.maximum * editor.adjustment.factor}
+             value={editor.displayed} on:submit={settings.submitted}
+             on:change={settings.adjust(typed(Adjustment, editor.adjustment), $event)} />
+      <else><span>{editor.displayed}</span></else>
+    </if>
+    <span>{unit}</span>
+  </div>
+</template>
+<style>
+  .readout { width: 76px; gap: 3px; }
+  .readout__value { padding: 2px 5px; }
+</style>

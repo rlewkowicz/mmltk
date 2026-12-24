@@ -1,0 +1,55 @@
+<use component="RegionDetail" from="./RegionDetail.studio.html" />
+<bindings>
+  page regions: LiveRegions
+</bindings>
+<template>
+  <div class="site field-list">
+    <div class="grid tools">
+      <button class="action" id="live.region.new.allowed" selected={regions.allowed} disabled={!regions.canAdd}
+              on:press={regions.edit(RegionEdit.New(LiveRuleKind.Allowed))}>Draw class rectangle</button>
+      <button class="action" id="live.region.new.background" selected={regions.background} disabled={!regions.canAdd}
+              on:press={regions.edit(RegionEdit.New(LiveRuleKind.Background))}>Draw background</button>
+    </div>
+    <if test={!empty(regions.crops)}>
+      <div class="grid grid--trio-wide">
+        <for each={regions.crops} as="crop" key={crop.index}>
+          <div class="field-list">
+            <span>{!crop.oriented ? "Crop " + (crop.index + 1) :
+                   crop.left ? "Left crop" : crop.right ? "Right crop" : "Center crop"}</span>
+            <div class="stack switches">
+              <input type="checkbox" class="control toggle" id={id("live.crop", crop.index, "background")}
+                     label="Background" checked={crop.rule.background} disabled={!regions.editable}
+                     on:change={regions.background(typed(U16, crop.index), typed(LiveCropRule, crop.rule), $event)} />
+              <input type="checkbox" class="control toggle" id={id("live.crop", crop.index, "save")}
+                     label="Include in saves" checked={crop.rule.savefalsepositives}
+                     disabled={!regions.editable || !crop.rule.background}
+                     on:change={regions.save(typed(U16, crop.index), typed(LiveCropRule, crop.rule), $event)} />
+            </div>
+          </div>
+        </for>
+      </div>
+    </if>
+    <div class="grid grid--trio-wide" detail-after={regions.detailIndex}>
+      <div class="stack">
+        <if let="region" value={regions.detail}>
+          <div id={id("live.region", region.id.value, "editor")} reveal={regions.open} animate-resize={false}>
+            <RegionDetail regions={regions} />
+          </div>
+        </if>
+      </div>
+      <for each={regions} as="summary" key={summary.region.id.value}>
+        <button class="action" id={id("live.region", summary.region.id.value)} selected={summary.selected}
+                on:press={summary.selected ? regions.edit(RegionEdit.Close) : regions.edit(RegionEdit.Select(summary.region.id.value))}>
+          {debug(summary.region.kind)}{" "}{summary.region.id.value} · {summary.target ?? "All classes"} · ({summary.region.area.x}, {summary.region.area.y}) {summary.region.area.width} × {summary.region.area.height}{summary.region.enabled ? "" : " · disabled"}
+        </button>
+      </for>
+    </div>
+    <if test={regions.allowed || regions.background}>
+      <RegionDetail regions={regions} creating={true} />
+    </if>
+  </div>
+</template>
+<style>
+  .switches { gap: 2px; }
+  @container (min-width: 338px) { .tools { grid-template-columns: 1fr 1fr; } }
+</style>

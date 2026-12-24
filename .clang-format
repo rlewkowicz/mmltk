@@ -1,0 +1,26 @@
+---
+BasedOnStyle: Google
+ColumnLimit: 200
+IndentWidth: 1
+ContinuationIndentWidth: 1
+BracedInitializerIndentWidth: 1
+AlignAfterOpenBracket: false
+BreakAfterOpenBracketBracedList: true
+BreakBeforeCloseBracketBracedList: true
+LambdaBodyIndentation: OuterScope
+TabWidth: 1
+UseTab: Never
+DerivePointerAlignment: false
+PointerAlignment: Left
+SortIncludes: false
+IncludeIsMainSourceRegex: '.*\.cu$'
+SortUsingDeclarations: true
+MaxEmptyLinesToKeep: 0
+KeepEmptyLinesAtTheStartOfBlocks: false
+AllowShortBlocksOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: true
+AllowShortIfStatementsOnASingleLine: true
+AllowShortLoopsOnASingleLine: true
+FixNamespaceComments: true

@@ -1,0 +1,41 @@
+<use style="../../shell.scss" />
+<bindings>
+  page selection: ExploreClasses
+  prop included: Bool
+  derive frame = included ? "explore.dataset.classes" : "explore.details.overlay_classes"
+</bindings>
+<template>
+  <div class="site panel-list">
+    <div class="field-row align-center wrap">
+      <h2 class="headline">{included ? "Included classes" : "Visible classes"}</h2>
+      <div class="grow" />
+      <div class="field-row">
+        <button class="action quiet" on:press={selection.all}>All</button>
+        <if test={included}>
+          <button class="action quiet" on:press={selection.clear}>None</button>
+          <else><button class="action quiet" id="explore.details.overlay.none" on:press={selection.clear}>None</button></else>
+        </if>
+      </div>
+    </div>
+    <if test={selection.ready}>
+      <input type="text" class="control wide" id={id(frame, "search")} placeholder="Find a class"
+             value={selection.search} on:change={selection.search($event)} />
+      <div class="stack wide catalog" id={frame}>
+        <for each={selection} as="entry" key={key(entry.catalog, entry.index)}>
+          <div class="panel-row align-center entry">
+            <if test={entry.swatch != none}><div class="class-dot" paint:background={entry.swatch} /></if>
+            <input type="checkbox" class="control grow check" id={id(frame, entry.catalog, entry.index)} label={entry.name}
+                   checked={entry.checked} disabled={!selection.enabled}
+                   on:change={selection.toggle(typed(U32, entry.index), $event)} />
+          </div>
+        </for>
+      </div>
+      <else><span class="muted" id={frame}>Class names appear after opening a dataset.</span></else>
+    </if>
+  </div>
+</template>
+<style>
+  .catalog { overflow-y: auto; height: auto; max-height: 232px; scrollbar-width: $scrollbar-width; }
+  .entry { min-height: 30px; }
+  .check { font-size: 13px; box-size: 14px; gap: 6px; }
+</style>

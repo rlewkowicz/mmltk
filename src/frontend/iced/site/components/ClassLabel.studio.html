@@ -1,0 +1,20 @@
+<bindings>
+  prop name: Text
+  prop swatch: OptionalColor
+  prop stretch: Bool
+  prop active: Bool
+</bindings>
+<template>
+  <div class="site control-row align-center wide" class:class-label--active={active}>
+    <if test={swatch != none}>
+      <if test={active}>
+        <div class="swatch" id="annotation.class.active.swatch" paint:background={swatch} />
+        <else><div class="class-dot" paint:background={swatch} /></else>
+      </if>
+    </if>
+    <span class="class-label__name" class:grow={stretch}>{name}</span>
+  </div>
+</template>
+<style>
+  .class-label--active { gap: 8px; }
+</style>

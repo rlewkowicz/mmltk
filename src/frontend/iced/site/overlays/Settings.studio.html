@@ -1,0 +1,88 @@
+<use component="Modal" from="./Modal.studio.html" />
+<use component="SettingSlider" from="./SettingSlider.studio.html" />
+<bindings>
+  global settings: Preferences
+  derive close = id("settings.close")
+  derive saveState = settings.restoring ? "Restoring defaults…" :
+                     settings.failed ? "Save failed · see Status" :
+                     settings.saving ? "Saving changes…" :
+                     settings.queued ? "Changes queued" : "Settings saved"
+</bindings>
+<template>
+  <Modal frame="settings.modal" part-class:panel="modal-preferences">
+    <div class="stack preferences" class:preferences--ready={settings.ready}>
+      <h2 class="workspace-title">Workspace settings</h2>
+      <div class="wide hairline" />
+      <if let="form" value={settings.form}>
+        <div id="settings.preferences.scroll" class="section-list grow wide preferences__body">
+          <div class="panel-list wide" id="settings.group.appearance">
+            <div class="field-list wide">
+              <h3 class="subheading">Workspace layout</h3>
+              <div class="control-row wrap wide" id="settings.layouts">
+                <for each={settings.layouts} as="design" key={design.key}>
+                  <button class="action grow layout-choice" id={id("settings.layout", design.key)}
+                          selected={settings.selected == design.key} disabled={!settings.editable}
+                          on:press={settings.layout(typed(Text, design.key))}>{design.label}</button>
+                </for>
+              </div>
+            </div>
+            <div class="grid grid--pair-wide">
+              <input type="checkbox" class="control toggle" id="settings.dark_mode" label="Dark mode"
+                     checked={form.ui.darkmode} disabled={!settings.editable}
+                     on:change={settings.darkMode($event)} />
+              <input type="checkbox" class="control toggle" id="settings.show_fps" label="Show workspace FPS"
+                     checked={form.ui.showworkspaceperformance} disabled={!settings.editable}
+                     on:change={settings.performance($event)} />
+              <input type="checkbox" class="control toggle" id="settings.show_tooltips" label="Tooltips"
+                     checked={form.ui.showtooltips} disabled={!settings.editable}
+                     on:change={settings.tooltips($event)} />
+              <div inert={!settings.editable || !form.ui.showtooltips}>
+                <div class="field-list spread wide">
+                  <span class="field__hint">Tooltip delay (ms)</span>
+                  <input type="number" value-type="I32" constraint={settings.delay}
+                         value={form.ui.tooltipdelayms} disabled={!settings.editable || !form.ui.showtooltips}
+                         on:change={settings.delayChanged($event)} class="control" />
+                </div>
+              </div>
+            </div>
+            <SettingSlider settings={settings} editor={form.scale} frame="settings.ui_scale" title="UI scale" scale={true} />
+          </div>
+          <div class="wide hairline" />
+          <div class="panel-list wide" id="settings.group.typography">
+            <h3 class="subheading">Typography</h3>
+            <SettingSlider settings={settings} editor={form.primary} frame="settings.font_size" title="Primary text" />
+            <SettingSlider settings={settings} editor={form.secondary} frame="settings.secondary_font_size" title="Secondary text" />
+            <SettingSlider settings={settings} editor={form.monospace} frame="settings.mono_font_size" title="Monospace" />
+            <SettingSlider settings={settings} editor={form.text} frame="settings.text_input_font_size" title="Text fields" />
+          </div>
+          <div class="wide hairline" />
+          <div class="panel-row align-center wrap wide" id="settings.group.environment">
+            <h3 class="subheading">Environment</h3>
+            <span class="muted">Firefox · hardware WebGPU · Wayland</span>
+          </div>
+        </div>
+        <div class="wide hairline" />
+        <div class="panel-row align-center" id="settings.footer">
+          <button class="action" id="settings.reset" on:press={settings.reset}>Reset GUI settings…</button>
+          <div class="flex-row centered grow" id="settings.save_state"><span class="muted">{saveState}</span></div>
+          <button class="action preferences__done" id={close} on:press={settings.close}>Done</button>
+        </div>
+        <else>
+          <div class="stack preferences__waiting">
+            <span>{settings.failed ? "Settings could not be saved. See Status for details." : "Waiting for settings…"}</span>
+            <button class="action" id={close} on:press={settings.close}>Close</button>
+          </div>
+        </else>
+      </if>
+    </div>
+  </Modal>
+</template>
+<style>
+  .preferences { gap: 16px; }
+  .preferences--ready { gap: 10px; height: 100%; max-height: 492px; }
+  .layout-choice { min-width: 92px; }
+  .layout-choice:selected { color: primary; font-weight: 600; }
+  .preferences__body { overflow-y: auto; padding: 0 4px; }
+  .preferences__done { min-width: 72px; }
+  .preferences__waiting { gap: 12px; }
+</style>

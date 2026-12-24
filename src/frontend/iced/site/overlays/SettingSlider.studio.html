@@ -1,0 +1,28 @@
+<use component="SettingReadout" from="./SettingReadout.studio.html" />
+<use style="./settings.scss" />
+<bindings>
+  global settings: Preferences
+  prop editor: Editor
+  prop frame: Id
+  prop title: Text
+  prop scale: Bool = false
+</bindings>
+<template>
+  <div class="site panel-row align-center wide" id={frame}>
+    <div class="setting-label" id={id(frame, "label")}><span>{title}</span></div>
+    <if let="range" value={editor.range}>
+      <if test={scale}>
+        <input type="range" id={id(frame, "track")} value={editor.value}
+               min={range.minimum} max={range.maximum} step={0.01}
+               on:change={settings.slide(typed(Adjustment, editor.adjustment), $event)}
+               on:release={settings.released} class="control grow" />
+        <else>
+          <input type="range" value={editor.value} min={range.minimum} max={range.maximum}
+                 on:change={settings.slide(typed(Adjustment, editor.adjustment), $event)} class="control grow" />
+        </else>
+      </if>
+      <else><div class="grow" /></else>
+    </if>
+    <SettingReadout settings={settings} editor={editor} frame={frame} unit={scale ? "%" : "px"} />
+  </div>
+</template>

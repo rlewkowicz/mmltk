@@ -1,0 +1,37 @@
+<bindings>
+  global actions: ScalarActions
+  prop value: Scale
+  prop frame: Id
+  prop label: Text
+</bindings>
+<template>
+  <div class="site grid scalar">
+    <div class="field-row align-center wrap">
+      <span class="grow scalar__label">{label}</span>
+      <if let="whole" value={value.whole}>
+        <input type="number" value-type="U32" class="control scalar__value" id={id(frame, "value")}
+               value={whole.value} min={whole.minimum} max={whole.maximum} step={whole.step}
+               ignore-scroll={true} ignore-buttons={true} on:submit={actions.finish}
+               on:change={actions.integer(typed(ScaleTarget, value.target), $event)} />
+        <else>
+          <input type="number" class="control scalar__value" id={id(frame, "value")}
+                 value={value.current} min={value.minimum} max={value.maximum} step={value.step}
+                 typed-only={true} on:submit={actions.finish}
+                 on:change={actions.change(typed(ScaleTarget, value.target), $event)} />
+        </else>
+      </if>
+    </div>
+    <div class="stack justify-center scalar__range" id={frame}>
+      <if test={value.minimum < value.maximum}>
+        <input type="range" value={value.current} min={value.minimum} max={value.maximum} step={value.step}
+               on:release={actions.finish} on:change={actions.change(typed(ScaleTarget, value.target), $event)} class="control" />
+      </if>
+    </div>
+  </div>
+</template>
+<style>
+  @container (min-width: 350px) { .scalar { grid-template-columns: 1fr 1fr; } }
+  .scalar__label { font-size: $secondary-size; }
+  .scalar__value { width: 84px; padding: 5px; }
+  .scalar__range { height: auto; }
+</style>

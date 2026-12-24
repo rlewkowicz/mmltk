@@ -1,0 +1,68 @@
+<bindings>
+  page gallery: ExploreGalleryTools
+  prop choices: [i32]
+  slot overlays?
+  derive counts = gallery.open ? (gallery.matching + " of " + gallery.total + " samples") : "No dataset open"
+</bindings>
+<template>
+  <div class="site stack tools">
+    <div class="workspace-toolbar wrap">
+      <div class="panel-row align-center">
+        <img src={Icon.Grid} alt="" />
+        <h2 class="workspace-title">Gallery</h2>
+      </div>
+      <span class="muted truncate" title={counts}>{counts}</span>
+      <span class="selectable muted truncate">{match gallery.order {
+        ExploreOrder.Sequential => "Sequential order",
+        ExploreOrder.Shuffled => "Shuffled order",
+        none => "Order unavailable"
+      }}</span>
+      <div class="grow" />
+      <if test={gallery.canFeature}>
+        <button class="action disclosure" id="explore.gallery.mode"
+                on:press={gallery.grid(typed(Bool, gallery.featured))}>
+          <img src={Icon.Grid} alt="" />
+          <span>{gallery.featured ? "Grid" : "Filmstrip"}</span>
+        </button>
+      </if>
+      <div class="field-row">
+        <button class="action quiet" id="explore.gallery.earlier" on:press={gallery.earlier}>Earlier</button>
+        <button class="action quiet" id="explore.gallery.later" on:press={gallery.later}>Later</button>
+      </div>
+      <if test={gallery.shuffled}>
+        <button class="action" id="explore.gallery.reshuffle" on:press={gallery.reshuffle}>Reshuffle</button>
+      </if>
+      <div class="control-row align-center">
+        <span class="muted">Columns</span>
+        <select class="control column-count" id="explore.gallery.columns" items={choices} as="choice"
+                selected={gallery.columns} label={choice} option-id={id("explore.gallery.columns", choice)}
+                wheel={false} disabled={!gallery.editable} on:change={gallery.columns($event)} />
+      </div>
+      <button class="action disclosure" id="explore.gallery.options.toggle" selected={gallery.expanded}
+              on:press={gallery.options(typed(Bool, !gallery.expanded))}>
+        <span>View options</span>
+        <img src={Icon.Disclosure(gallery.expanded)} alt="" />
+      </button>
+    </div>
+    <div id="explore.gallery.options" reveal={gallery.expanded} animate-resize={false}>
+      <div class="section-row align-center wrap options">
+        <slot name="overlays" message="OverlayMessage" on:message={gallery.overlay($event)} />
+        <if test={!gallery.overlays}><span class="selectable muted">Overlays unavailable</span></if>
+        <div class="control-row align-center wrap">
+          <input type="checkbox" id="explore.gallery.augmentation" label="Augmentation preview"
+                 checked={gallery.augmented} disabled={!gallery.canAugment} on:change={gallery.augment($event)} class="control" />
+          <button class="action" id="explore.gallery.augmentation.reroll" on:press={gallery.reroll}>Reroll augmentation</button>
+          <if let="seed" value={gallery.seed}>
+            <span class="selectable muted" id="explore.gallery.augmentation.seed">Seed {seed}</span>
+            <else><span class="muted" id="explore.gallery.augmentation.seed">Seed unavailable</span></else>
+          </if>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  .tools { background: card; }
+  .options { padding: 2px 14px 8px; }
+  .column-count { width: 54px; padding: 6px; }
+</style>

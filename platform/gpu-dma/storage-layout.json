@@ -1,0 +1,11 @@
+{
+  "schema": 2,
+  "default_shards": 0,
+  "test_budget_bytes": 0,
+  "devices": [],
+  "compile_contract": {
+    "raw_target_admitted": false,
+    "raw_partition_writes": false,
+    "resize_partitions_during_compile": false
+  }
+}

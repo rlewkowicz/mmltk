@@ -1,0 +1,12 @@
+<bindings>
+  slot aspect
+  slot dashboard
+  slot progress?
+</bindings>
+<template>
+  <div class="site section-list wide align-center">
+    <slot name="progress" />
+    <slot name="dashboard" />
+    <slot name="aspect" />
+  </div>
+</template>

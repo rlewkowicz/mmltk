@@ -1,0 +1,254 @@
+#!/usr/bin/python3 -I
+"""The initial root enrollment takes a reviewed digest. Subsequent actions use only enrolled files."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def enroll():
+    _, _, expected, *capture = sys.argv
+    if len(capture) not in (0, 2):
+        raise RuntimeError("supply the reviewed application digest and staged browser host together")
+    if os.geteuid() or not re.fullmatch("[a-f0-9]{64}", expected):
+        raise RuntimeError("enrollment requires root and the reviewed manifest SHA-256")
+    os.umask(0o022)
+    cache = Path(__file__).resolve().parents[3] / "build/gpu-dma"
+    name = (cache / "current").read_text().strip()
+    if not re.fullmatch("[a-f0-9]{64}", name):
+        raise RuntimeError("invalid package identifier")
+    source = cache / name
+    raw = (source / "manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise RuntimeError("DMA package differs from approved digest")
+    globals()["IDENTITY"] = expected
+    exec((Path(__file__).parent / "check").read_text(), globals())
+    exec((Path(__file__).parent / "verify").read_text(), globals())
+    verify_gpu_targets(json.loads(raw), prefix=source)
+    BASE.mkdir(mode=0o755, exist_ok=True)
+    trusted(BASE)
+    files = json.loads(raw)["files"]
+    units = {target: str(member.relative_to(source)) for target, member in services(source).items()}
+    marker = BASE / "enrolled"
+
+    def prepare(stage):
+        stage.mkdir()
+        for relative, checksum in files.items():
+            require(not Path(relative).is_absolute() and ".." not in Path(relative).parts, "invalid package path")
+            path = stage / relative
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with (source / relative).open("rb") as src, path.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            require(digest(path) == checksum, "modified artifact " + relative)
+        (stage / "manifest.json").write_bytes(raw)
+
+    with exclusive():
+        binding = {}
+        if capture:
+            application, staged = capture
+            binary = Path(staged)
+            require(re.fullmatch("[a-f0-9]{64}", application) and binary.name == "mmltk-browser-host" and
+                    binary.resolve() == binary and binary.is_file() and os.access(binary, os.X_OK) and
+                    digest(binary) == application, "staged application differs from reviewed digest")
+            binding["application"] = application
+        record = transaction("enrolling", [PREFIX, *units, marker], **binding)
+        require(record.get("application") == binding.get("application"), "capture enrollment changed while resuming")
+        place(record, PREFIX, prepare)
+        for target, relative in units.items():
+            place(record, target, lambda stage: shutil.copyfile(PREFIX / relative, stage))
+        run("systemctl", "daemon-reload")
+        refresh_capture_access()
+        package(active=False)
+        run("systemctl", "enable", "--now", "mmltk-dma-helper.socket")
+        if UBUNTU:
+            run("systemctl", "disable", "--now", "mmltk-dma-recovery.timer")
+        else:
+            run("systemctl", "enable", "--now", "mmltk-dma-recovery.timer")
+        operative(active=True)
+        place(record, marker, lambda stage: stage.write_text(expected + "\n"))
+        print(json.dumps({"enrolled": expected, "reboot": False, **binding}))
+
+
+def inspect_initramfs(image, manifest):
+    with tempfile.TemporaryDirectory(dir=BASE) as temporary:
+        result = subprocess.run(["lsinitrd", "--unpack", str(image)], cwd=temporary, env=ENV,
+                                capture_output=True, text=True, timeout=120)
+        require(result.returncode == 0, "cannot inspect candidate initramfs: " + result.stderr[-512:])
+        root = Path(temporary)
+        for name, module in manifest["modules"].items():
+            installed = Path(run("modinfo", "-k", manifest["release"], "-n", name))
+            matches = list(root.glob("**/" + installed.name))
+            require(len(matches) == 1 and digest(matches[0]) == module["sha256"],
+                    "initramfs lacks the exact signed module " + name)
+        if unlock := manifest.get("unlock"):
+            installed = Path(run("modinfo", "-k", manifest["release"], "-n", "gpu_unlock"))
+            matches = list(root.glob("**/" + installed.name))
+            require(len(matches) == 1 and digest(matches[0]) == unlock["sha256"], "initramfs lacks exact GPU unlock module")
+            for firmware in unlock["firmware"]:
+                member = root / "usr/lib/firmware" / firmware
+                require(member.is_file() and digest(member) == manifest["files"]["unlock-firmware/" + firmware],
+                        "initramfs lacks exact GPU unlock firmware " + firmware)
+            early = root / "etc/cmdline.d/20-force_drivers.conf"
+            require(early.is_file() and "rd.driver.pre=gpu_unlock" in early.read_text().split(),
+                    "initramfs lacks early GPU unlock preload")
+        else:
+            require(not any(root.rglob("gpu_unlock.ko*")), "unexpected GPU unlock module in initramfs")
+        for name in root_modules():
+            installed = run("modinfo", "-k", manifest["release"], "-n", name)
+            require(installed == "(builtin)" or any(root.glob("**/" + Path(installed).name)),
+                    "initramfs lacks root-device module " + name)
+        for name in run("modinfo", "-k", manifest["release"], "-F", "firmware", "nvidia").splitlines():
+            candidates = [root / "usr/lib/firmware" / (name + suffix) for suffix in ("", ".xz", ".zst")]
+            require(any(path.is_file() for path in candidates), "initramfs lacks NVIDIA firmware " + name)
+        for path in root.glob("etc/cmdline.d/*.conf"):
+            contents = path.read_text().replace("-", "_")
+            if manifest.get("unlock") and path.name == "20-force_drivers.conf":
+                contents = contents.replace("rd.driver.pre=gpu_unlock", "")
+            require(not any(token in contents for token in ("optimize_", "gpu_unlock", "systemd.unit=", "nvidia_drm,")),
+                    "initramfs inherited diagnostic boot arguments")
+
+
+def root_modules():
+    return ("nvme", "nvme_core", "ext4" if UBUNTU else "btrfs")
+
+
+def build_initramfs(image, manifest, options):
+    unlock = manifest.get("unlock")
+    preload = ("--force-drivers", "gpu_unlock", "--include", str(PREFIX / "unlock-firmware"), "/usr/lib/firmware") if unlock else ("--omit-drivers", "gpu_unlock")
+    run("dracut", "--hostonly", "--no-hostonly-cmdline", "--kernel-cmdline", options,
+        "--nostrip", *preload, "--add-drivers",
+        " ".join(("nvidia", "nvidia-modeset", "nvidia-uvm", "nvidia-drm", *root_modules())), "--kver", manifest["release"],
+        str(image), seconds=600)
+    inspect_initramfs(image, manifest)
+
+
+def write_trial(path, state, manifest, kernel, image):
+    options = trial_options(state, manifest)
+    if UBUNTU:
+        root = state["options"].split()[0].removeprefix("root=UUID=")
+        path.write_text(f"""menuentry 'Ubuntu with MMLTK DMA' --id {TRIAL} {{
+    recordfail
+    load_video
+    set gfxpayload=$linux_gfx_mode
+    insmod gzio
+    insmod part_gpt
+    insmod ext2
+    search --no-floppy --fs-uuid --set=root {root}
+    linux /boot/{kernel.name} {options}
+    initrd /boot/{image.name}
+}}
+if [ "${{saved_entry}}" = "{TRIAL}" ]; then
+    set default="{TRIAL}"
+fi
+""")
+        run("grub-script-check", str(path))
+    else:
+        path.write_text(f"title Fedora Linux with mmltk DMA\nversion {manifest['release']}\nlinux /{kernel.name}\ninitrd /{image.name}\noptions {options}\n")
+
+
+def install():
+    state = preflight()
+    manifest = package()
+    release = manifest["release"]
+    if not UBUNTU and Path("/var/lib/dkms/gpu-unlock").is_dir():
+        # The package supplies its signed modules and no kernel-devel tree.
+        # DKMS's module--kernel override applies to every optional unlock version.
+        override = Path("/etc/dkms") / ("gpu-unlock--" + release + ".conf")
+        require(not override.with_name(override.stem + "-" + os.uname().machine + ".conf").exists(),
+                "unreviewed architecture-specific optional DKMS override")
+        contents = '# mmltk supplies its own signed gpu_unlock module.\nAUTOINSTALL="no"\n'
+        if override.exists():
+            require(override.read_text() == contents, "optional DKMS policy changed")
+        else:
+            publish(override, contents)
+            relabel(override)
+    modules = Path("/usr/lib/modules") / release
+    kernel, image, config, symbols = boot_files(release)
+    destinations = [modules, kernel, config, symbols, image, TRIAL_ENTRY]
+    if not (BASE / "install-started.json").exists() and (BASE / "predecessor.json").exists():
+        previous = read_receipt("predecessor")["identity"]
+        archived = PREFIX.parent / ("mmltk-dma-" + previous)
+        require(digest(archived / "manifest.json") == previous, "previous deployment manifest changed")
+        old = json.loads((archived / "manifest.json").read_text())
+        old_start = BASE / "history" / previous / "install-started.json"
+        if old["release"] == release and old_start.exists():
+            before = json.loads(old_start.read_text())
+            relevant = [name for name in manifest["files"] if name.startswith("lib/modules/") or
+                        name in ("vmlinuz", "config", "System.map")]
+            require(all(old["files"].get(name) == manifest["files"][name] for name in relevant),
+                    "same-release kernel or modules changed")
+            require(before["stock"]["options"] == state["options"], "same-release initramfs root options changed")
+            owned = {}
+            for path in destinations[:-1]:
+                if path.exists():
+                    actual = fingerprint(path)
+                    require(before["owned"].get(str(path)) == actual, "previous installation changed: " + str(path))
+                    owned[str(path)] = actual
+            receipt("install-started", paths=list(map(str, destinations)), owned=owned, stock=state)
+    record = transaction("install-started", destinations, stock=state)
+    # depmod indices are already included in the reviewed module tree.
+    place(record, modules, lambda stage: shutil.copytree(PREFIX / "lib/modules" / release, stage))
+    relabel(modules)
+    if not image.exists():
+        with tempfile.TemporaryDirectory(dir=BASE) as temporary:
+            staged_image = Path(temporary) / image.name
+            build_initramfs(staged_image, manifest, state["options"])
+            required = staged_image.stat().st_size + sum((PREFIX / name).stat().st_size
+                       for path, name in ((kernel, "vmlinuz"), (config, "config"), (symbols, "System.map")) if not path.exists())
+            require(shutil.disk_usage(BOOT_ROOT).free > required + (32 << 20), "insufficient room for verified boot files")
+            place(record, image, lambda stage: shutil.copyfile(staged_image, stage))
+    for path, name in ((kernel, "vmlinuz"), (config, "config"), (symbols, "System.map")):
+        place(record, path, lambda stage, name=name: shutil.copyfile(PREFIX / name, stage))
+    place(record, TRIAL_ENTRY, lambda stage: write_trial(stage, state, manifest, kernel, image))
+    relabel(*destinations[1:])
+    os.sync()
+    require(stock() == state and not selection().get("next_entry"), "stock boot changed during install")
+    return receipt("install", stock=state, files={str(f): digest(f) for f in (image, kernel, config, symbols, TRIAL_ENTRY)},
+                   reboot_required=not trial_boot(boot_identity(manifest)) or os.uname().release != release)
+
+
+def activate_default(recovery=None, nonce=None):
+    manifest = verify_files()
+    state = stock()
+    recovery = state if recovery is None else recovery
+    entry = fingerprint(TRIAL_ENTRY)
+    nonce = str(uuid.uuid4()) if nonce is None else nonce
+    require(not selection().get("next_entry"), "another tool owns the next boot")
+    receipt("trial-pending", stock=state, entry=entry, nonce=nonce)
+    receipt("default-pending", stock=state, recovery=recovery, entry=entry, nonce=nonce)
+    if UBUNTU:
+        grub_env("set", "saved_entry=" + TRIAL)
+    else:
+        run("grub2-set-default", TRIAL)
+    require(selection().get("saved_entry") == TRIAL and not selection().get("next_entry"),
+            "persistent DMA boot selection failed")
+    result = dict(stock=state,
+                  reboot_required=not trial_boot(boot_identity(manifest)) or os.uname().release != manifest["release"])
+    receipt("trial", nonce=nonce, **result)
+    receipt("default", stock=state, recovery=recovery, entry=entry, nonce=nonce)
+    (BASE / "default-pending.json").unlink()
+    sync_parent(BASE / "default-pending.json")
+    return result
+
+
+def arm(nonce):
+    require(not ARMING.exists(), "uncertain DMA activation must be restored")
+    state = preflight()
+    verify_files()
+    require(read_receipt("install")["stock"] == state, "stock path changed")
+    receipt("arming", nonce=nonce)
+    try:
+        return activate_default(state, nonce)
+    except BaseException:
+        ARMING.unlink(missing_ok=True)
+        raise
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["enroll"]:
+    enroll()

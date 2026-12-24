@@ -1,0 +1,14 @@
+<use component="EditorSurface" from="../../components/EditorSurface.studio.html" />
+<bindings>
+  prop frame: Id
+  slot default
+  slot handles?
+</bindings>
+<template>
+  <EditorSurface frame={frame}>
+    <div class="layer-stack fill">
+      <slot />
+      <slot name="handles" absolute={true} />
+    </div>
+  </EditorSurface>
+</template>

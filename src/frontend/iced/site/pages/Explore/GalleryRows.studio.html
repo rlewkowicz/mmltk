@@ -1,0 +1,27 @@
+<bindings>
+  prop before: F32
+  prop height: F32
+  prop after: F32
+  prop missing: Bool
+  prop empty: Bool
+  prop title: Text
+  slot default
+</bindings>
+<template>
+  <div class="site stack wide">
+    <div height={before} />
+    <if test={missing || empty}>
+      <div class="wide layer-stack" height={height}>
+        <slot />
+        <div class="cover stack centered workspace-notice" id="explore.gallery.empty">
+          <span class="title">{missing ? title : "No samples match the filters"}</span>
+        </div>
+      </div>
+      <else><div class="wide" height={height}><slot /></div></else>
+    </if>
+    <div height={after} />
+  </div>
+</template>
+<style>
+  .title { font-size: 22px; }
+</style>

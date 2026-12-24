@@ -1,0 +1,48 @@
+<use style="./annotate.scss" />
+<bindings>
+  page inspector: AnnotationProperties
+</bindings>
+<template>
+  <if let="spline" value={inspector.spline}>
+    <div class="site field-list">
+      <span>Spline knots and handles</span>
+      <div class="field-list">
+        <for each={spline} as="index" key={index}>
+          <button class="action" id={id("annotation.knot", index)} disabled={!inspector.available}
+                  on:press={inspector.knot(typed(U16, index))}>Knot {index}</button>
+        </for>
+      </div>
+      <div class="grid grid--pair">
+        <for each={spline.roles} as="role" key={role.kind}>
+          <if test={role.kind == AnnotationHandleRole.SplineInHandle || role.kind == AnnotationHandleRole.SplineOutHandle}>
+            <button class="action" id={id("annotation.handle", debug(role.kind))}
+                    selected={role.active} disabled={!inspector.available}
+                    on:press={inspector.role(typed(AnnotationHandleRole, role.kind))}>{role.kind == AnnotationHandleRole.SplineInHandle ? "Incoming handle" : "Outgoing handle"}</button>
+          </if>
+        </for>
+      </div>
+      <div class="grid grid--pair">
+        <for each={spline.modes} as="mode" key={mode.kind}>
+          <button class="action" id={id("annotation.handle.mode", debug(mode.kind))}
+                  selected={mode.active} disabled={!spline.editable}
+                  on:press={inspector.mode(typed(AnnotationSplineHandleMode, mode.kind))}>{match mode.kind {
+            AnnotationSplineHandleMode.Corner => "Independent handles",
+            AnnotationSplineHandleMode.Smooth => "Smooth tangent",
+            AnnotationSplineHandleMode.Mirrored => "Mirrored handles"
+          }}</button>
+        </for>
+      </div>
+      <div class="field-row">
+        <div class="stack">
+          <span class="field__hint">X</span>
+          <input type="text" value={spline.x} placeholder="Handle x" on:focus={inspector.focused} on:change={inspector.x($event)} class="control" />
+        </div>
+        <div class="stack">
+          <span class="field__hint">Y</span>
+          <input type="text" value={spline.y} placeholder="Handle y" on:focus={inspector.focused} on:change={inspector.y($event)} class="control" />
+        </div>
+      </div>
+      <button class="action" on:press={inspector.applyHandle}>Apply handle</button>
+    </div>
+  </if>
+</template>

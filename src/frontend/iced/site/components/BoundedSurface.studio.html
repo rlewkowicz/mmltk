@@ -1,0 +1,14 @@
+<bindings>
+  prop frame: Id
+  prop width: F32
+  prop height: F32
+  slot default
+</bindings>
+<template>
+  <div class="site flex-row justify-center wide">
+    <div class="surface__frame" id={frame} width={width} height={height}><slot /></div>
+  </div>
+</template>
+<style>
+  .surface__frame { background: workspace; }
+</style>

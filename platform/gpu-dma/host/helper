@@ -1,0 +1,149 @@
+#!/usr/bin/python3 -I
+"""One systemd-accepted local request per process. No request carries a path or command."""
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import uuid
+
+DIRECTORY = Path("/usr/local/lib/mmltk-dma/host")
+IDENTITY = Path("/var/lib/mmltk-dma/enrolled").read_text().strip()
+for name in ("check", "verify", "install", "restore"):
+    exec((DIRECTORY / name).read_text(), globals())
+
+
+def serve(connection, correlation):
+    connection.settimeout(10)
+    pid, uid, gid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    request, _, flags, _ = connection.recvmsg(512)
+    if flags & socket.MSG_TRUNC:
+        raise ValueError("oversized setup packet")
+    record = json.loads(request)
+    keys = {"v", "action", "package", "boot", "nonce", "selection", "session"}
+    if record.get("action") == "capture":
+        keys.add("route")
+    if set(record) != keys or record["v"] != 2:
+        raise ValueError("invalid setup protocol")
+    correlation.update(record)
+    action = record["action"]
+    if record["session"]:
+        require(re.fullmatch(r"[0-9a-f]{32}/[1-9][0-9]{0,19}", record["session"]) and
+                action in ("check", "install", "verify", "restore", "capture"), "invalid application operation")
+        if action != "restore":
+            require(package()["selection"] == record["selection"], "application and installed package differ")
+    else:
+        require(not record["selection"], "unbound package selection")
+    if action not in ("status", "preflight", "check", "install", "verify", "activate", "restore", "qualify", "capture"):
+        raise ValueError("invalid action")
+    if action == "capture" and (not record["session"] or not uid):
+        raise ValueError("capture requires the unprivileged native application")
+    if record["package"] != IDENTITY or record["boot"] != BOOT:
+        raise ValueError("package or boot changed")
+    nonce = str(uuid.UUID(record["nonce"]))
+    readonly = action in ("check", "preflight", "status")
+    if readonly:
+        if action in ("status", "check"):
+            result = inspection(action == "check")
+        else:
+            package()
+            result = {"stock": preflight(), "qualified": False}
+        connection.sendall(json.dumps(dict(record, ok=True, result=result)).encode())
+        return
+
+    def start():
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+    started = start()
+    if not authorize(connection, record, pid, uid, started):
+        return
+    with exclusive():
+        recover_capture()
+        claim_request(record, pid, uid, started)
+        def same_peer():
+            return (start() == started and
+                    struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)) == (pid, uid, gid)
+                    and (BASE / "enrolled").read_text().strip() == IDENTITY)
+        try:
+            require(same_peer(), "lost authorized peer")
+            if action == "capture":
+                intent = begin_capture(record, pid, uid, started)
+            connection.sendall(json.dumps(dict(record, ok=True, authorized=True)).encode())
+            acknowledge(connection, record, same_peer)
+            if action in ("verify", "qualify"):
+                require(not CHECKING.exists(), "unfinished DMA verification")
+                receipt("checking", nonce=nonce, operation=action, trial=read_receipt("trial-pending")["nonce"])
+            if action == "capture":
+                connection.settimeout(120)
+                packet, _, flags, _ = connection.recvmsg(16384)
+                require(packet and not flags & socket.MSG_TRUNC and same_peer(), "missing physical evidence")
+                evidence = json.loads(packet)
+                check_capture(record, evidence, pid)
+                result = dict(installed=True, verified=True, qualified=True, application_enrolled=True,
+                              route=evidence["identity"]["route"], evidence=evidence)
+            elif action == "qualify":
+                trial = verified_trial()
+                verify(read_receipt("verify"))
+                receipt("fixture", trial=trial, nonce=nonce, outcome="running")
+                connection.sendall(json.dumps(dict(record, ok=True, running=True)).encode())
+                connection.settimeout(630)
+                outcome = acknowledge(connection, record, same_peer, fixture=True)
+                result = receipt("fixture", trial=trial, nonce=nonce, outcome=outcome)
+                require(outcome == "passed", "fixture " + outcome)
+                verify(read_receipt("verify"))
+            elif action == "activate":
+                result = arm(nonce)
+            else:
+                result = {"install": install, "verify": verify, "restore": restore}[action]()
+            connection.settimeout(120 if action == "capture" else 10)
+            response = dict(record, ok=True, result=result)
+            if record["session"]:
+                response["installed"] = (BASE / "install.json").exists()
+                response["application_enrolled"] = bool(read_receipt("enrolling").get("application"))
+            connection.sendall(json.dumps(response, separators=(",", ":")).encode())
+            confirm_result(connection, record, same_peer, result)
+            if action == "capture":
+                complete_capture(connection, record, same_peer, intent, evidence, pid)
+                return
+            if action == "activate":
+                receipt("trial", nonce=nonce, **result)
+            receipt("acknowledged", operation=action, nonce=nonce, pid=pid, uid=uid)
+            connection.sendall(json.dumps(dict(record, ok=True, complete=True)).encode())
+            if action == "activate":
+                ARMING.unlink()
+            elif action in ("verify", "qualify"):
+                CHECKING.unlink()
+        except Exception as error:
+            if action == "capture":
+                recover_capture()
+            if action == "activate" and ARMING.exists() and read_receipt("arming")["nonce"] == nonce:
+                failed(str(error)[:512])
+            elif action in ("qualify", "verify") and CHECKING.exists():
+                if trial_boot():
+                    failed(str(error)[:512])
+                CHECKING.unlink(missing_ok=True)
+            receipt("failed-" + action, reason=str(error)[:512], nonce=nonce)
+            raise
+
+
+if sys.argv[1:] == ["disarm-uncertain"]:
+    if ARMING.exists() or CHECKING.exists() or any(capture_paths(route)[1].exists() for route in ("Usb", "Desktop")):
+        with exclusive():
+            recover_capture()
+            if ARMING.exists():
+                failed("DMA activation request interrupted")
+            elif CHECKING.exists():
+                failed("verification or fixture interrupted")
+elif sys.argv[1:] == ["recover"]:
+    with exclusive():
+        recover()
+elif not sys.argv[1:]:
+    with socket.socket(fileno=0) as connection:
+        correlation = {}
+        try:
+            serve(connection, correlation)
+        except Exception as error:
+            connection.sendall(json.dumps(dict(correlation, ok=False, error=str(error)[:512])).encode())
+else:
+    sys.exit("invalid helper mode")

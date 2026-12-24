@@ -1,0 +1,43 @@
+<bindings>
+  global session: SystemInspection
+  prop host: Host
+  derive info = host.info
+  derive busy = info.phase == SetupPhase.Checking || info.phase == SetupPhase.WaitingForCapture ||
+                info.phase == SetupPhase.Authorizing || info.phase == SetupPhase.Running
+  derive blocked = session.pending || busy
+  derive next = info.restartrequired ? "Restart the application to reopen the GPU." :
+    info.rebootrequired ? "A boot change is pending. Restart manually when ready." :
+    "Auto tries DMA first and uses host memory when unavailable."
+</bindings>
+<template>
+  <h3 class="subheading modal-heading">Host setup</h3>
+  <span class="site">Check reads local device status. Install and Restore stock require host authorization.</span>
+  <div class="site grid grid--trio-long">
+    <button class="action" id="system_info.Check" disabled={blocked}
+            on:press={session.setup(SetupAction.Check)}>Check</button>
+    <button class="action" id="system_info.Install" disabled={blocked}
+            on:press={session.setup(SetupAction.Install)}>Install</button>
+    <button class="action" id="system_info.Restore" disabled={blocked}
+            on:press={session.setup(SetupAction.Restore)}>Restore stock</button>
+  </div>
+  <if test={busy}>
+    <button class="action" id="system_info.cancel" disabled={session.pending}
+            on:press={session.setup(SetupAction.Cancel)}>Cancel request</button>
+  </if>
+  <div id="system_info.result" class="site">
+    <span>{debug(info.action)} · {debug(info.phase)}{"  "}{info.detail}</span>
+  </div>
+  <if test={!empty(info.kernel)}>
+    <span class="site">Kernel {info.kernel}   NVIDIA {info.driver}{"\nBoot "}{info.boot}</span>
+  </if>
+  <if test={!empty(info.package)}>
+    <span class="site">Package {info.package}{"\nRequest "}{info.nonce}</span>
+  </if>
+  <if test={info.phase == SetupPhase.Complete}>
+    <span class="site">Reboot required {info.rebootrequired}   Restart application {info.restartrequired}</span>
+    <span class="site">{next}</span>
+  </if>
+  <div id="system_info.routes" class="site">
+    <span>See GPU source storage, active readers and Live capture for the routes in use.</span>
+  </div>
+</template>

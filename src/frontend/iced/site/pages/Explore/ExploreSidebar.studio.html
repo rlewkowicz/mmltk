@@ -1,0 +1,23 @@
+<use component="HeaderFrame" from="../../components/HeaderFrame.studio.html" />
+<use style="../../shell.scss" />
+<use style="./explore.scss" />
+<bindings>
+  prop symbol: Icon
+  prop title: Text
+  prop frame: Id
+  slot default
+</bindings>
+<template>
+  <div class="site stack fill sidebar">
+    <HeaderFrame side={true}>
+      <img class="panel-icon" src={symbol} alt="" />
+      <h2 class="headline">{title}</h2>
+    </HeaderFrame>
+    <div class="grow scroll-y" id={frame}>
+      <div class="wide dock-stack"><slot /></div>
+    </div>
+  </div>
+</template>
+<style>
+  .sidebar { background: sidebar; }
+</style>

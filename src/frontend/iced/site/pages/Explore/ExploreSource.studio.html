@@ -1,0 +1,21 @@
+<bindings>
+  page source: ExploreSource
+  slot overlays
+</bindings>
+<template>
+  <div class="site flex-row wrap align-center source">
+    <div class="control-row wrap align-center">
+      <button class="action" id="explore.detail.fit" on:press={source.fit}>Fit to view</button>
+      <input type="checkbox" id="explore.detail.source.original" label="Show original dimensions"
+             checked={source.original} disabled={!source.enabled} on:change={source.original($event)} class="control" />
+    </div>
+    <div class="grow" />
+    <div class="panel-row wrap align-center">
+      <span>Overlays</span>
+      <slot name="overlays" message="OverlayMessage" on:message={source.overlay($event)} />
+    </div>
+  </div>
+</template>
+<style>
+  .source { gap: 20px; }
+</style>

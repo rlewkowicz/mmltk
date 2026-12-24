@@ -1,0 +1,102 @@
+#!/usr/bin/python3 -I
+"""Authenticate Ubuntu archive inputs and extract private build sources. Never install a DEB."""
+import lzma
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+
+def package_path(index, pin):
+    expected = {"Package": pin["package"], "Version": pin["version"], "Architecture": "amd64",
+                "SHA256": pin["sha256"]}
+    matches = []
+    for paragraph in index.split("\n\n"):
+        if not paragraph.startswith("Package: " + pin["package"] + "\n"):
+            continue
+        fields = dict(line.split(": ", 1) for line in paragraph.splitlines() if ": " in line and not line.startswith(" "))
+        if expected.items() <= fields.items():
+            matches.append(fields["Filename"])
+    require(len(matches) == 1, "pinned DEB missing or ambiguous in signed Ubuntu archive: " + pin["package"])
+    path = Path(matches[0])
+    require(path.parts[:2] == ("pool", pin["component"]) and ".." not in path.parts and
+            path.name == pin["package"] + "_" + pin["version"] + "_amd64.deb", "unexpected Ubuntu package path")
+    return path
+
+
+def prepare(cache, work, stage, pin, version):
+    cache.mkdir(exist_ok=True)
+    evidence = stage / "provenance/ubuntu"
+    evidence.mkdir(parents=True)
+    dist = Path("dists") / pin["suite"]
+
+    def fetch(relative, output):
+        for base in ("https://snapshot.ubuntu.com/ubuntu/" + pin["snapshot"], "https://archive.ubuntu.com/ubuntu"):
+            try:
+                run("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+                    "--proto-redir", "=https", "--max-time", "300", "--retry", "2",
+                    "--output", output, base + "/" + str(relative))
+                return
+            except subprocess.CalledProcessError:
+                if base.startswith("https://archive."):
+                    raise
+
+    signed = cache / "InRelease"
+    if not signed.exists():
+        fetch(dist / signed.name, work / signed.name)
+        signed = work / signed.name
+    release = work / "Release"
+    run("gpgv", "--keyring", "/usr/share/keyrings/ubuntu-archive-keyring.gpg", "--output", release, signed)
+    text = release.read_text()
+    require({"Origin: Ubuntu", "Suite: " + pin["suite"], "Version: " + pin["version"]} <= set(text.splitlines()),
+            "signed Ubuntu release differs from the selected archive")
+    hashes = {name: checksum for checksum, name in
+              re.findall(r"^ ([a-f0-9]{64}) +[0-9]+ (\S+)$", text.split("\nSHA256:\n", 1)[1], re.MULTILINE)}
+    shutil.copyfile(signed, evidence / signed.name)
+
+    def archive(package):
+        component = package["component"]
+        relative = component + "/binary-amd64/Packages"
+        index = cache / (component + ".Packages")
+        if not index.exists():
+            compressed = work / (index.name + ".xz")
+            fetch(dist / (relative + ".xz"), compressed)
+            require(digest(compressed) == hashes[relative + ".xz"], "changed Ubuntu compressed index")
+            with lzma.open(compressed) as source, (work / index.name).open("xb") as output:
+                shutil.copyfileobj(source, output)
+            index = work / index.name
+        require(digest(index) == hashes[relative], "changed Ubuntu archive index: " + component)
+        path = package_path(index.read_text(), package)
+        shutil.copyfile(index, evidence / index.name)
+        deb = cache / path.name
+        if not deb.exists():
+            fetch(path, work / path.name)
+            deb = work / path.name
+        require(digest(deb) == package["sha256"], "changed Ubuntu package: " + path.name)
+        if deb.parent == work:
+            deb.rename(cache / path.name)
+        return cache / path.name
+
+    require(pin["modules"]["package"] == "linux-modules-" + pin["release"] and
+            pin["driver"]["version"].split("-")[0] == version, "inconsistent Ubuntu source pins")
+    modules = archive(pin["modules"])
+    driver = archive(pin["driver"])
+    for file in evidence.iterdir():
+        if not (cache / file.name).exists():
+            (work / file.name).rename(cache / file.name)
+    config = work / "boot" / ("config-" + pin["release"])
+    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", modules], stdout=subprocess.PIPE) as stream:
+        subprocess.run(["tar", "-xf", "-", "-C", work, "./boot/" + config.name], stdin=stream.stdout,
+                       check=True, timeout=300)
+        require(stream.wait(timeout=30) == 0, "Ubuntu kernel archive extraction failed")
+    require(digest(config) == pin["config_sha256"], "Ubuntu kernel configuration changed")
+    run("dpkg-deb", "--extract", driver, work / "driver")
+    tree = work / "driver/usr/src" / ("nvidia-" + version)
+    require((tree / "nvidia/nv-kernel.o_binary").is_file() and (tree / "nvidia-modeset/nv-modeset-kernel.o_binary").is_file(),
+            "incomplete Ubuntu kernel-open objects")
+    tree.rename(work / "kernel-open")
+    notice = work / "driver/usr/share/doc" / pin["driver"]["package"] / "copyright"
+    require(digest(notice) == pin["copyright_sha256"], "Ubuntu NVIDIA copyright changed")
+    (stage / "licenses").mkdir(exist_ok=True)
+    shutil.copyfile(notice, stage / "licenses/NVIDIA")
+    return config

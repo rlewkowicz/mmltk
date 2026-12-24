@@ -1,0 +1,58 @@
+.control, .rule, .action, .icon { appearance: studio; }
+.toggle { width: 100%; min-width: 0; padding: 3px 0; font-size: 13px; }
+.rule { width: 100%; padding: 4px 0; }
+.rule--section { padding: 10px 0; }
+.progress-bar { height: 30px; }
+
+.action {
+  height: auto;
+  min-height: 32px;
+  padding: 7px 9px;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: normal;
+  text-align: center;
+  align-items: center;
+  justify-content: center;
+}
+.action.affirm { background: primary; }
+.action.run { min-height: 36px; padding: 6px 7px; font-size: 13px; font-weight: 600; }
+.icon.quiet, .action.quiet {
+  background: transparent;
+  border: 1px solid transparent;
+  &:selected { color: primary; }
+}
+.icon.quiet:focus-visible, .action.quiet:focus-visible { border-color: primary; }
+.action.destructive { background: danger; }
+.action.preparing { background: warning; }
+.disclosure { display: inline-flex; gap: $control-gap; }
+
+.icon {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  tooltip-overflow-wrap: anywhere;
+}
+
+/* Equal tracks let a row grow with its longest label. Breakpoints include the gutters. */
+.grid { display: grid; grid-template-columns: 1fr; gap: $control-gap; }
+.segments { padding: 2px; gap: 2px; }
+.action.segment { width: 100%; min-height: 27px; padding: 4px 5px; font-size: 12px; border-radius: 3px; }
+.action.segment:selected { font-weight: 600; }
+.grid--choices { grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); }
+@container (min-width: 146px) { .grid--pair-small { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 186px) { .grid--pair-short { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 226px) { .grid--pair { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 274px) { .grid--pair-long { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 314px) { .grid--pair-wide { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 222px) { .grid--trio-short { grid-template-columns: 1fr 1fr 1fr; } }
+@container (min-width: 270px) { .grid--trio-radio { grid-template-columns: 1fr 1fr 1fr; } }
+@container (min-width: 324px) { .grid--trio { grid-template-columns: 1fr 1fr 1fr; } }
+@container (min-width: 447px) { .grid--trio-long { grid-template-columns: 1fr 1fr 1fr; } }
+@container (min-width: 672px) { .grid--trio-wide { grid-template-columns: 1fr 1fr 1fr; } }
+@container (min-width: 426px) { .grid--four-short { grid-template-columns: 1fr 1fr 1fr 1fr; } }
+@container (min-width: 538px) { .grid--four { grid-template-columns: 1fr 1fr 1fr 1fr; } }
+@container (min-width: 642px) { .grid--four-wide { grid-template-columns: 1fr 1fr 1fr 1fr; } }
+@container (min-width: 894px) { .grid--six { grid-template-columns: 1fr 1fr 1fr 1fr 1fr 1fr; } }

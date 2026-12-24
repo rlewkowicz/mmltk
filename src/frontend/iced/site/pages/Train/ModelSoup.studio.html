@@ -1,0 +1,49 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page train: TrainingForm
+  derive locked = !train.editable
+</bindings>
+<template>
+  <div class="site field-list">
+    <if test={train.request.laneconfiguration.mode == TrainLaneMode.PeriodicAveraging}>
+      <span>Merge cadence</span>
+      <div class="grid grid--pair">
+        <for each={train.cadences} as="option" key={option.kind}>
+          <button class="action" id={id("train.merge", debug(option.kind))} selected={option.active}
+                  disabled={locked} on:press={train.cadence(typed(TrainMergeCadence, option.kind))}>
+            {match option.kind { TrainMergeCadence.Epoch => "Each epoch", TrainMergeCadence.Rounds => "Every N rounds" }}
+          </button>
+        </for>
+      </div>
+      <LabeledField label="Merge rounds">
+        <input type="number" value-type="U64" value={train.request.laneconfiguration.mergerounds}
+               constraint={train.rounds} disabled={locked || train.request.laneconfiguration.mergecadence != TrainMergeCadence.Rounds}
+               on:change={train.mergeRounds($event)} class="control" />
+      </LabeledField>
+      <span class="field__hint">Experimental: periodic averaging supports mixed optimizers; optimizer state and EMA remain per model.</span>
+    </if>
+    <CardSection title="Final model soup" minor={false}>
+      <div class="field-list">
+        <div class="grid policies">
+          <button class="action" id="train.final.default" on:press={train.defaultPolicy}>Mode default</button>
+          <for each={train.policies} as="policy" key={policy.kind}>
+            <button class="action" id={id("train.final", debug(policy.kind))} selected={policy.active}
+                    disabled={locked} on:press={train.finalPolicy(typed(TrainFinalPolicy, policy.kind))}>
+              {match policy.kind {
+                TrainFinalPolicy.Off => "Off",
+                TrainFinalPolicy.Uniform => "Uniform",
+                TrainFinalPolicy.Explicit => "Explicit",
+                TrainFinalPolicy.ValidationGreedy => "Validation-greedy"
+              }}
+            </button>
+          </for>
+        </div>
+        <span class="field__hint">Experimental: RF-DETR soups select native ordinary or EMA artifacts using validation. Individual models remain available.</span>
+      </div>
+    </CardSection>
+  </div>
+</template>
+<style>
+  @container (min-width: 549px) { .policies { grid-template-columns: 1fr 1fr 1fr 1fr 1fr; } }
+</style>

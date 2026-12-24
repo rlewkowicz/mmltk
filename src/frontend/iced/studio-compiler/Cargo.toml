@@ -1,0 +1,21 @@
+[package]
+name = "mmltk-studio-compiler"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[features]
+compile-fail-tests = []
+
+[dependencies]
+rustix = { version = "1.1.4", features = ["fs"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[[test]]
+name = "negative"
+path = "tests/negative.rs"
+required-features = ["compile-fail-tests"]
+
+[lints.rust]
+warnings = "deny"

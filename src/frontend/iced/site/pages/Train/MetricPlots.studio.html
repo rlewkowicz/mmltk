@@ -1,0 +1,21 @@
+<bindings>
+  prop count: Usize
+  prop spacing: F32
+  prop height: F32
+  slot lead?
+  slot charts
+</bindings>
+<template>
+  <div class="site stack fill" gap={spacing}>
+    <if test={height > 0.0}>
+      <div class="wide plot-lead" height={height}><slot name="lead" /></div>
+    </if>
+    <div class="grow wide plots" columns={count} gap={spacing}>
+      <slot name="charts" many={true} />
+    </div>
+  </div>
+</template>
+<style>
+  .plot-lead { flex-shrink: 0; min-height: 0; }
+  .plots { display: grid; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
+</style>

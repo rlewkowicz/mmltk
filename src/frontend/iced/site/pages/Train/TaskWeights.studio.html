@@ -1,0 +1,37 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<bindings>
+  page train: TrainingForm
+</bindings>
+<template>
+  <CardSection title="Task loss weights" minor={false}>
+    <div class="field-list">
+      <if let="config" value={train.admittedConfig}>
+        <span class="field__hint">Admitted artifact coefficients</span>
+        <span>Classification {config.clslosscoef} · Box L1 {config.bboxlosscoef} · GIoU {config.gioulosscoef}</span>
+        <match value={config.task}>
+          <case value={ModelTask.Detection} />
+          <case value={ModelTask.Segmentation}>
+            <span>Mask CE {config.maskcelosscoef} · Dice {config.maskdicelosscoef}</span>
+          </case>
+          <case value={ModelTask.Keypoints}>
+            <span>Joint L1 {config.keypointl1losscoef} · Findability {config.keypointfindablelosscoef} · Visibility {config.keypointvisiblelosscoef} · NLL {config.keypointnlllosscoef}</span>
+          </case>
+        </match>
+      </if>
+      <if let="preset" value={train.stock}>
+        <span class="field__hint">Fresh training uses stock task coefficients; Resume retains the saved run configuration.</span>
+        <span>Classification {preset.classificationlosscoefficient} · Box L1 {preset.boundingboxlosscoefficient} · GIoU {preset.generalizedioulosscoefficient}</span>
+        <match value={preset.task}>
+          <case value={ModelTask.Detection} />
+          <case value={ModelTask.Segmentation}>
+            <span>Mask CE {preset.maskcrossentropylosscoefficient} · Dice {preset.maskdicelosscoefficient}</span>
+          </case>
+          <case value={ModelTask.Keypoints}>
+            <span>Joint L1 {preset.keypointl1losscoefficient} · Findability {preset.keypointfindablelosscoefficient} · Visibility {preset.keypointvisiblelosscoefficient} · NLL {preset.keypointnlllosscoefficient}</span>
+            <span class="field__hint">Joint names, connections, flip pairs, and OKS sigmas come from the admitted dataset schema.</span>
+          </case>
+        </match>
+      </if>
+    </div>
+  </CardSection>
+</template>

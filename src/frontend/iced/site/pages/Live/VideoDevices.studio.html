@@ -1,0 +1,46 @@
+<bindings>
+  page video: VideoOptions
+</bindings>
+<template>
+  <div class="site control-list">
+    <div id="live.video.refresh" class="stack">
+      <button class="action" focusable={false} on:press={video.refresh}>Refresh devices</button>
+    </div>
+    <if test={video.refreshing}><span class="selectable">Looking for video devices…</span></if>
+    <if let="inventory" value={video.inventory}>
+      <if test={!empty(inventory.error)}>
+        <span class="selectable">Video device discovery failed · {inventory.error}</span>
+        <else>
+          <if test={empty(inventory.devices) && !video.refreshing}><span class="selectable">No video capture devices found</span></if>
+        </else>
+      </if>
+      <for each={inventory.devices} as="device" key={device.path}>
+        <div id={id("live.video.device", device.path)}>
+          <input type="checkbox" focusable={false} checked={video.selected != none && (video.selected ?? "") == device.path}
+                 disabled={!video.refresh || device.availability != VideoDeviceAvailability.Available}
+                 label={(empty(device.name) ? "" : device.name + " · ") + device.path + match device.availability {
+                   VideoDeviceAvailability.Available => "",
+                   VideoDeviceAvailability.NotCapture => " · No capture input",
+                   VideoDeviceAvailability.MultiplanarOnly => " · Requires multi-plane capture",
+                   VideoDeviceAvailability.NoStreaming => " · Streaming unavailable",
+                   VideoDeviceAvailability.NoSupportedFormat => " · V4L2 requires BGR, NV12 or MJPEG",
+                   VideoDeviceAvailability.PermissionDenied => " · Permission denied",
+                   VideoDeviceAvailability.Unavailable => " · Unavailable"
+                 }}
+                 on:change={video.select(typed(Text, device.path), $event)} class="control" />
+        </div>
+      </for>
+      <if test={inventory.truncated}><span class="selectable">Video device list reached capacity</span></if>
+    </if>
+    <if let="missing" value={video.missing}>
+      <span class="selectable">{video.inventory != none && !video.refreshing ? "Saved video device unavailable · " : "Saved video device · "}{missing}</span>
+    </if>
+  </div>
+  <div id="live.capture.usb" class="site stack">
+    <if let="link" value={video.link}>
+      <span class="selectable">USB {link.usbpath} · {link.speedmbps == none ? "speed unavailable" :
+         ((link.speedmbps ?? 0.0) >= 1000.0 ? ((link.speedmbps ?? 0.0) / 1000.0) + " Gb/s" : (link.speedmbps ?? 0.0) + " Mb/s")}</span>
+      <else><span class="selectable">USB link · not reported</span></else>
+    </if>
+  </div>
+</template>

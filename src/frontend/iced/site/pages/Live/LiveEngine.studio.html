@@ -1,0 +1,48 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page model: LiveEngine
+  slot deployment
+  derive preparing = model.running && !model.stopping && model.phase == LiveModelPhase.Preparing
+</bindings>
+<template>
+  <div class="site panel-list">
+    <span class="field__hint">Engine</span>
+    <div class="grid segments grid--trio-short">
+      <for each={model.engines} as="engine" key={engine.kind}>
+        <button class="action quiet segment" selected={engine.active} disabled={!model.editable}
+                id={match engine.kind {
+                  InferenceArtifactKind.Weights => "live.engine.native",
+                  InferenceArtifactKind.Onnx => "live.engine.onnx",
+                  InferenceArtifactKind.TensorRt => "live.engine.tensorrt"
+                }} on:press={model.engine(typed(InferenceArtifactKind, engine.kind))}>
+          {match engine.kind {
+            InferenceArtifactKind.Weights => "Native",
+            InferenceArtifactKind.Onnx => "ONNX",
+            InferenceArtifactKind.TensorRt => "TensorRT"
+          }}
+        </button>
+      </for>
+    </div>
+    <slot name="deployment" message="DeploymentMessage" on:message={model.deployment($event)} />
+    <LabeledField inline={true} label="Confidence">
+      <input type="number" value={model.confidence} constraint={model.limit} typed-only={true}
+             disabled={!model.editable} on:change={model.confidence($event)} class="control" />
+    </LabeledField>
+    <div class="field-list progress" id="live.model.progress" reveal={model.running}>
+      <span class="selectable phase" class:preparing={preparing}>
+        {!model.running ? "" : (model.stopping ? "Stopping Live…" : match model.phase {
+          LiveModelPhase.Disabled => "Model disabled",
+          LiveModelPhase.Preparing => "Preparing model…",
+          LiveModelPhase.Ready => "Model ready",
+          LiveModelPhase.Failed => "Model failed"
+        })}
+      </span>
+      <span class="selectable field__hint">{preparing ? model.activity : ""}</span>
+    </div>
+  </div>
+</template>
+<style>
+  .progress { min-height: 44px; }
+  .phase { color: secondary; }
+  .preparing { color: warning; }
+</style>

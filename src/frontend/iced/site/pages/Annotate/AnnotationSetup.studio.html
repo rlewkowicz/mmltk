@@ -1,0 +1,36 @@
+<use component="AnnotationSource" from="./AnnotationSource.studio.html" />
+<use component="Palette" from="./Palette.studio.html" />
+<use component="Objects" from="./Objects.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page setup: AnnotationSetup
+</bindings>
+<template>
+  <div class="site dock-stack">
+    <if let="source" value={setup.source}>
+      <AnnotationSource><span>{debug(source.source.source.kind)} {source.source.source.instance} · frame {source.source.revision} · {source.source.extent.width} × {source.source.extent.height}</span></AnnotationSource>
+      <else><AnnotationSource><span>Explore detail source unavailable</span></AnnotationSource></else>
+    </if>
+    <div class="panel-list card-content">
+      <div class="stack">
+        <span class="field__hint">Annotation output directory or .cbor file</span>
+        <input type="text" id={setup.field} placeholder="Annotation output" value={setup.output}
+               disabled={!setup.editable} on:focus={setup.focused} on:change={setup.directory($event)} class="control" />
+      </div>
+      <div class="control-list">
+        <for each={setup.dialogs} as="dialog" key={dialog.fact.stableFieldId}>
+          <button class="action" id={id("dialog", dialog.fact.stableFieldId)}
+                  disabled={!dialog.enabled}
+                  on:press={setup.browse(typed(U64, dialog.fact.stableFieldId))}>{dialog.fact.title}</button>
+        </for>
+      </div>
+      <if test={setup.legacy}>
+        <span class="field__hint">Legacy document attached to current image; historical source identity is unavailable.</span>
+      </if>
+      <button class="action" id="annotation.open" on:press={setup.open}>Open</button>
+      <button class="action" id="annotation.load" on:press={setup.load}>Reload annotations</button>
+    </div>
+    <Palette setup={setup} />
+    <Objects setup={setup} />
+  </div>
+</template>

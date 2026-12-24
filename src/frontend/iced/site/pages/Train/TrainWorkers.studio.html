@@ -1,0 +1,42 @@
+<bindings>
+  page train: TrainingForm
+  input settings: TrainDraft
+  prop locked: Bool
+</bindings>
+<template>
+  <div class="site control-list">
+    <div class="grid segments grid--trio-long">
+      <for each={train.modes} as="mode" key={mode.kind}>
+        <button class="action quiet segment" id={id("train.mode", debug(mode.kind))} selected={mode.active} disabled={locked}
+                on:press={train.mode(typed(TrainLaneMode, mode.kind))}>
+          {match mode.kind {
+            TrainLaneMode.SharedGradients => "Shared gradients",
+            TrainLaneMode.Independent => "Independent models",
+            TrainLaneMode.PeriodicAveraging => "Periodic averaging"
+          }}
+        </button>
+      </for>
+    </div>
+    <input type="checkbox" id="train.batch.automatic" label="Allow measured redistribution from the starting counts"
+           bind={settings.workflows.train.request.automatic_batches} disabled={locked} cadence="debounced" class="control" />
+    <span class="field__hint">Enter comma-separated values in rank order. Counts must add up to the global batch. Clear both fields for equal shares without caps.</span>
+    <input type="text" id="train.batch.counts" placeholder="Images per worker" value={train.counts}
+           disabled={locked} on:change={train.countsChanged($event)} class="control" />
+    <input type="text" id="train.batch.caps" placeholder="Maximum images per worker" value={train.caps}
+           disabled={locked} on:change={train.capsChanged($event)} class="control" />
+    <button class="action" id="train.batch.apply" focusable={false}
+            on:press={train.applyWorkers}>Apply counts and caps</button>
+    <if test={train.localExchange}>
+      <input type="checkbox" id="train.batch.alternate" disabled={locked}
+             label="Alternate per-GPU and global BatchNorm by epoch (experimental)"
+             checked={train.request.normalization == TrainingNormalization.AlternateCardGlobal}
+             on:change={train.alternate($event)} class="control" />
+    </if>
+    <if let="facts" value={train.admitted}>
+      <span class="field__hint">Admitted images per worker {debug(facts.rankbatches)} · Per GPU {debug(facts.cardbatches)} · Active BatchNorm layers {facts.activebatchnorm} · {debug(facts.normalization)}</span>
+      <for each={facts.workerplan} as="worker" key={worker.rank}>
+        <span class="field__hint">Rank {worker.rank} of {worker.worldsize} · GPU {worker.deviceid} · local rank {worker.localrank} · NUMA {worker.numanode} · CPUs {worker.cpuaffinity} · loader workers {worker.workerbudget}{"\n"}{worker.gpuuuid}</span>
+      </for>
+    </if>
+  </div>
+</template>

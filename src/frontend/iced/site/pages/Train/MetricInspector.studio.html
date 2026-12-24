@@ -1,0 +1,48 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<bindings>
+  page charts: ChartControls
+</bindings>
+<template>
+  <div class="site dock-stack">
+    <Card frame="train.card.summary" title="Run summary" symbol={Icon.Timing}>
+      <div class="section-list">
+        <div class="panel-row spread">
+          <span class="muted">Source</span>
+          <span class="reading">{charts.saved ? "Saved history" : "Current run"}</span>
+        </div>
+        <if test={!empty(charts.run)}>
+          <div class="panel-row">
+            <span class="muted">Run</span>
+            <span class="reading grow truncate selectable" title={charts.run}>{charts.run}</span>
+          </div>
+        </if>
+        <div class="panel-row">
+          <span class="muted">Series</span>
+          <span class="reading grow">{charts.sourceLabel}</span>
+        </div>
+        <if let="point" value={charts.latest}>
+          <div class="panel-row spread">
+            <span class="muted">Epoch</span>
+            <span class="reading">{fixed(point.epoch, 2)}</span>
+          </div>
+          <div class="panel-row spread">
+            <span class="muted">Step</span>
+            <span class="reading">{point.step}</span>
+          </div>
+        </if>
+      </div>
+    </Card>
+    <Card frame="train.card.plots" title="Plots" symbol={Icon.Route(FeatureId.Train)}>
+      <div class="panel-list">
+        <for each={charts.all} as="chart" key={chart.kind}>
+          <input type="checkbox" class="control toggle" id={id("train.plots", debug(chart.kind))}
+                 label={chart.label} checked={chart.visible}
+                 on:change={charts.visible(typed(Chart, chart.kind), $event)} />
+        </for>
+      </div>
+    </Card>
+  </div>
+</template>
+<style>
+  .reading { font-size: 13px; text-align: right; font-weight: 500; }
+</style>

@@ -1,0 +1,13 @@
+<bindings>
+  prop held: Bool
+  slot properties
+  slot review?
+</bindings>
+<template>
+  <div class="site dock-stack">
+    <slot name="properties" />
+    <if test={held}>
+      <slot name="review" />
+    </if>
+  </div>
+</template>

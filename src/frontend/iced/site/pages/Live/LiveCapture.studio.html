@@ -1,0 +1,70 @@
+<use component="VideoDevices" from="./VideoDevices.studio.html" />
+<bindings>
+  page capture: LiveCapture
+</bindings>
+<template>
+  <div class="site panel-list">
+    <div class="grid segments grid--pair-small">
+      <for each={capture.sources} as="source" key={source.kind}>
+        <button class="action quiet segment" selected={source.active} disabled={!capture.selectable}
+                id={source.kind == LiveSource.Screen ? "live.source.screen" : capture.videoId}
+                title={match source.kind {
+                  LiveSource.Screen => "Capture a monitor through the desktop screen chooser",
+                  LiveSource.VideoDevice => "Capture from the selected video device"
+                }} on:press={capture.source(typed(LiveSource, source.kind))}>
+          {source.kind == LiveSource.Screen ? "Screen" : "Video"}
+        </button>
+      </for>
+    </div>
+    <if let="video" value={capture.video}><VideoDevices video={video} /></if>
+    <div class="panel-row align-center wrap">
+      <span class="field__hint">Frame rate</span>
+      <div class="grid grow segments rate-options" class:rate-options--single={capture.full == none && capture.half == none}>
+        <button class="action quiet segment" id="live.rate.source" title="Use the source cadence without a requested cap"
+                selected={capture.automatic.selected} disabled={!capture.editable}
+                on:press={capture.rate(typed(SourceRate, capture.automatic.rate))}>Source</button>
+        <if let="full" value={capture.full}>
+          <button class="action quiet segment" id="live.rate.preferred" title={"Use the full source rate · " + full.label}
+                  selected={full.selected} disabled={!capture.editable}
+                  on:press={capture.rate(typed(SourceRate, full.rate))}>Full</button>
+        </if>
+        <if let="half" value={capture.half}>
+          <button class="action quiet segment" id="live.rate.half" title={"Use half the source rate · " + half.label}
+                  selected={half.selected} disabled={!capture.editable}
+                  on:press={capture.rate(typed(SourceRate, half.rate))}>Half</button>
+        </if>
+      </div>
+    </div>
+    <div class="field-row align-center">
+      <input class="grow control" type="text" id="live.rate.custom" value={capture.custom} placeholder="FPS or fraction"
+             disabled={!capture.editable} on:change={capture.custom($event)} />
+      <button class="icon" id="live.rate.apply" title="Apply custom frame rate" on:press={capture.apply}>
+        <img src={Icon.Apply} alt="Apply custom frame rate" disabled={!capture.apply} />
+      </button>
+    </div>
+    <if let="limit" value={capture.cap}><span class="field__hint selectable">Requested cap · {limit}</span></if>
+    <if let="rate" value={capture.full}><span class="field__hint selectable">Source rate · {rate.label}</span></if>
+    <if let="rate" value={capture.negotiated}><span class="field__hint selectable">Negotiated rate · {rate}</span></if>
+    <if let="frame" value={capture.current}>
+      <if test={frame.source == LiveSource.VideoDevice && !empty(frame.pixelformat)}>
+        <span class="selectable" id="live.capture.format">Capture format · {frame.pixelformat}</span>
+      </if>
+      <span class="selectable" id="live.capture.delivered" title-for="Delivered frames"
+            title="Measured usable frame arrivals before rate caps. A capture card may repeat HDMI images; delivery rate does not establish distinct HDMI frames.">Delivered frames · {capture.delivered == none ? "—" : fixed(capture.delivered ?? 0.0, 1) + " FPS"}</span>
+    </if>
+    <if let="frame" value={capture.sized}>
+      <span class="selectable field__hint">{capture.screen ? "Screen" : "Capture resolution"} · {frame.sourceextent.width} × {frame.sourceextent.height}</span>
+      <else>
+        <span class="selectable field__hint">{capture.screen ? (capture.active ? "Choose a monitor in the desktop prompt" : "Choose a monitor at Start") : "Capture resolution · native default"}</span>
+      </else>
+    </if>
+    <div id="live.analysis.enabled">
+      <input class="control toggle" type="checkbox" label="Enable model" checked={capture.analysis}
+             disabled={!capture.editable} on:change={capture.analysis($event)} />
+    </div>
+  </div>
+</template>
+<style>
+  .rate-options { min-width: 158px; grid-template-columns: 1fr 1fr 1fr; }
+  .rate-options--single { min-width: 0; grid-template-columns: 1fr; }
+</style>

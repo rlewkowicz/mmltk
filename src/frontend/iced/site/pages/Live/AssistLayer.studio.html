@@ -1,0 +1,93 @@
+<use component="ClassTargets" from="./ClassTargets.studio.html" />
+<use component="Header" from="../../components/Header.studio.html" />
+<bindings>
+  page assist: LiveAssist
+  prop layer: LiveAssistLayer
+  slot default
+  derive frame = id("live.assist.layer", layer.id.value)
+  derive action = id("live.assist", layer.id.value)
+</bindings>
+<template>
+  <div class="site control-list">
+    <Header>
+      <div class="control-list wide">
+        <span class="wide title">Layer settings</span>
+        <button class="action" id="live.assist.close" on:press={assist.edit(LiveAssistEdit.Close)}>Close editor</button>
+      </div>
+    </Header>
+    <input id={id(frame, "name")} type="text" placeholder="Layer name" value={layer.name}
+           on:change={assist.layer(typed(U32, layer.id.value), LiveAssistEdit.Name($event))} class="control" />
+    <input id={id(frame, "enabled")} type="checkbox" class="control toggle" label="Enable layer" checked={layer.enabled}
+           on:change={assist.layer(typed(U32, layer.id.value), LiveAssistEdit.Enabled($event))} />
+    <div class="grid grid--trio-long">
+      <button class="action" id={id(action, "up")} disabled={!assist.up}
+              on:press={assist.edit(LiveAssistEdit.Move(-1))}>Move up</button>
+      <button class="action" id={id(action, "down")} disabled={!assist.down}
+              on:press={assist.edit(LiveAssistEdit.Move(1))}>Move down</button>
+      <button class="action" id={id(action, "reset")} on:press={assist.edit(LiveAssistEdit.Reset)}>Reset layer</button>
+    </div>
+    <span class="label">Target class</span>
+    <ClassTargets targets={assist.targets} frame={action} compact={false} />
+    <span class="label">Limit to region</span>
+    <div class="grid grid--four-wide">
+      <button class="action" id={id(action, "whole")} selected={layer.domain == none}
+              on:press={assist.edit(LiveAssistEdit.Domain(none))}>Whole image</button>
+      <for each={assist.domains} as="candidate" key={candidate.region.id.value}>
+        <button class="action" id={id(action, "domain", candidate.region.id.value)}
+                selected={candidate.selected} disabled={!candidate.enabled}
+                on:press={assist.domain(typed(LiveSpatialBinding, candidate.region.binding), typed(VisualRegion, candidate.region.area))}>
+          Region {candidate.region.id.value}
+        </button>
+      </for>
+    </div>
+    <input id={id(frame, "allow-cutoff")} type="checkbox" class="control toggle" label="Allow cutoff"
+           checked={layer.allowcutoff} disabled={layer.domain == none || layer.outsidedomain}
+           on:change={assist.layer(typed(U32, layer.id.value), LiveAssistEdit.AllowCutoff($event))} />
+    <div class="grid grid--trio-long">
+      <button class="action" id={id(action, "refine")} selected={!layer.createmask}
+              on:press={assist.edit(LiveAssistEdit.CreateMask(false))}>Refine detections</button>
+      <button class="action" id={id(action, "create")} selected={layer.createmask}
+              disabled={layer.target == none || layer.domain == none}
+              on:press={assist.edit(LiveAssistEdit.CreateMask(true))}>Build masks in region</button>
+    </div>
+    <input id={id(frame, "detections")} type="checkbox" class="control toggle" label="Inside detected boxes"
+           checked={layer.detectiondomain} disabled={layer.createmask}
+           on:change={assist.layer(typed(U32, layer.id.value), LiveAssistEdit.DetectionDomain($event))} />
+    <hr class="rule" />
+    <span class="label">Mask operation</span>
+    <div class="grid operations">
+      <for each={assist.operations} as="operation" key={operation.kind}>
+        <button class="action" selected={operation.active} id={id(action, "mask", debug(operation.kind))}
+                on:press={assist.edit(LiveAssistEdit.MaskOperation(operation.kind))}>
+          {match operation.kind {
+            AssistMaskOperation.None => "Preview only",
+            AssistMaskOperation.Add => "Add pixels",
+            AssistMaskOperation.Subtract => "Suppress pixels",
+            AssistMaskOperation.Intersect => "Keep selected",
+            AssistMaskOperation.Replace => "Replace mask"
+          }}
+        </button>
+      </for>
+    </div>
+    <input id={id(frame, "touching-mask")} type="checkbox" class="control toggle"
+           label={assist.suppress || layer.maskoperation == AssistMaskOperation.Subtract
+                  ? "Only islands touching prior suppression" : "Only islands touching the current mask"}
+           checked={layer.touchingmaskonly} disabled={layer.recipe.hint.enabled}
+           on:change={assist.layer(typed(U32, layer.id.value), LiveAssistEdit.TouchingMaskOnly($event))} />
+    <div class="grid grid--trio-long">
+      <button class="action" id={id(action, "choose-region")} selected={assist.choosing}
+              disabled={empty(assist.domains)} on:press={assist.edit(LiveAssistEdit.ChooseRegion)}>Use drawn region</button>
+      <button class="action" id={id(action, "inside")} selected={!layer.outsidedomain}
+              disabled={layer.domain == none} on:press={assist.edit(LiveAssistEdit.Outside(false))}>Inside</button>
+      <button class="action" id={id(action, "outside")} selected={layer.outsidedomain}
+              disabled={layer.domain == none || layer.createmask} on:press={assist.edit(LiveAssistEdit.Outside(true))}>Outside</button>
+    </div>
+    <hr class="rule" />
+    <slot />
+  </div>
+</template>
+<style>
+  .title { font-size: 16px; }
+  .label { font-size: 14px; }
+  @container (min-width: 724px) { .operations { grid-template-columns: 1fr 1fr 1fr 1fr 1fr; } }
+</style>

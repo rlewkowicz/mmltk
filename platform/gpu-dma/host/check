@@ -1,0 +1,607 @@
+#!/usr/bin/python3 -I
+"""Shared read-only checks and durable host receipts. Run only from the enrolled package."""
+import ctypes
+import signal
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import uuid
+
+BASE = Path("/var/lib/mmltk-dma")
+MAINTENANCE = BASE / "maintenance"
+PREFIX = Path("/usr/local/lib/mmltk-dma")
+BOOT_ROOT = Path("/boot")
+OS_RELEASE = {key: value.strip('"') for key, value in
+              (line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)}
+UBUNTU = OS_RELEASE.get("ID") == "ubuntu"
+MACHINE_ID = Path("/etc/machine-id")
+BLS = BOOT_ROOT / "loader/entries"
+TRIAL = "mmltk-dma"
+TRIAL_ENTRY = BOOT_ROOT / "grub/custom.cfg" if UBUNTU else BLS / (TRIAL + ".conf")
+BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+LIVE = Path("/run/mmltk-dma")
+ARMING = BASE / "arming.json"
+CHECKING = BASE / "checking.json"
+ENV = {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C", "HOME": "/root"}
+
+
+def require(test, reason):
+    if not test:
+        raise RuntimeError(reason)
+
+
+def trusted(path):
+    info = path.lstat()
+    require(not info.st_uid and not info.st_mode & 0o022 and
+            (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)), "unsafe " + str(path))
+    return info
+
+
+def fingerprint(path):
+    info = trusted(path)
+    entries = {}
+    if stat.S_ISDIR(info.st_mode):
+        for item in sorted(path.rglob("*")):
+            if stat.S_ISREG(trusted(item).st_mode):
+                entries[str(item.relative_to(path))] = digest(item)
+        checksum = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+    else:
+        checksum = digest(path)
+    return {"inode": info.st_ino, "sha256": checksum}
+
+
+def transaction(action, destinations, **detail):
+    if (BASE / (action + ".json")).exists():
+        record = read_receipt(action)
+        require(record["paths"] == list(map(str, destinations)) and
+                all(record[key] == value for key, value in detail.items()), "different pending transaction")
+    else:
+        record = None
+    for path in destinations:
+        trusted(path.parent)
+        if os.path.lexists(path):
+            require(record and record["owned"].get(str(path)) == fingerprint(path), "foreign destination " + str(path))
+    return record or receipt(action, paths=list(map(str, destinations)), owned={}, **detail)
+
+
+def place(record, path, prepare):
+    if os.path.lexists(path):
+        require(record["owned"].get(str(path)) == fingerprint(path), "destination changed")
+        return
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        stage = Path(tmp) / path.name
+        prepare(stage)
+        record["owned"][str(path)] = fingerprint(stage)
+        os.sync()
+        publish(BASE / (record["action"] + ".json"), json.dumps(record))
+        if ctypes.CDLL(None, use_errno=True).renameat2(-100, bytes(stage), -100, bytes(path), 1):
+            raise OSError(ctypes.get_errno(), "exclusive publication failed", str(path))
+        os.sync()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run(*command, seconds=30):
+    result = subprocess.run(command, capture_output=True, text=True, timeout=seconds, env=ENV, cwd="/",
+                            stdin=subprocess.DEVNULL)
+    require(result.returncode == 0, f"{command[0]} exited {result.returncode}: {result.stderr[:512]}")
+    return result.stdout.strip()
+
+
+def relabel(*paths):
+    if Path("/sys/fs/selinux/enforce").exists():
+        run("restorecon", "-R", *map(str, paths), seconds=120)
+
+
+def publish(path, contents, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(contents.encode())
+        stream.flush()
+        os.fchmod(stream.fileno(), mode)
+        os.fsync(stream.fileno())
+    os.replace(stream.name, path)
+    sync_parent(path)
+
+
+def sync_parent(path):
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def prepare_receipt(action, **detail):
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return dict(schema=1, action=action, timestamp=now, boot=BOOT, package=IDENTITY, qualified=False, **detail)
+
+
+def commit_receipt(entry):
+    action, now = entry["action"], entry["timestamp"]
+    raw = json.dumps(entry, sort_keys=True) + "\n"
+    publish(BASE / "receipts" / BOOT / (now + "-" + action + ".json"), raw)
+    publish(BASE / (action + ".json"), raw)
+    return entry
+
+
+def receipt(action, **detail):
+    return commit_receipt(prepare_receipt(action, **detail))
+
+
+def read_receipt(action):
+    record = json.loads((BASE / (action + ".json")).read_text())
+    require(record["action"] == action and record["package"] == IDENTITY, "stale " + action + " receipt")
+    return record
+
+
+def services(prefix):
+    return {**{Path("/etc/systemd/system") / unit.name: unit for unit in (prefix / "systemd").iterdir()},
+            **{Path("/etc/udev/rules.d") / rule.name: rule for rule in (prefix / "host").glob("*.rules")},
+            Path("/usr/share/polkit-1/actions/org.mmltk.dma.policy"): prefix / "host/org.mmltk.dma.policy"}
+
+
+def refresh_capture_access():
+    if not any((PREFIX / "host").glob("*.rules")):
+        return
+    run("udevadm", "control", "--reload-rules")
+    for product in ("009b", "009c", "009d"):
+        run("udevadm", "trigger", "--action=change", "--subsystem-match=usb",
+            "--attr-match=idVendor=0fd9", "--attr-match=idProduct=" + product, "--settle")
+
+
+def operative(active):
+    policy = json.loads((PREFIX / "sources.lock.json").read_text())["optional_service_dropin"]
+    for path, source in services(PREFIX).items():
+        trusted(path)
+        require(digest(path) == digest(source), "changed service or policy")
+        if path.suffix in (".service", ".socket", ".timer"):
+            require(run("systemctl", "show", "-p", "FragmentPath", "--value", path.name.replace("@.", "@check.")) == str(path),
+                    "unexpected service override")
+            overrides = run("systemctl", "show", "-p", "DropInPaths", "--value", path.name.replace("@.", "@check."))
+            if overrides:
+                require(path.suffix == ".service" and overrides in policy, "unreviewed service overrides")
+                vendor = Path(overrides)
+                trusted(vendor)
+                require(vendor.resolve() == vendor and digest(vendor) == policy[overrides], "changed service override")
+    if not active:
+        return
+    units = ["mmltk-dma-helper.socket"] if UBUNTU else ["mmltk-dma-recovery.timer", "mmltk-dma-helper.socket"]
+    for unit in units:
+        require(run("systemctl", "is-enabled", unit) == "enabled" and
+                run("systemctl", "is-active", unit) == "active", "inactive DMA helper")
+
+
+def package_integrity():
+    path = PREFIX / "manifest.json"
+    require(digest(path) == IDENTITY, "changed enrolled DMA package manifest")
+    manifest = json.loads(path.read_text())
+    require(manifest["schema"] == 1 and manifest["driver"]["abi"] == 1, "unsupported DMA package")
+    names = (PREFIX / "package-files.txt").read_text().splitlines()
+    sources = set(names) | {"builder", "development"}
+    if "stock" in manifest:
+        sources.add("stock")
+    if "deployment.json" in manifest["files"]:
+        sources.add("deployment")
+        require(manifest["sources"].get("deployment") == manifest["files"]["deployment.json"],
+                "changed GPU deployment identity")
+    require(set(manifest["sources"]) == sources and
+            hashlib.sha256("".join(manifest["sources"][name] for name in names).encode()).hexdigest() == manifest["selection"],
+            "changed source identity")
+    if "stock" in manifest:
+        require(digest(PREFIX / "stock.json") == manifest["sources"]["stock"] and
+                json.loads((PREFIX / "stock.json").read_text()) == manifest["stock"], "changed stock source provenance")
+    for name, expected in manifest["files"].items():
+        trusted(PREFIX / name)
+        require(digest(PREFIX / name) == expected, "changed installed artifact: " + name)
+    return manifest
+
+
+def grub_env(*args):
+    if not UBUNTU:
+        return run("grub2-editenv", "-", *args)
+    path = BOOT_ROOT / "grub/grubenv"
+    require(path.resolve() == path and trusted(path).st_size == 1024 and path.is_file(), "unsafe GRUB environment")
+    return run("grub-editenv", str(path), *args)
+
+
+def selection():
+    lines = grub_env("list").splitlines()
+    fields = dict(line.split("=", 1) for line in lines if "=" in line)
+    require(len(lines) == len(fields), "ambiguous GRUB environment")
+    if UBUNTU:
+        require(all(key == "saved_entry" or (key == "next_entry" and (not value or value == TRIAL))
+                    for key, value in fields.items()), "foreign Ubuntu boot selection or GRUB override")
+    return fields
+
+
+def ubuntu_menu(text, release, root):
+    # Only accept the Ubuntu environment branch with an immutable index-zero
+    # fallback and its final 41_custom hook. Never evaluate GRUB or shell input.
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    body = "\n".join(lines)
+    preamble = '''if [ -s $prefix/grubenv ]; then
+set have_grubenv=true
+load_env
+fi
+if [ "${env_block}" ] ; then
+set env_block="(${root})${env_block}"
+export env_block
+load_env -f "${env_block}"
+fi
+if [ "${initrdfail}" = 2 ]; then
+set initrdfail=
+elif [ "${initrdfail}" = 1 ]; then
+set next_entry="${prev_entry}"
+set prev_entry=
+save_env prev_entry
+if [ "${next_entry}" ]; then
+set initrdfail=2
+fi
+fi
+if [ "${next_entry}" ] ; then
+set default="${next_entry}"
+set next_entry=
+if [ "${env_block}" ] ; then
+save_env -f "${env_block}" next_entry
+else
+save_env next_entry
+fi
+set boot_once=true
+else
+set default="0"
+fi'''
+    hook = '''if [ -f ${config_directory}/custom.cfg ]; then
+source ${config_directory}/custom.cfg
+elif [ -z "${config_directory}" -a -f $prefix/custom.cfg ]; then
+source $prefix/custom.cfg
+fi'''
+    require(body.startswith(preamble + "\n") and body.endswith("\n" + hook) and TRIAL not in body,
+            "unsupported Ubuntu GRUB environment, default or custom hook")
+    # The stock graphics and initrdfail helpers only read these variables.
+    # Reject further selection commands and redirections of the final hook.
+    middle = re.sub(r"\$\{(?:default|prefix|env_block)\}", "", body[len(preamble):-len(hook)])
+    require(not re.search(r"\b(?:next_entry|default|prefix|env_block|config_directory|load_env|configfile|"
+                          r"source|fallback|eval|normal)\b", middle),
+            "unexpected Ubuntu GRUB selection or hook override")
+    first = next((index for index, line in enumerate(lines) if line.startswith(("menuentry ", "submenu "))), None)
+    require(first is not None and lines[first] == "menuentry 'Ubuntu' --class ubuntu --class gnu-linux --class gnu "
+            "--class os $menuentry_id_option 'gnulinux-simple-" + root + "' {",
+            "Ubuntu is not the ordinary first boot entry")
+    entry = lines[first + 1:first + 12]
+    require(len(entry) == 11 and entry[:8] == [
+        "recordfail", "load_video", "set gfxpayload=$linux_gfx_mode", "insmod gzio",
+        "if [ x$grub_platform = xxen ]; then insmod xzio; insmod lzopio; fi", "insmod part_gpt", "insmod ext2",
+        "search --no-floppy --fs-uuid --set=root " + root] and
+        entry[9:] == ["initrd /boot/initrd.img-" + release, "}"], "unexpected Ubuntu boot images or root")
+    args = entry[8].split()
+    require(args[:4] == ["linux", "/boot/vmlinuz-" + release, "root=UUID=" + root, "ro"] and
+            all(token in ("quiet", "splash") or re.fullmatch(r"crashkernel=[0-9GMK,:-]+", token) for token in args[4:]),
+            "unexpected Ubuntu stock kernel or arguments")
+    return " ".join(args[2:])
+
+
+def ubuntu_stock():
+    lock = json.loads((PREFIX / "sources.lock.json").read_text())
+    pin = lock["ubuntu"]
+    release = pin["release"]
+    require(OS_RELEASE.get("VERSION_ID") == pin["version"] and os.uname().machine == "x86_64",
+            "unsupported Ubuntu release or architecture")
+    grub = BOOT_ROOT / "grub/grub.cfg"
+    root = run("findmnt", "-n", "-o", "UUID", "/")
+    require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", root) and
+            run("findmnt", "-n", "-o", "TARGET", "-T", str(grub)) == "/" and
+            run("findmnt", "-n", "-o", "FSTYPE", "/") == "ext4" and
+            re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+p[0-9]+", run("findmnt", "-n", "-o", "SOURCE", "/")) and
+            not run("grub-probe", "--target=abstraction", str(grub.parent / "grubenv")),
+            "Ubuntu requires GRUB and ext4 on the same direct NVMe root")
+    kernel = BOOT_ROOT / ("vmlinuz-" + release)
+    config = BOOT_ROOT / ("config-" + release)
+    initrd = BOOT_ROOT / ("initrd.img-" + release)
+    defaults = Path("/etc/default/grub")
+    files = {}
+    for path in (grub, defaults, Path("/etc/grub.d/41_custom"), kernel, config, initrd,
+                 Path("/usr/lib/modules") / release / "modules.dep"):
+        require(trusted(path).st_size and path.resolve() == path and path.is_file(), "unsafe stock artifact: " + str(path))
+        files[str(path)] = digest(path)
+    require(files[str(config)] == pin["config_sha256"] and
+            re.findall(r"^\s*GRUB_DEFAULT=(.*)$", defaults.read_text(), re.MULTILINE) == ["0"],
+            "changed stock Ubuntu configuration or default")
+    for path, owner in ((kernel, "linux-image-" + release), (config, pin["modules"]["package"])):
+        require(run("dpkg-query", "-S", str(path)) == owner + ": " + str(path) and
+                run("dpkg-query", "-W", "-f=${Status}\t${Architecture}\t${Version}", owner) ==
+                "install ok installed\tamd64\t" + pin["modules"]["version"], "Ubuntu stock package changed: " + owner)
+    run("grub-script-check", str(grub))
+    options = ubuntu_menu(grub.read_text(), release, root)
+    selection()
+    return dict(release=release, entry="0", options=options, files=files)
+
+
+def stock_entry(entry):
+    if UBUNTU:
+        require(entry == "0", "Ubuntu stock default must be entry zero")
+        return ubuntu_stock()
+    fields = selection()
+    machine = MACHINE_ID.read_text().strip()
+    require(re.fullmatch("[0-9a-f]{32}", machine) and entry.startswith(machine + "-"),
+            "entry is not the machine's stock kernel")
+    baseline = entry[len(machine) + 1:]
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+-[0-9]+\.fc[0-9]+\.(?:x86_64|aarch64)", baseline),
+            "not an ordinary Fedora stock release")
+    bls = BLS / (entry + ".conf")
+    require(trusted(bls).st_size <= 16384, "oversized stock BLS entry")
+    lines = [line.split() for line in bls.read_text().splitlines() if line.strip()]
+    require(not any(line[0] in ("efi", "devicetree", "linuxefi", "initrdefi") for line in lines),
+            "unexpected stock boot image")
+
+    def tokens(key, suffix=None):
+        matches = [line[1:] for line in lines if line[0] == key]
+        require(len(matches) == 1 and 0 < len(matches[0]) <= 256, "ambiguous stock " + key)
+        words = matches[0]
+        if suffix and words[-1] == "$" + suffix:
+            require(not fields.get(suffix), "unsupported nonempty " + suffix)
+            words.pop()
+        require(words and all(re.fullmatch("[a-zA-Z0-9_.,:/=+@%-]{1,1024}", word) for word in words),
+                "unsupported stock " + key + " token")
+        return words
+
+    kernel = tokens("linux")
+    image = tokens("initrd", "tuned_initrd")
+    require(tokens("version") == [baseline] and kernel == ["/vmlinuz-" + baseline] and
+            image == ["/initramfs-" + baseline + ".img"], "entry is not the matching stock image")
+    files = {str(bls): digest(bls)}
+    for name in (kernel[0], image[0]):
+        path = BOOT_ROOT / name.lstrip("/")
+        trusted(path)
+        require(path.resolve() == path and path.is_file(), "stock boot artifact unavailable")
+        files[str(path)] = digest(path)
+    options = " ".join(tokens("options", "tuned_params"))
+    require(all(word not in options.replace("-", "_") for word in
+                ("mmltk_dma", "peer_vidmem", "gpu_unlock", "optimize_", "systemd.run", "systemd.unit=",
+                 "initrd=", "BOOT_IMAGE=", "init=")), "experimental or recovery stock arguments")
+    return {"release": baseline, "entry": entry, "options": options, "files": files}
+
+
+def stock_package(state):
+    release = state["release"]
+    kernel = BOOT_ROOT / ("vmlinuz-" + release)
+    fields = run("rpm", "-qf", str(kernel), "--qf", "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}").split("\t")
+    require(len(fields) == 5 and fields[0] == "kernel-core" and
+            fields[2] + "-" + fields[3] + "." + fields[4] == release, "kernel is not owned by the matching Fedora stock package")
+    require(OS_RELEASE.get("ID") == "fedora" and
+            fields[3].endswith(".fc" + OS_RELEASE["VERSION_ID"]) and fields[4] == os.uname().machine,
+            "stock kernel belongs to a different Fedora release or architecture")
+    modules = Path("/usr/lib/modules") / release
+    for path in (modules / "modules.dep", BOOT_ROOT / ("config-" + release)):
+        require(path.is_file(), "stock kernel is incomplete: " + str(path))
+    words = state["options"].split()
+    roots = [word.removeprefix("root=") for word in words if word.startswith("root=")]
+    require(roots == ["UUID=" + run("findmnt", "-n", "-o", "UUID", "/")], "stock entry targets a different root filesystem")
+    if run("findmnt", "-n", "-o", "FSTYPE", "/") == "btrfs":
+        flags = [value for word in words if word.startswith("rootflags=")
+                 for value in word.removeprefix("rootflags=").split(",")]
+        actual = run("findmnt", "-n", "-o", "FS-OPTIONS", "/").split(",")
+        selected = [value for value in flags if value.startswith(("subvol=", "subvolid="))]
+        require(selected and all(value in actual or
+                (value.startswith("subvol=") and "subvol=/" + value.removeprefix("subvol=").lstrip("/") in actual)
+                for value in selected), "stock entry targets a recovery root instead of the current system")
+    return fields[1:4]
+
+
+def latest_stock():
+    candidates, rejected = [], []
+    machine = MACHINE_ID.read_text().strip()
+    for path in sorted(BLS.glob(machine + "-*.conf")):
+        try:
+            state = stock_entry(path.stem)
+            evr = stock_package(state)
+            candidates.append((state, evr))
+        except (OSError, RuntimeError) as error:
+            rejected.append({"entry": path.stem, "reason": str(error)})
+    require(candidates, "no complete ordinary Fedora stock boot entry: " + json.dumps(rejected))
+    # Eligible Fedora stable releases contain only numeric version components.
+    # The package epoch precedes the numeric upstream and Fedora release fields.
+    def order(candidate):
+        epoch, version, release = candidate[1]
+        return (int(epoch), tuple(map(int, version.split("."))), tuple(map(int, re.findall(r"[0-9]+", release))))
+    return max(candidates, key=order)[0], rejected
+
+
+def stock():
+    if (BASE / "install-started.json").exists():
+        started = read_receipt("install-started")
+        baseline = started["stock"]
+        if UBUNTU and os.path.lexists(TRIAL_ENTRY):
+            require(started["owned"].get(str(TRIAL_ENTRY)) == fingerprint(TRIAL_ENTRY), "foreign DMA entry file")
+        current = stock_entry(baseline["entry"])
+        require(current == baseline, "recorded stock recovery artifacts changed")
+        return current
+    if UBUNTU:
+        require(not os.path.lexists(TRIAL_ENTRY), "foreign Ubuntu custom.cfg")
+        return ubuntu_stock()
+    return latest_stock()[0]
+
+
+def recovery_selection(fields, trial, ubuntu=False):
+    next_entry = fields.get("next_entry", "")
+    if next_entry and next_entry != trial:
+        raise RuntimeError("another tool owns the next boot")
+    if ubuntu:
+        require(not fields.get("saved_entry"), "unexpected Ubuntu saved entry")
+        return "0", next_entry == trial
+    if not fields.get("saved_entry") or fields["saved_entry"] == trial:
+        raise RuntimeError("missing safe saved boot")
+    return fields["saved_entry"], next_entry == trial
+
+
+def restore_selection():
+    default_path = BASE / "default.json"
+    if default_path.exists() or (BASE / "default-pending.json").exists():
+        default = read_receipt("default" if default_path.exists() else "default-pending")
+        state = default["recovery"]
+        require(stock_entry(state["entry"]) == state, "persistent recovery artifacts changed")
+        fields = selection()
+        require(fields.get("saved_entry", "") in ("", TRIAL, state["entry"], default["stock"]["entry"]) and
+                fields.get("next_entry", "") in ("", TRIAL), "another tool owns boot selection")
+        if fields.get("next_entry"):
+            require(fingerprint(TRIAL_ENTRY) == default["entry"], "changed owned boot entry")
+            grub_env("unset", "next_entry")
+        if UBUNTU:
+            grub_env("unset", "saved_entry")
+        else:
+            run("grub2-set-default", state["entry"])
+        restored = not selection().get("saved_entry") if UBUNTU else selection().get("saved_entry") == state["entry"]
+        require(restored and not selection().get("next_entry"), "could not restore stock boot")
+        return state
+    selected, disarm = recovery_selection(selection(), TRIAL, UBUNTU)
+    started = read_receipt("install-started")
+    require(stock() == started["stock"], "saved stock identity changed")
+    if disarm:
+        pending = read_receipt("trial-pending")
+        require(pending["boot"] == BOOT and pending["stock"] == started["stock"] and
+                pending["entry"] == started["owned"][str(TRIAL_ENTRY)] and
+                (read_receipt("arming" if ARMING.exists() else "trial")["nonce"] == pending["nonce"]) and
+                (ARMING.exists() or not (BASE / "closed.json").exists() or read_receipt("closed")["nonce"] != pending["nonce"]), "unowned DMA selection")
+        if UBUNTU or os.path.lexists(TRIAL_ENTRY):
+            require(fingerprint(TRIAL_ENTRY) == pending["entry"], "foreign DMA entry file")
+        require(read_receipt("install")["files"][str(TRIAL_ENTRY)] == pending["entry"]["sha256"],
+                "DMA installation mismatch")
+        require(recovery_selection(selection(), TRIAL, UBUNTU) == (selected, True), "DMA boot ownership changed")
+        grub_env("unset", "next_entry")
+    require(recovery_selection(selection(), TRIAL, UBUNTU) == (selected, False), "could not restore stock boot")
+    return stock()
+
+
+def running_stock(state, release, args):
+    if UBUNTU:
+        require(args == ["BOOT_IMAGE=/boot/vmlinuz-" + release, *state["options"].split()], "changed Ubuntu boot arguments")
+    require(release == state["release"] and
+            [arg for arg in args if not arg.startswith("BOOT_IMAGE=")] ==
+            state["options"].split(), "not running saved stock boot")
+
+
+def preflight(armed=False, current=None):
+    current = stock() if current is None else current
+    selected = selection()
+    require((not selected.get("next_entry")) if UBUNTU else
+            selected.get("next_entry", "") == (TRIAL if armed else ""), "unexpected boot selection")
+    require(Path("/var/log/journal").is_dir(), "persistent journal unavailable")
+    require(run("systemctl", "is-active", "display-manager") == "active", "desktop unavailable")
+    require(not Path("/sys/firmware/efi/efivars").is_dir() or
+            run("mokutil", "--sb-state").startswith("SecureBoot disabled"),
+            "this DMA kernel is not enrolled for Secure Boot")
+    if UBUNTU:
+        require((Path("/sys/module/nvidia/version").read_text().strip() ==
+                 json.loads((PREFIX / "sources.lock.json").read_text())["sources"]["exporter"]["version"]),
+                "running Ubuntu NVIDIA version differs from the DMA package")
+        if not trial_boot():
+            running_stock(current, os.uname().release, Path("/proc/cmdline").read_text().split())
+    for key in (("grub-editenv" if UBUNTU else "grub2-set-default"), "dracut", "lsinitrd", "depmod", "modinfo", "journalctl"):
+        require(shutil.which(key, path=ENV["PATH"]), "missing host prerequisite " + key)
+    return current
+
+
+def exclusive():
+    lock = os.fdopen(os.open(BASE / "setup.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w")
+    signal.alarm(60)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    finally:
+        signal.alarm(0)
+    return lock
+
+
+def boot_files(release):
+    # 10_linux enumerates /boot/vmlinuz-* and /boot/vmlinux-* on Ubuntu.
+    prefix = TRIAL + "-" if UBUNTU else ""
+    return tuple(BOOT_ROOT / (prefix + name + "-" + release + suffix)
+                 for name, suffix in (("vmlinuz", ""), ("initramfs", ".img"), ("config", ""), ("System.map", "")))
+
+
+def trial_options(state, manifest):
+    options = [word for word in state["options"].split() if not word.startswith("mitigations=")]
+    options.extend(("mmltk_dma=" + boot_identity(manifest), "nvidia-drm.peer_vidmem_dmabuf=1",
+                    "nvidia-drm.peer_vidmem_target=" + ",".join(manifest["driver"]["pci"]),
+                    "oops=panic", "panic=30", "mitigations=off"))
+    if unlock := manifest.get("unlock"):
+        options.extend(("gpu_unlock.targets=" + unlock["pci"], "gpu_unlock." + unlock["parameter"] + "=1"))
+    return " ".join(options)
+
+
+def boot_identity(manifest):
+    # A legacy installed package's exact manifest digest is its boot token.
+    # Repacking preserves it only after verifying every kernel artifact.
+    identity = manifest.get("boot_identity", IDENTITY)
+    require(re.fullmatch(r"[0-9a-f]{64}", identity), "invalid DMA boot identity")
+    return identity
+
+
+def trial_boot(identity=None):
+    # Recovery must still recognize a DMA boot when its package is corrupt.
+    # Admission supplies the reviewed token and independently checks live bytes.
+    tokens = [word.removeprefix("mmltk_dma=") for word in Path("/proc/cmdline").read_text().split()
+              if re.fullmatch(r"mmltk_dma=[0-9a-f]{64}", word)]
+    return bool(tokens) if identity is None else tokens == [identity]
+
+
+def revoke():
+    for name in ("usb", "desktop", "verified"):
+        (LIVE / (name + ".json")).unlink(missing_ok=True)
+
+
+def capture_paths(route):
+    require(route in ("Usb", "Desktop"), "unknown capture route")
+    name = route.lower()
+    return LIVE / (name + ".json"), BASE / ("pending-" + name + ".json")
+
+
+def claim_request(record, pid, uid, started):
+    directory = BASE / "requests" / BOOT
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / str(uuid.UUID(record["nonce"]))
+    require(not os.path.lexists(path), "replayed request")
+    publish(path, json.dumps(dict(record, pid=pid, uid=uid, started=started)), 0o600)
+
+
+def begin_capture(record, pid, uid, started):
+    route = record["route"]
+    destination, marker = capture_paths(route)
+    require(not marker.exists(), "capture confirmation unfinished")
+    intent = receipt(marker.stem, route=route, nonce=record["nonce"], trial=read_receipt("trial-pending")["nonce"],
+                     session=record["session"], pid=pid, uid=uid, started=started)
+    destination.unlink(missing_ok=True)
+    return intent
+
+
+def authorize(connection, record, pid, uid, started):
+    if uid:
+        try:
+            run("pkcheck", "--action-id", "org.mmltk.dma.modify", "--process",
+                f"{pid},{started},{uid}", "--allow-user-interaction", seconds=90)
+        except Exception as error:
+            connection.sendall(json.dumps(dict(record, ok=False, denied=True, error=str(error)[:512])).encode())
+            return False
+    return True
+
+
+def acknowledge(connection, record, same_peer, fixture=False):
+    import socket
+    packet, _, flags, _ = connection.recvmsg(512)
+    require(same_peer() and packet and not flags & socket.MSG_TRUNC, "lost authorized peer")
+    reply = json.loads(packet)
+    outcome = reply.pop("outcome", None)
+    require(reply == record and (outcome in ("passed", "failed", "timeout") if fixture else outcome is None),
+            "mismatched setup acknowledgement")
+    return outcome

@@ -1,0 +1,21 @@
+<use component="Card" from="../components/Card.studio.html" />
+<bindings>
+  slot profiles
+  slot capture
+  prop provenance: OptionText
+  slot devices
+  slot model
+  slot tracking
+</bindings>
+<template>
+  <div class="site dock-stack">
+    <Card symbol={Icon.Camera} frame="live.card.capture" title="Capture">
+      <slot name="profiles" />
+      <slot name="capture" />
+    </Card>
+    <if let="origin" value={provenance}><div class="card-content"><span class="muted selectable">{origin}</span></div></if>
+    <slot name="model" />
+    <slot name="devices" />
+    <slot name="tracking" />
+  </div>
+</template>

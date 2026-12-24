@@ -1,0 +1,20 @@
+<use component="Modal" from="./Modal.studio.html" />
+<use component="FileBrowser" from="./FileBrowser.studio.html" />
+<bindings>
+  global picker: Picker
+</bindings>
+<template>
+  <if let="listing" value={picker.listing}>
+    <Modal frame="dialog.file.active" part-class:panel="picker-open">
+      <FileBrowser picker={picker} listing={listing} />
+    </Modal>
+    <else>
+      <Modal frame="dialog.file.active" part-class:panel="picker-opening">
+        <div class="panel-list">
+          <h2 class="headline modal-title">{picker.title}</h2>
+          <span>Opening…</span>
+        </div>
+      </Modal>
+    </else>
+  </if>
+</template>

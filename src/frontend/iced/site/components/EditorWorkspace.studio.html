@@ -1,0 +1,46 @@
+<use component="EditorPanes" from="./EditorPanes.studio.html" />
+<use component="WorkflowOptions" from="./WorkflowOptions.studio.html" />
+<bindings>
+  prop page: FeatureId
+  prop width: F32
+  prop panes: PaneLayout
+  prop summary: Text
+  prop caption: Text
+  prop setup_position: ScrollPosition
+  prop center_position: ScrollPosition
+  prop tools_position: ScrollPosition
+  slot setup
+  slot workspace
+  slot settings
+  slot inspector
+  slot footer
+  derive inSetup = page == FeatureId.Predict || page == FeatureId.Validate || page == FeatureId.Export
+</bindings>
+<template>
+  <div class="site tall" width={width} key={page}>
+    <if test={inSetup}>
+      <EditorPanes page={page} panes={panes} summary={summary} caption={caption}
+                   setup_position={setup_position} center_position={center_position} tools_position={tools_position}>
+        <fill name="setup">
+          <div class="dock-stack">
+            <slot name="setup" />
+            <WorkflowOptions page={page}><slot name="settings" /></WorkflowOptions>
+          </div>
+        </fill>
+        <fill name="workspace"><slot name="workspace" /></fill>
+        <fill name="inspector"><slot name="inspector" /></fill>
+        <fill name="footer"><slot name="footer" /></fill>
+      </EditorPanes>
+      <else>
+        <EditorPanes page={page} panes={panes} summary={summary} caption={caption}
+                     setup_position={setup_position} center_position={center_position} tools_position={tools_position}>
+          <fill name="setup"><slot name="setup" /></fill>
+          <fill name="workspace"><slot name="workspace" /></fill>
+          <fill name="settings"><WorkflowOptions page={page}><slot name="settings" /></WorkflowOptions></fill>
+          <fill name="inspector"><slot name="inspector" /></fill>
+          <fill name="footer"><slot name="footer" /></fill>
+        </EditorPanes>
+      </else>
+    </if>
+  </div>
+</template>

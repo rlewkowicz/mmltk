@@ -1,0 +1,107 @@
+<use component="Scalar" from="../../components/Scalar.studio.html" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<bindings>
+  page classes: LiveClasses
+  global actions: ScalarActions
+</bindings>
+<template>
+  <if test={classes.total == 0}>
+    <span class="site">Enable a model to load its class catalog</span>
+    <else>
+      <div class="site panel-list">
+        <div class="control-row align-center">
+          <div class="grow">
+            <input type="text" class="control wide" id="live.classes.search" placeholder="Search classes"
+                   value={classes.search} on:change={classes.search($event)} />
+          </div>
+          <button class="icon" id="live.classes.sort" title="Sort by catalog, name or detections"
+                  on:press={classes.sort}>
+            <img src={Icon.Sort} disabled={!classes.sort} alt="Change class order" />
+          </button>
+        </div>
+        <div class="control-row align-center spread">
+          <span class="muted">{classes.shown} of {classes.total} · {classes.order}</span>
+          <button class="action quiet filter" id="live.classes.frame" selected={classes.filtered}
+                  on:press={classes.filter}>In frame</button>
+        </div>
+        <div class="stack">
+          <if let="detail" value={classes.detail}>
+            <div id={id("live.class", detail.cursor.revision, detail.cursor.row, "editor")}
+                 reveal={classes.open} animate-resize={false} class="stack">
+              <div class="flex-row align-center spread">
+                <span class="muted">Class settings</span>
+                <button class="icon quiet" id={id("live.class", detail.cursor.revision, detail.cursor.row, "close")}
+                        title="Close class settings" on:press={classes.select(typed(LiveCatalogCursor, detail.cursor))}>
+                  <img src={Icon.Close} alt="Close class settings" />
+                </button>
+              </div>
+              <if let="count" value={detail.admitted}>
+                <span class="muted">{count} pass display rules</span>
+              </if>
+              <if let="name" value={detail.name}>
+                <CardPanel symbol={Icon.Grid} title={name} subtitle={detail.overridden ? "Class override" : "Inherits global confidence"}>
+                  <div class="control-list">
+                    <div class="grid limits">
+                      <if test={classes.editable}>
+                        <Scalar actions={actions} value={detail.confidence} label="Confidence"
+                                frame={id("live.class", detail.cursor.revision, detail.cursor.row, "threshold")} />
+                        <else><span>Confidence {fixed(detail.confidence.current, 2)}</span></else>
+                      </if>
+                      <div class="field-list">
+                        <span class="field__hint">Maximum detections · 0 = unlimited</span>
+                        <input type="number" value-type="U32" class="control number" ignore-scroll={true}
+                               id={id("live.class", detail.cursor.revision, detail.cursor.row, "maximum")}
+                               value={detail.maximum} min={0} max={4294967295} disabled={!classes.editable}
+                               on:change={classes.maximum($event)} />
+                      </div>
+                    </div>
+                    <span class="field__hint">Mask stacking · {detail.order == 0 ? "Back" : "Layer " + detail.order}</span>
+                    <div class="grid grid--pair-short">
+                      <button class="action" id={id("live.class", detail.cursor.revision, detail.cursor.row, "front")}
+                              on:press={classes.front}>Bring to front</button>
+                      <button class="action" id={id("live.class", detail.cursor.revision, detail.cursor.row, "back")}
+                              on:press={classes.back}>Send to back</button>
+                      <if test={detail.overridden}>
+                        <button class="action" id={id("live.class", detail.cursor.revision, detail.cursor.row, "reset")}
+                                on:press={classes.reset}>Reset class overrides</button>
+                        <else>
+                          <button class="action" id={id("live.class", detail.cursor.revision, detail.cursor.row, "override")}
+                                  on:press={classes.enable}>Override {fixed(classes.global, 2)}</button>
+                        </else>
+                      </if>
+                      <button class="action" id={id("live.class", detail.cursor.revision, detail.cursor.row, "assist")}
+                              on:press={classes.assist}>Add assist layer</button>
+                    </div>
+                  </div>
+                </CardPanel>
+                <else><span>Raw output slot {detail.cursor.row}</span></else>
+              </if>
+            </div>
+          </if>
+        </div>
+        <if test={classes.shown == 0}>
+          <span class="muted">No matching classes</span>
+        </if>
+        <div class="grid catalog">
+          <for each={classes.rows} as="row" key={key(row.cursor.revision, row.cursor.row)}>
+            <button class="action quiet chip" id={id("live.class", row.cursor.revision, row.cursor.row)}
+                    title={row.name == none ? "Raw output slot " + row.cursor.row : (row.name ?? "")}
+                    selected={row.active} on:press={classes.select(typed(LiveCatalogCursor, row.cursor))}>
+              <div class="control-row align-center wide">
+                <div class="class-dot" paint:background={row.color} />
+                <span class="grow truncate class-label__name">{row.name == none ? "Slot " + row.cursor.row : (row.name ?? "")}</span>
+              </div>
+            </button>
+          </for>
+        </div>
+      </div>
+    </else>
+  </if>
+</template>
+<style>
+  @container (min-width: 378px) { .limits { grid-template-columns: 1fr 1fr; } }
+  .number { width: 127px; padding: 5px; }
+  .catalog { gap: 2px 4px; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); }
+  .chip { min-height: 30px; min-width: 0; padding: 5px; justify-content: start; }
+  .filter { min-height: 26px; font-size: 12px; padding: 4px 6px; white-space: nowrap; }
+</style>

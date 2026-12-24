@@ -1,0 +1,14 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<bindings>
+  page settings: ExportDraft
+</bindings>
+<template>
+  <Card symbol={Icon.Cube} frame="export.packaging.options" title="ONNX packaging">
+    <div class="panel-list">
+      <NumberField inline={true} label="ONNX opset" value={settings.workflows.export_state.opset_version} />
+      <input type="checkbox" class="control toggle" label="Simplify ONNX" id="export.simplify"
+             bind={settings.workflows.export_state.simplify} cadence="debounced" />
+    </div>
+  </Card>
+</template>

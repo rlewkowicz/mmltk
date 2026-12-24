@@ -1,0 +1,13 @@
+<bindings>
+  prop recipeModel: OptionU64
+  slot settings
+  slot deployment
+</bindings>
+<template>
+  <div class="site wide" id="train.card.advanced">
+    <div key={recipeModel} class="dock-stack">
+      <slot name="settings" />
+      <slot name="deployment" />
+    </div>
+  </div>
+</template>

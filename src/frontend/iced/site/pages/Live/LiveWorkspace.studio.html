@@ -1,0 +1,68 @@
+<use component="Scalar" from="../../components/Scalar.studio.html" />
+<use component="OverlayControls" from="../../components/OverlayControls.studio.html" />
+<bindings>
+  page viewer: LiveWorkspace
+  global overlay: OverlayOptions
+  global actions: ScalarActions
+  slot image
+  slot crop
+  slot upscale
+  slot annotate
+  slot retention?
+</bindings>
+<template>
+  <div class="site stack align-center tall">
+    <div class="workspace-toolbar wide" id="live.preview.toolbar">
+      <img src={Icon.Camera} alt="" />
+      <h2 class="workspace-title grow">Live preview</h2>
+      <button class="icon quiet" id="live.fit" title="Fit image" on:press={viewer.fit}>
+        <img src={Icon.Fit} alt="Fit image" disabled={!viewer.fit} />
+      </button>
+    </div>
+    <div class="wide stack align-center picture" height={viewer.imageHeight}>
+      <slot name="image" message="LiveMessage" on:message={viewer.forward($event)} />
+    </div>
+    <div class="workspace-toolbar wide crop" id="live.crop.toolbar">
+      <slot name="crop" message="LiveMessage" on:message={viewer.forward($event)} />
+    </div>
+    <div class="hairline wide" />
+    <div class="field-list wide display">
+      <div class="panel-row align-center wrap">
+        <OverlayControls overlay={overlay} wrapped={false} base={true} skeletons={false} />
+        <div class="grow opacity">
+          <if let="opacity" value={viewer.opacity}>
+            <Scalar actions={actions} value={opacity} frame="live.mask-opacity" label="Opacity (%)" />
+          </if>
+        </div>
+      </div>
+      <div class="panel-row align-center wrap">
+        <OverlayControls overlay={overlay} wrapped={false} base={false} skeletons={true}>
+          <fill name="trailing">
+            <input type="checkbox" class="control neon" id="live.neon-masks" label="Neon masks"
+                   checked={viewer.neon} disabled={!overlay.editable} on:change={viewer.neon($event)} />
+          </fill>
+        </OverlayControls>
+        <if test={viewer.skeletons}>
+          <div id="live.uncertainty">
+            <input class="control neon" type="checkbox" label="Joint uncertainty" checked={viewer.uncertainty}
+                   disabled={!overlay.editable} on:change={viewer.uncertainty($event)} />
+          </div>
+        </if>
+        <slot name="upscale" message="LiveMessage" on:message={viewer.forward($event)} />
+        <div class="grow" />
+        <slot name="annotate" message="LiveMessage" on:message={viewer.forward($event)} />
+      </div>
+    </div>
+    <div class="field-list wide secondary" height={viewer.height} id="live.secondary.scroll">
+      <slot name="retention" message="LiveMessage" on:message={viewer.forward($event)} />
+    </div>
+  </div>
+</template>
+<style>
+  .picture { min-height: 0; flex-shrink: 1; }
+  .crop { padding: 6px 14px 0; }
+  .opacity { min-width: 195px; max-width: 425px; }
+  .display { padding: 5px 14px; background: card; }
+  .neon { width: auto; padding: 0; font-size: 12px; box-size: 14px; gap: 4px; }
+  .secondary { flex-shrink: 0; padding: 4px 14px; background: card; overflow-y: auto; scrollbar-spacing: 0; scrollbar-width: $scrollbar-width; }
+</style>

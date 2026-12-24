@@ -1,0 +1,12 @@
+<bindings>
+  prop side: Bool
+  slot default
+</bindings>
+<template>
+  <div class="site wide workspace-toolbar" class:line--side={side}>
+    <slot />
+  </div>
+</template>
+<style>
+  .line--side { background: sidebar; }
+</style>

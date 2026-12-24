@@ -1,0 +1,37 @@
+<use component="CalculatedField" from="../../components/CalculatedField.studio.html" />
+<use component="EffectiveBatch" from="../../components/EffectiveBatch.studio.html" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<use component="RgbResize" from="../../components/RgbResize.studio.html" />
+<bindings>
+  page preview: PredictionPreview
+  page settings: PredictDraft
+  input resize: ResizeOptions
+  prop execution: BatchFacts
+</bindings>
+<template>
+  <CardPanel symbol={Icon.Adjust} title="Prediction settings">
+    <div class="panel-list">
+      <div class="grid grid--pair-long">
+        <input type="checkbox" class="control toggle" label="Skeletons" id="predict.keypoints"
+               bind={settings.workflows.predict.show_keypoints} cadence="immediate" />
+        <input type="checkbox" class="control toggle" label="Joint uncertainty" id="predict.uncertainty"
+               bind={settings.workflows.predict.show_uncertainty} cadence="immediate" />
+      </div>
+      <div class="panel-list">
+        <CalculatedField inline={true} label="Batch size" frame="predict.batch_size" value="1" />
+        <EffectiveBatch inline={true} feature={FeatureId.Predict} facts={execution} />
+        <NumberField inline={true} label="Predict lanes" value={settings.workflows.predict.request.lanes} />
+        <LabeledField inline={true} label="Preview threshold">
+          <input type="number" value-type="F32" value={preview.threshold} disabled={!settings.editable}
+                 constraint={fieldConstraint(settings.workflows.predict.request.threshold)}
+                 on:change={preview.thresholdChanged($event)} class="control" />
+        </LabeledField>
+      </div>
+      <div id="predict.resampling" reveal={preview.still}>
+        <RgbResize resize={resize} />
+      </div>
+    </div>
+  </CardPanel>
+</template>

@@ -1,0 +1,105 @@
+<use component="SourceTransfer" from="./SourceTransfer.studio.html" />
+<use component="LabeledField" from="./LabeledField.studio.html" />
+<bindings>
+  input deployment: Deployment
+  derive page = deployment.workflow
+  derive editable = deployment.editable
+</bindings>
+<template>
+  <div class="site panel-list">
+    <if test={page != FeatureId.Export && page != FeatureId.Live}>
+      <if let="choice" value={deployment.enabled}>
+        <input type="checkbox" class="control toggle" id="deployment.enabled"
+               label={page == FeatureId.Train ? "Deploy selected model after training" : "Prepare deployment artifact"}
+               checked={choice.deployment.value} disabled={!editable} on:change={deployment.enabled($event)} />
+      </if>
+    </if>
+    <if let="build" value={deployment.build}>
+      <if test={page == FeatureId.Validate || page == FeatureId.Predict}>
+        <span class="field__hint">Execution backend</span>
+        <div class="grid segments grid--pair-short">
+          <for each={deployment.backends} as="backend" key={backend.kind}>
+            <button class="action quiet segment" id={id("deployment.backend", debug(backend.kind))}
+                    selected={backend.active} disabled={!editable || backend.active}
+                    on:press={deployment.backend(typed(InferenceArtifactKind, backend.kind))}>
+              {backend.active ? "✓ " : ""}{backend.kind == InferenceArtifactKind.Onnx ? "ONNX" : "TensorRT"}
+            </button>
+          </for>
+        </div>
+      </if>
+      <span class="field__hint">{page == FeatureId.Live ? "Precision" : "Graph precision"}</span>
+      <div class="grid segments grid--trio-short">
+        <if test={page == FeatureId.Live && deployment.supplied}>
+          <button class="action quiet segment" id="deployment.supplied" selected={deployment.as_supplied}
+                  disabled={!editable || deployment.as_supplied} on:press={deployment.enabled(typed(Bool, false))}>
+            {deployment.as_supplied ? "✓ " : ""}As supplied
+          </button>
+        </if>
+        <if test={!deployment.serialized}>
+          <for each={deployment.precisions} as="precision" key={precision.kind}>
+            <button class="action quiet segment" id={id("deployment.precision", debug(precision.kind))}
+                    selected={precision.active} disabled={!editable || precision.active}
+                    on:press={deployment.precision(typed(DeploymentPrecision, precision.kind))}>
+              {precision.active ? "✓ " : ""}{match precision.kind {
+                  DeploymentPrecision.Float32 => "FP32",
+                  DeploymentPrecision.Float16 => "FP16",
+                  DeploymentPrecision.MixedInt8Float16 => "Mixed INT8/FP16"
+                }}
+            </button>
+          </for>
+        </if>
+      </div>
+      <if test={!deployment.as_supplied && !deployment.serialized}>
+        <LabeledField inline={true} label="Batch / optimum">
+          <input type="number" value-type="I32" value={build.batchsize.value}
+                 constraint={build.batchsize.constraint} disabled={!editable} on:change={deployment.batch($event)} class="control" />
+        </LabeledField>
+        <if let="calibration" value={deployment.calibration}>
+          <span>Calibration source</span>
+          <div class="grid grid--pair">
+            <for each={deployment.sources} as="source" key={source.kind}>
+              <if test={page == FeatureId.Train || source.kind != CalibrationSource.TrainingSplit}>
+                <button class="action" id={id("deployment.source", debug(source.kind))}
+                        selected={source.active} disabled={!editable || source.active}
+                        on:press={deployment.source(typed(CalibrationSource, source.kind))}>
+                  {source.active ? "✓ " : ""}{match source.kind {
+                    CalibrationSource.ImageDirectory => "Image directory",
+                    CalibrationSource.NormalizedArray => "Normalized array",
+                    CalibrationSource.CompiledDataset => "Compiled dataset",
+                    CalibrationSource.TrainingSplit => "Selected training split"
+                  }}
+                </button>
+              </if>
+            </for>
+          </div>
+          <if let="options" value={deployment.transfer}>
+            <span>Calibration transfer</span>
+            <SourceTransfer transfer={options} />
+          </if>
+          <if test={calibration.source.value != CalibrationSource.TrainingSplit}>
+            <input type="text" id={debug(calibration.path.constraint.stable_field_id)}
+                   value={calibration.path.value} placeholder="Calibration path"
+                   disabled={!editable} on:change={deployment.path($event)} class="control" />
+            <button class="action" id={id("dialog", debug(calibration.path.constraint.stable_field_id))}
+                    disabled={!editable} on:press={deployment.browse(typed(U64, calibration.path.constraint.stable_field_id))}>
+              Browse calibration source
+            </button>
+          </if>
+          <if test={calibration.source.value != CalibrationSource.NormalizedArray}>
+            <div class="field-list spread wide">
+              <span class="field__hint">Calibration image limit</span>
+              <input type="number" value-type="I32" value={calibration.imagelimit.value}
+                     constraint={calibration.imagelimit.constraint} disabled={!editable} on:change={deployment.limit($event)} class="control" />
+            </div>
+          </if>
+          <else>
+            <LabeledField inline={true} label="Max batch (0 fixed)">
+              <input type="number" value-type="I32" value={build.maximumbatchsize.value}
+                     constraint={build.maximumbatchsize.constraint} disabled={!editable} on:change={deployment.maximum($event)} class="control" />
+            </LabeledField>
+          </else>
+        </if>
+      </if>
+    </if>
+  </div>
+</template>

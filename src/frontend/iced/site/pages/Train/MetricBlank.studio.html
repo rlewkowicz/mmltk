@@ -1,0 +1,10 @@
+<bindings>
+  prop noCharts: Bool
+</bindings>
+<template>
+  <div class="site panel-list centered fill">
+    <img src={Icon.Route(FeatureId.Train)} alt="" />
+    <span class="headline">{noCharts ? "No charts selected" : "No training data yet"}</span>
+    <span class="muted">{noCharts ? "Choose a chart in the Charts menu" : "Start training or open a saved history"}</span>
+  </div>
+</template>

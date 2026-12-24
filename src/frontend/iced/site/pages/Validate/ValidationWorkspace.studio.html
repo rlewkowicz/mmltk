@@ -1,0 +1,61 @@
+<bindings>
+  prop center: F32
+  prop viewport: F32
+  prop paired: Bool
+  prop available: Usize
+  prop detail: Bool
+  slot metrics
+  slot atlas
+  slot controls
+  derive natural = center * 9.0 / 16.0
+  derive limit = viewport > 486.0 ? viewport - 270.0 : 216.0
+  derive height = natural < limit ? natural : limit
+  derive width = height * 8.0 / 9.0
+</bindings>
+<template>
+  <div class="site section-list wide align-center">
+    <div class="flex-row wide">
+      <div class="panel-list grow">
+        <div class="heading">
+          <img src={Icon.Route(FeatureId.Train)} alt="" />
+          <h2 class="headline">Validation metrics</h2>
+        </div>
+        <div class="wide" id="validate.results.table" height={height}><slot name="metrics" /></div>
+      </div>
+      <div width={width} class="panel-list atlas-column">
+        <div class="heading">
+          <img src={Icon.Route(FeatureId.Explore)} alt="" />
+          <h2 class="headline grow">Samples</h2>
+          <if test={paired}><span class="muted">{available == 1 ? "1 sample" : available + " samples"}</span></if>
+        </div>
+        <div class="wide atlas layer-stack" height={height} id="validate.samples.atlas">
+          <div class="fill"><slot name="atlas" /></div>
+          <if test={!paired}>
+            <div class="cover">
+              <div class="fill slots">
+                <div class="tile stack centered"><span class="muted">1</span></div>
+                <div class="tile stack centered"><span class="muted">2</span></div>
+                <div class="tile stack centered"><span class="muted">3</span></div>
+                <div class="tile stack centered"><span class="muted">4</span></div>
+                <div class="tile stack centered"><span class="muted">5</span></div>
+                <div class="tile stack centered"><span class="muted">6</span></div>
+              </div>
+            </div>
+          </if>
+        </div>
+      </div>
+    </div>
+    <div class="wide stack overlay-tools" class:hidden={detail}>
+      <div width={width}><slot name="controls" /></div>
+    </div>
+  </div>
+</template>
+<style>
+  .heading { display: flex; align-items: center; gap: 8px; background: card; padding: 0 14px; min-height: 40px; }
+  .atlas-column { flex-shrink: 0; }
+  .atlas { background: workspace; }
+  .slots { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 1fr; gap: 2px; background: surface; }
+  .tile { background: workspace; border: 1px solid #8991a33d; border-radius: 4px; }
+  .overlay-tools { align-items: end; }
+  .hidden { visibility: hidden; }
+</style>

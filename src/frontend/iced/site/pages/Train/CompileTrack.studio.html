@@ -1,0 +1,20 @@
+<bindings>
+  prop title: Text
+  prop frame: Id
+  prop track: CompileTrack
+</bindings>
+<template>
+  <div class="site wide" id={frame}>
+    <div class="field-list wide">
+      <span class="field__hint">{title}</span>
+      <span class="field__hint selectable">{track.caption}</span>
+      <if test={track.ratio != none}>
+        <progress class="control wide track__bar" id={id(frame, "bar")} value={track.ratio ?? 0.0} />
+        <else><div class="track__bar" id={id(frame, "bar")} /></else>
+      </if>
+    </div>
+  </div>
+</template>
+<style>
+  .track__bar { height: 4px; }
+</style>

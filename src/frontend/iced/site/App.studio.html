@@ -1,0 +1,44 @@
+<use style="./theme.scss" />
+<use asset="SourceSans" from="SourceSansPro-Regular.otf" />
+<use asset="SourceCode" from="SourceCodePro-Semibold.otf" />
+<use asset="DejaVuSerif" from="fonts/dejavu/DejaVuSerif.ttf" />
+<use asset="DejaVuSerifBold" from="fonts/dejavu/DejaVuSerif-Bold.ttf" />
+<use asset="DejaVuSans" from="fonts/dejavu/DejaVuSans.ttf" />
+<use asset="DejaVuSansBold" from="fonts/dejavu/DejaVuSans-Bold.ttf" />
+<bindings>
+  prop active: FeatureId
+  prop body_height: f32
+  slot train
+  slot validate
+  slot predict
+  slot export
+  slot live
+  slot annotate
+  slot explore
+</bindings>
+<routes>
+  <route feature={FeatureId.Train} label="Train" id="navigation.train" as="page">
+    <slot name="train" />
+  </route>
+  <route feature={FeatureId.Validate} label="Validate" id="navigation.validate" as="page">
+    <slot name="validate" />
+  </route>
+  <route feature={FeatureId.Predict} label="Predict" id="navigation.predict" as="page">
+    <slot name="predict" />
+  </route>
+  <route feature={FeatureId.Export} label="Export" id="navigation.export" as="page">
+    <slot name="export" />
+  </route>
+  <route feature={FeatureId.Live} label="Live" id="navigation.live" as="page">
+    <slot name="live" />
+  </route>
+  <route feature={FeatureId.Annotate} label="Annotate" id="navigation.annotate" as="page">
+    <slot name="annotate" />
+  </route>
+  <route feature={FeatureId.Explore} label="Explore" id="navigation.explore" as="page">
+    <slot name="explore" />
+  </route>
+</routes>
+<template>
+  <div class="site wide" height={body_height}><outlet active={active} /></div>
+</template>

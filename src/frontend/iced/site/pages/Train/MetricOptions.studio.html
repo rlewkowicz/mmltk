@@ -1,0 +1,75 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page charts: ChartControls
+</bindings>
+<template>
+  <if let="panel" value={charts.selector}>
+    <div class="site panel" id="train.metrics.selector">
+      <div class="stack panel__items">
+        <match value={panel}>
+          <case value={MetricSelector.Sources}>
+            <if test={charts.empty}>
+              <span class="field__hint">No recorded sources</span>
+              <else>
+                <div class="grid grid--four-wide">
+                  <for each={charts.sources} as="row" key={row.id}>
+                    <button class="action" id={row.id} selected={row.selected}
+                            on:press={charts.source(typed(TrainingMetricSource, row.value))}>
+                      {row.label}
+                    </button>
+                  </for>
+                  <if test={charts.output}>
+                    <button class="action" id="train.metrics.selected_output" selected={charts.selected}
+                            on:press={charts.output}>Selected output</button>
+                  </if>
+                </div>
+              </else>
+            </if>
+          </case>
+          <case value={MetricSelector.Charts}>
+            <div class="control-list">
+              <div class="grid grid--four">
+                <for each={charts.groups} as="row" key={row.group}>
+                  <button class="action" id={id("train.metrics.group", debug(row.group))}
+                          selected={row.active} on:press={charts.group(typed(ChartGroup, row.group))}>{row.label}</button>
+                </for>
+                <button class="action" id="train.metrics.reset" on:press={charts.reset}>Reset to main charts</button>
+              </div>
+              <div class="grid grid--four-wide">
+                <for each={charts.available} as="chart" key={chart.kind}>
+                  <input type="checkbox" class="control toggle" id={id("train.metrics.visible", debug(chart.kind))}
+                         label={chart.label} checked={chart.visible}
+                         on:change={charts.visible(typed(Chart, chart.kind), $event)} />
+                </for>
+              </div>
+            </div>
+          </case>
+          <case value={MetricSelector.Display}>
+            <div class="grid display">
+              <input type="checkbox" class="control toggle" id="train.metrics.epoch" label="Epoch axis"
+                     checked={charts.epoch} on:change={charts.axis($event)} />
+              <input type="checkbox" class="control toggle" id="train.metrics.log" label="Log loss scale"
+                     checked={charts.log} on:change={charts.logarithmic($event)} />
+              <input type="checkbox" class="control toggle" id="train.metrics.ignore_outliers" label="Ignore scale outliers"
+                     checked={charts.ignoreOutliers} on:change={charts.outliers($event)} />
+              <div class="frequency" title="Minimum recorded optimizer steps between plotted observations. Losses remain epoch-to-date means.">
+                <LabeledField label="Step frequency">
+                  <input type="number" value-type="U64" class="control frequency__input" id="train.metrics.step_frequency"
+                         value={charts.frequency} min={1} max={charts.limit} ignore-scroll={true} ignore-buttons={true}
+                         on:change={charts.stepFrequency($event)} />
+                </LabeledField>
+              </div>
+            </div>
+          </case>
+        </match>
+      </div>
+    </div>
+  </if>
+</template>
+<style>
+  .panel { height: auto; max-height: 224px; padding: 6px; background: card; }
+  .panel__items { height: auto; overflow-y: auto; }
+  .frequency { tooltip-width: 280px; tooltip-font-size: $secondary-size; }
+  .frequency__input { width: 112px; padding: 5px; }
+  @container (min-width: 730px) { .display { grid-template-columns: 1fr 1fr 1fr 1fr; } }
+</style>

@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1
+FROM mmltk_kernel
+RUN dnf5 -y install bc bison flex kmod rsync cpio zstd ncurses-devel \
+    && dnf5 clean all
+COPY --from=mmltk_build /usr/share/mmltk/nvidia-payload.json /usr/share/mmltk/nvidia-payload.json
+COPY --from=mmltk_build /opt/nvidia/lib/libnccl.so* /opt/nvidia/lib/
+COPY --from=mmltk_build /opt/nvidia/include/nccl.h /opt/nvidia/include/nccl.h
+COPY --from=mmltk_build /opt/nvidia/libexec/mmltk-nccl-check /opt/nvidia/libexec/mmltk-nccl-check
+ARG MMLTK_IMAGE_FINGERPRINT
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}"
+ENTRYPOINT ["python3", "-I", "/source/platform/gpu-dma/build-package"]

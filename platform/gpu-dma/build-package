@@ -1,0 +1,482 @@
+#!/usr/bin/python3 -I
+"""Build with the selected kernel toolchain. The output contains no signing key."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path("/source")
+PACKAGE = ROOT / "platform/gpu-dma"
+CACHE = Path("/output")
+LOCK = json.loads((PACKAGE / "sources.lock.json").read_text())
+UNLOCK_LOCK = json.loads((PACKAGE / "gpu-unlock.lock.json").read_text())
+KERNEL = LOCK["sources"]["linux-dmabuf"]
+JOBS = int(sys.argv[1])
+DEPLOYMENT = json.loads(sys.argv[3])
+DEVICES = DEPLOYMENT["devices"]
+UBUNTU = DEPLOYMENT["platform"] == "ubuntu"
+DRIVER = dict(LOCK["sources"]["exporter"], pci=sorted(DEVICES))
+UNLOCK = UNLOCK_LOCK["sources"]["gpu-unlock-ada"]
+USE_UNLOCK = DEVICES.get(UNLOCK["pci"], {}).get("device") == UNLOCK["device"]
+REQUEST_PATH = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+REQUEST = json.loads(REQUEST_PATH.read_text()) if REQUEST_PATH else None
+STOCK = None
+if UBUNTU:
+    if REQUEST:
+        raise RuntimeError("Fedora maintenance inputs supplied for Ubuntu")
+    driver = LOCK["ubuntu"]["driver"]
+    DRIVER["source"] = "Ubuntu " + driver["package"] + " " + driver["version"]
+elif REQUEST:
+    request_digest = hashlib.sha256(REQUEST_PATH.read_bytes()).hexdigest()
+    recipe_digest = hashlib.sha256((PACKAGE / "prepare-stock").read_bytes()).hexdigest()
+    STOCK = CACHE / ("stock-" + request_digest + "-" + recipe_digest)
+    prepared = json.loads((STOCK / "prepared.json").read_text())
+    if prepared["request_sha256"] != request_digest or prepared["request"] != REQUEST:
+        raise RuntimeError("stock source preparation belongs to another request")
+    DRIVER = dict(DRIVER, version=REQUEST["driver"]["version"], source="signed RPM Fusion kmod source " + REQUEST["driver"]["nevra"])
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def run(*args, cwd=CACHE, capture=False):
+    result = subprocess.run(args, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE if capture else None,
+                            timeout=3 * 60 * 60)
+    return result.stdout.strip() if capture else None
+
+
+def pinned_checkout(name):
+    source = (LOCK["sources"] | UNLOCK_LOCK["sources"])[name]
+    checkout = CACHE / (name + "-" + source["commit"])
+    if not (checkout / ".git").is_dir():
+        run("git", "init", "-q", checkout)
+    def git(*args):
+        return run("git", "-C", checkout, *args, capture=True)
+    if not (checkout / ".git/mmltk-source").exists():
+        git("fetch", "--depth=1", "--no-tags", source["url"], source["commit"])
+        git("checkout", "--detach", source["commit"])
+        git("fsck", "--full")
+        (checkout / ".git/mmltk-source").touch()
+    require(git("rev-parse", "HEAD") == source["commit"] and not git("status", "--porcelain"),
+            "pinned checkout changed: " + name)
+    if "tree" in source:
+        require(git("rev-parse", "HEAD^{tree}") == source["tree"], "wrong Linux tree")
+    require(not (checkout / ".git/info/sparse-checkout").exists(), "sparse kernel checkout refused")
+    return checkout
+
+
+def check_inputs():
+    require(DEPLOYMENT["platform"] in ("fedora", "ubuntu") and DEVICES and
+            len({device["uuid"] for device in DEVICES.values()}) == len(DEVICES) and
+            all(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", bdf) and
+                re.fullmatch("0x[0-9a-f]{4}", device["device"]) and re.fullmatch("GPU-[0-9a-f-]{36}", device["uuid"])
+                for bdf, device in DEVICES.items()), "missing or invalid NVIDIA deployment targets")
+    for name, expected in (LOCK["input_sha256"] | ({} if REQUEST or UBUNTU else LOCK["prerequisites"])).items():
+        require(digest(ROOT / name) == expected, "source identity mismatch: " + name)
+    vendor = Path("/usr/share/mmltk/nvidia-payload.json")
+    selected = json.loads(vendor.read_text())
+    require(selected["mode"] == "development" and selected["manifest"] == json.loads((ROOT / "docker/nvidia-payload.json").read_text()),
+            "development payload differs from locked donor")
+    inventory = (PACKAGE / "package-files.txt").read_text().splitlines()
+    require(set(inventory) == {str(path.relative_to(PACKAGE)) for path in PACKAGE.rglob("*") if path.is_file()},
+            "package source inventory is incomplete")
+    inputs = {name: digest(PACKAGE / name) for name in inventory}
+    inputs["development"] = digest(vendor)
+    inputs["builder"] = sys.argv[2]
+    inputs["deployment"] = hashlib.sha256(sys.argv[3].encode()).hexdigest()
+    if STOCK:
+        require(prepared["recipe_sha256"] == digest(PACKAGE / "prepare-stock"), "stale stock source preparation recipe")
+        require(all(digest(STOCK / name) == expected for name, expected in prepared["files"].items()), "stock source preparation changed")
+        inputs["stock"] = digest(REQUEST_PATH)
+    return inputs
+
+
+def stock_dma_series(destination, linux):
+    def changes(path):
+        sections = path.read_text().split("diff --git ")
+        require(not sections[0], "unexpected kernel patch preamble")
+        result = {}
+        for section in sections[1:]:
+            before, after = section.splitlines()[0].split()
+            require(before.startswith("a/") and after == "b/" + before[2:] and before not in result,
+                    "ambiguous kernel patch path")
+            result[before] = "diff --git " + section
+        return result
+    upstream = changes(STOCK / "dma.patch")
+    stable = changes(PACKAGE / "patches/linux-stock-dmabuf.patch")
+    require(stable.keys() <= upstream.keys(), "stable integration patch is outside the pinned DMA series")
+    # Preserve stable NOWAIT/atomic-write flushing and filesystem-block
+    # alignment fixes while retaining the device-only iterator restrictions.
+    selected = []
+    for name, original in upstream.items():
+        patch = stable.get(name, original)
+        existing = subprocess.run(["git", "apply", "--reverse", "--check", "-"], cwd=linux, input=patch,
+                                  text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        require(existing.returncode in (0, 1), "invalid DMA patch: " + existing.stderr)
+        if existing.returncode:
+            selected.append(patch)
+    destination.write_text("".join(selected))
+    return destination
+
+
+def prepare_unlock_assets(work, unlock_checkout, unlock):
+    unlock_inputs = CACHE / "gpu-unlock-inputs"
+    unlock_assets = work / "gpu-unlock-assets"
+    firmware_source = unlock_checkout / "firmware"
+    pins = json.loads((firmware_source / "artifacts-610.43.03.json").read_text())
+    fetch = runpy.run_path(str(firmware_source / "fetch_artifacts.py"))["fetch"]
+    source_archive = fetch(pins["source_artifacts"][0], unlock_inputs)
+    installer = fetch(unlock["installer"], unlock_inputs)
+    extractor = pinned_checkout("gpu-unlock-firmware-extractor")
+    extract = runpy.run_path(str(extractor / "firmware/extract_gsp.py"))["extract_members"]
+    gsp = extract(installer, ("firmware/gsp_ga10x.bin", "LICENSE"))
+    payload = runpy.run_path(str(firmware_source / "generate_v67.py"))
+    unlock_assets.mkdir()
+    # Check the installer GSP and license members against the pinned payload.
+    for name, data, expected in (
+            ("gsp_ga10x.bin", gsp["firmware/gsp_ga10x.bin"], payload["GSP_SHA256"]),
+            ("NVIDIA-LICENSE", gsp["LICENSE"], pins["source_artifacts"][2]["notice"]["sha256"]),
+            ("v67-ga102-610.43.03.bin", payload["build_payload"](), payload["PAYLOAD_SHA256"]),
+            (payload["AD102_PAYLOAD_NAME"], payload["build_ad102_payload"](), payload["AD102_PAYLOAD_SHA256"])):
+        require(hashlib.sha256(data).hexdigest() == expected, "GPU unlock firmware identity differs: " + name)
+        (unlock_assets / name).write_bytes(data)
+    extracted = work / "unlock-nvidia-source"
+    extracted.mkdir()
+    run("tar", "-xf", source_archive, "-C", extracted)
+    for chip in ("ga102", "ad102"):
+        run("python3", firmware_source / "extract_boot_assets.py", extracted / source_archive.name.removesuffix(".tar.xz"), unlock_assets, "--chip", chip)
+    return unlock_assets
+
+
+def build(work, stage, sources):
+    if UBUNTU:
+        prepare = runpy.run_path(str(PACKAGE / "prepare-ubuntu"), dict(run=run, require=require, digest=digest))["prepare"]
+        initial_config = prepare(CACHE / "ubuntu", work, stage, LOCK["ubuntu"], DRIVER["version"])
+    else:
+        initial_config = STOCK / "config" if STOCK else next(Path(name) for name in LOCK["prerequisites"] if name.startswith("/boot/config-"))
+    toolchain = dict(compiler=run("gcc", "--version", capture=True).splitlines()[0],
+                     linker=run("ld", "--version", capture=True).splitlines()[0])
+    if STOCK:
+        expected = next(json.loads(line.split("=", 1)[1]) for line in (STOCK / "config").read_text().splitlines()
+                        if line.startswith("CONFIG_CC_VERSION_TEXT="))
+        require(toolchain["compiler"] == expected, "DMA kernel compiler differs from the selected stock kernel: " + toolchain["compiler"])
+    pristine = None if STOCK else pinned_checkout("linux-dmabuf")
+    delta = PACKAGE / "patches/linux-file-dmabuf.patch"
+    require((delta.stat().st_size == 0) == KERNEL["empty_patch"], "kernel delta state changed")
+    linux = pristine
+    if STOCK:
+        linux = work / "linux"
+        linux.mkdir()
+        run("tar", "-xzf", STOCK / "linux.tar.gz", "-C", linux)
+        # Fedora's %prep runs Kconfig and leaves host objects in the source
+        # tree. The kernel requires those removed before an O= build.
+        run("make", "-s", "-C", linux, "mrproper")
+        series = stock_dma_series(stage / "linux-dmabuf-series.patch", linux)
+        if series.stat().st_size:
+            run("git", "apply", "--check", series, cwd=linux)
+            run("git", "apply", series, cwd=linux)
+    elif delta.stat().st_size:
+        linux = work / "linux"
+        shutil.copytree(pristine, linux, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+    if delta.stat().st_size:
+        # Stable Fedora may already include this independent compatibility fix.
+        reversed_delta = subprocess.run(["git", "apply", "--reverse", "--check", str(delta)], cwd=linux,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if reversed_delta.returncode != 0:
+            run("git", "apply", "--check", delta, cwd=linux)
+            run("git", "apply", delta, cwd=linux)
+    for name in ("linux-uvc-control-chain.patch", "linux-uvc-rtice.patch"):
+        camera_controls = PACKAGE / "patches" / name
+        run("git", "apply", "--check", camera_controls, cwd=linux)
+        run("git", "apply", camera_controls, cwd=linux)
+    for uapi in ("linux/io_uring.h", "linux/io_uring/zcrx.h"):
+        require(digest(linux / "include/uapi" / uapi) == digest(PACKAGE / "uapi" / uapi),
+                "pinned DMA-BUF UAPI changed")
+    out = work / "kernel"
+    out.mkdir()
+    config = out / ".config"
+    shutil.copyfile(initial_config, config)
+    suffix = "-" + REQUEST["kernel"]["rpm_release"] + ".mmltk." + binary_identity[:8] + "." + REQUEST["architecture"] if REQUEST else "-mmltk"
+    run(linux / "scripts/config", "--file", config, "--disable", "LOCALVERSION_AUTO",
+        "--set-str", "LOCALVERSION", suffix, "--enable", "MODULE_SIG_KEY_TYPE_RSA",
+        "--disable", "MODULE_SIG_KEY_TYPE_MLDSA_87", "--disable", "DEBUG_INFO_BTF",
+        "--enable", "CRYPTO_LIB_SHA256", "--disable", "RUST", "--disable", "DEBUG_INFO_DWARF5", "--disable", "MODULE_COMPRESS",
+        "--enable", "DEBUG_INFO_NONE", "--enable", "MODULE_COMPRESS_NONE",
+        "--disable", "MODULE_COMPRESS_XZ", "--disable", "MODULE_COMPRESS_ZSTD", "--set-str", "SYSTEM_TRUSTED_KEYS", "",
+        "--set-str", "SYSTEM_REVOCATION_KEYS", "")
+    def make(*args, **kwargs):
+        return run("make", "-s", "-C", linux, f"O={out}", f"-j{JOBS}", "CC=gcc", "LOCALVERSION=", *args, **kwargs)
+    make("olddefconfig")
+    release = make("kernelrelease", capture=True)
+    expected_release = REQUEST["kernel"]["version"] + suffix if REQUEST else KERNEL["release"]
+    require(release == expected_release, "unexpected kernel release " + release)
+    configured = set(config.read_text().splitlines())
+    for option in ("DMA_SHARED_BUFFER", "IO_URING", "PCI_P2PDMA", "MODULE_SIG", "CRYPTO_LIB_SHA256", "BLK_DEV_INITRD"):
+        require(f"CONFIG_{option}=y" in configured, "missing kernel prerequisite " + option)
+    if UBUNTU:
+        for option in ("EXT4_FS", "BLK_DEV_NVME"):
+            require(configured & {f"CONFIG_{option}=y", f"CONFIG_{option}=m"}, "missing Ubuntu root support: " + option)
+    make("bzImage", "modules")
+    run("objcopy", "--dump-section", f".notes={stage / 'kernel.notes'}", out / "vmlinux", work / "notes-copy")
+    require((stage / "kernel.notes").stat().st_size > 0, "missing kernel build notes")
+    make("modules_install", "INSTALL_MOD_STRIP=1", f"INSTALL_MOD_PATH={stage}")
+    tree = stage / "lib/modules" / release
+    if UBUNTU:
+        # Let dracut inspect the exact configuration before boot files exist.
+        shutil.copyfile(config, tree / "config")
+    for name in ("source", "build"):
+        if (tree / name).is_symlink():
+            (tree / name).unlink()
+    for source, target in ((out / "arch/x86/boot/bzImage", "vmlinuz"), (config, "config"),
+                           (out / "Module.symvers", "Module.symvers"), (out / "System.map", "System.map"),
+                           (linux / "include/uapi/linux/io_uring.h", "io_uring.h")):
+        shutil.copyfile(source, stage / target)
+    shutil.copytree(linux / "LICENSES", stage / "licenses/Linux-kernel")
+    if not UBUNTU:
+        archive = STOCK / "nvidia.tar.xz" if STOCK else next(Path(name) for name in LOCK["prerequisites"] if name.endswith(".tar.xz"))
+        run("tar", "-xJf", archive, "-C", work, "kernel-open")
+        shutil.copyfile(STOCK / "NVIDIA-LICENSE" if STOCK and (STOCK / "NVIDIA-LICENSE").exists() else
+                        "/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
+    nv = work / "kernel-open"
+    for patch in ("nvidia-peer-dmabuf.patch", "nvidia-build-compat.patch"):
+        run("patch", "--batch", "--fuzz=0", "-p1", "-i", PACKAGE / "patches" / patch, cwd=work)
+    if DRIVER["version"] == LOCK["sources"]["exporter"]["version"]:
+        for name, expected in LOCK["patched_sha256"].items():
+            require(digest(nv / name) == expected, "exporter source differs from reviewed build: " + name)
+    require(digest(nv / "nvidia-drm/nv_drm_common_ioctl.h") == digest(PACKAGE / "uapi/nv_drm_common_ioctl.h"),
+            "NVIDIA DRM UAPI drift")
+    modules = ("nvidia", "nvidia-modeset", "nvidia-uvm", "nvidia-drm")
+    run("make", "-C", nv, f"-j{JOBS}", f"SYSSRC={linux}", f"SYSOUT={out}", "CC=gcc", "LOCALVERSION=",
+        "NV_KERNEL_MODULES=" + " ".join(modules), "modules")
+    directory = tree / "extra"
+    directory.mkdir(exist_ok=True)
+    symbols = {line.split()[1] for file in (out / "Module.symvers", nv / "Module.symvers")
+               for line in file.read_text().splitlines()}
+    def stage_module(source, name, version, license_name):
+        destination = directory / "nvidia" if source == nv else directory
+        destination.mkdir(exist_ok=True)
+        module = destination / (name + ".ko")
+        shutil.copyfile(source / module.name, module)
+        def info(key):
+            return run("modinfo", "-F", key, module, capture=True)
+        require(info("version") == version and info("vermagic").split()[0] == release
+                and info("license") == license_name, "incompatible open module " + name)
+        if name == "nvidia-drm":
+            require(all(param + ":" in info("parm") for param in ("peer_vidmem_target", "peer_vidmem_dmabuf")),
+                    "exporter parameters missing")
+        unresolved = {line.split()[-1] for line in run("nm", "-u", module, capture=True).splitlines()
+                      if line.split()[0] == "U"} - symbols
+        require(not unresolved, f"{name}: unresolved symbols {unresolved}")
+        note = work / (name + ".build-id")
+        run("objcopy", "--dump-section", f".note.gnu.build-id={note}", module)
+        run(out / "scripts/sign-file", "sha512", out / "certs/signing_key.pem", out / "certs/signing_key.x509", module)
+        require(info("signer") and info("sig_id") == "PKCS#7", "unsigned module")
+        return {"sha256": digest(module), "note": digest(note), "signer": info("signer"),
+                "vermagic": info("vermagic")}
+    identities = {name.replace("-", "_"): stage_module(nv, name, DRIVER["version"], "Dual MIT/GPL")
+                  for name in modules}
+    metadata = dict(release=release, driver=DRIVER, modules=identities, boot_identity=digest(stage / "kernel.notes"),
+                    toolchain=toolchain)
+    if USE_UNLOCK:
+        unlock_checkout = pinned_checkout("gpu-unlock-ada")
+        unlock_assets = prepare_unlock_assets(work, unlock_checkout, UNLOCK)
+        unlock_source = work / "gpu-unlock"
+        shutil.copytree(unlock_checkout / "kernel/gpu_unlock", unlock_source)
+        make(f"M={unlock_source}", "modules")
+        unlock_module = stage_module(unlock_source, "gpu_unlock", UNLOCK["version"], "GPL")
+        require(UNLOCK["parameter"] + ":" in run("modinfo", "-F", "parm", directory / "gpu_unlock.ko", capture=True),
+                "GPU unlock experimental opt-in missing")
+        require((unlock_checkout / "VERSION").read_text().strip() == UNLOCK["version"], "GPU unlock version changed")
+        firmware = run("modinfo", "-F", "firmware", directory / "gpu_unlock.ko", capture=True).splitlines()
+        for name in firmware:
+            destination = stage / "unlock-firmware" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(unlock_assets / Path(name).name, destination)
+        shutil.copytree(unlock_checkout / "licenses", stage / "licenses/gpu-unlock")
+        shutil.copyfile(unlock_checkout / "firmware/NOTICE.md", stage / "licenses/gpu-unlock/NOTICE.md")
+        shutil.copyfile(unlock_assets / "NVIDIA-LICENSE", stage / "licenses/gpu-unlock/NVIDIA-LICENSE")
+        run("git", "-C", unlock_checkout, "archive", "--format=tar.gz", f"--output={stage / 'gpu-unlock-source.tar.gz'}", "HEAD")
+        metadata["unlock"] = dict(unlock_module, version=UNLOCK["version"], pci=UNLOCK["pci"], device=UNLOCK["device"],
+                                  parameter=UNLOCK["parameter"], firmware=firmware)
+    producers = {}
+    for name, producer in LOCK["producers"].items():
+        source = work / name
+        shutil.copytree(PACKAGE / producer["source"], source)
+        make(f"M={source}", "modules")
+        artifact = stage_module(source, name, str(producer["abi"]), "GPL")
+        producers[name] = dict(artifact, abi=producer["abi"], uapi=digest(PACKAGE / producer["uapi"]))
+    run("depmod", "-b", stage, release)
+    return dict(metadata, producers=producers, nccl=build_nccl(work, stage))
+
+
+def build_nccl(work, stage):
+    prepare = runpy.run_path(str(PACKAGE / "nccl_source.py"))["prepare"]
+    comparison, product = prepare(PACKAGE, pinned_checkout("nccl-vramshare"), work, LOCK)
+    for tree, name in ((comparison, "nccl-source.tar.gz"), (product, "nccl-distributed.tar.gz")):
+        run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", stage / name, "-C", tree, ".")
+    selection = json.loads(Path("/usr/share/mmltk/nvidia-payload.json").read_text())["nccl"]
+    library = Path(selection["path"])
+    require(selection["sources"] == LOCK["distributed_sha256"] and selection["sha256"] == digest(library)
+            and selection["patch"] == digest(PACKAGE / "patches/nccl-distributed.patch")
+            and selection["header"] == digest(Path("/opt/nvidia/include/nccl.h")),
+            "distributed NCCL selection differs from verified source or payload")
+    require(selection["probe_sha256"] == digest(Path(selection["probe"])), "wrong publication probe")
+    for source_name in ("nccl_source.py", "nccl_publication_check.cpp"):
+        shutil.copyfile(PACKAGE / source_name, stage / source_name)
+    return selection
+
+
+def reuse_kernel(stage, work, sources):
+    """Repackage a verified kernel when only userspace or deployment policy changed."""
+    current = CACHE / "current"
+    if not current.is_file():
+        return None
+    previous = CACHE / current.read_text().strip()
+    require(previous.parent == CACHE and len(previous.name) == 64 and all(char in "0123456789abcdef" for char in previous.name) and previous.resolve() == previous,
+            "invalid cached DMA package selection")
+    manifest = json.loads((previous / "manifest.json").read_text())
+    selection = manifest["binary_selection"]
+    require(len(selection) == 64 and all(char in "0123456789abcdef" for char in selection), "invalid cached DMA binary selection")
+    prior_binary = CACHE / ("binary-" + manifest["binary_selection"])
+    require(prior_binary.resolve() == prior_binary, "redirected cached DMA binary")
+    if not (prior_binary / "binary.json").is_file():
+        return None
+    record = json.loads((prior_binary / "binary.json").read_text())
+    # Moving the same GPU changes the boot entry and requires new enrollment.
+    # The hardware projection still binds the platform, devices and unlock.
+    compiled_driver = lambda driver: {key: value for key, value in driver.items() if key != "pci"}
+    previous_driver = record["metadata"]["driver"]
+    if compiled_driver(previous_driver) != compiled_driver(DRIVER):
+        return None
+    if record.get("kernel_recipe") != kernel_recipe:
+        return None
+    if record["inputs"].get("stock") != binary_inputs.get("stock"):
+        if not STOCK or manifest.get("stock") != REQUEST:
+            return None
+        def stock_identity(driver):
+            return hashlib.sha256(json.dumps(dict(
+                kernel=REQUEST["kernel"], driver=driver, architecture=REQUEST["architecture"],
+                sources={name: prepared["files"][name] for name in ("linux.tar.gz", "config", "dma.patch", "nvidia.tar.xz", "NVIDIA-LICENSE")}),
+                sort_keys=True).encode()).hexdigest()
+        if (record["inputs"].get("stock") != stock_identity(previous_driver) or
+                binary_inputs.get("stock") != stock_identity(DRIVER)):
+            return None
+    userspace = {"build-package", "sources.lock.json", "development", "builder", "nccl_source.py",
+                 "nccl_publication_check.cpp", "patches/nccl-distributed.patch", "patches/nccl-write-publication.patch",
+                 "provenance/nccl-source.sha256"}
+    project = lambda values: {name: value for name, value in values.items() if name not in userspace and name not in ("stock", "deployment")}
+    if project(record["inputs"]) != project(binary_inputs):
+        return None
+    def kernel_lock(value):
+        value = json.loads(json.dumps(value))
+        value["sources"].pop("nccl-vramshare")
+        value.pop("distributed_sha256")
+        for name in userspace:
+            value["input_sha256"].pop("platform/gpu-dma/" + name, None)
+        return value
+    if kernel_lock(json.loads((previous / "sources.lock.json").read_text())) != kernel_lock(LOCK):
+        return None
+    def kernel_payload(value):
+        value = json.loads(json.dumps(value))
+        selected = value.pop("nccl")
+        for path in (selected["path"], selected["probe"], "/opt/nvidia/include/nccl.h"):
+            value["artifacts"].pop(path)
+        return value
+    if kernel_payload(json.loads((previous / "development.json").read_text())) != kernel_payload(json.loads(Path("/usr/share/mmltk/nvidia-payload.json").read_text())):
+        return None
+    for directory, files in ((previous, manifest["files"]), (prior_binary, record["files"])):
+        for name, expected in files.items():
+            path = directory / name
+            require(not Path(name).is_absolute() and ".." not in Path(name).parts and path.resolve() == path and digest(path) == expected,
+                    "cached kernel package artifact changed: " + name)
+    shutil.copytree(prior_binary, stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns("binary.json"))
+    metadata = dict(record["metadata"], driver=DRIVER)
+    # Preserve the cmdline token of the byte-identical installed kernel.
+    metadata.setdefault("boot_identity", manifest.get("boot_identity", digest(previous / "manifest.json")))
+    metadata["nccl"] = build_nccl(work, stage)
+    metadata.setdefault("kernel_origin", dict(selection=manifest["binary_selection"], builder=record["inputs"]["builder"]))
+    print(json.dumps(dict(reused_kernel=metadata["release"], kernel_origin=metadata["kernel_origin"])), flush=True)
+    return metadata
+
+
+def publish_package(stage, sources, metadata):
+    for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", *(producer["source"] for producer in LOCK["producers"].values())):
+        shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
+    for name in ("sources.lock.json", "gpu-unlock.lock.json", "storage-layout.json", "storage-format.md", "package-files.txt"):
+        shutil.copyfile(PACKAGE / name, stage / name)
+    shutil.copyfile("/usr/share/mmltk/nvidia-payload.json", stage / "development.json")
+    (stage / "deployment.json").write_text(sys.argv[3])
+    if REQUEST:
+        shutil.copyfile(REQUEST_PATH, stage / "stock.json")
+        shutil.copyfile(STOCK / "dma.patch", stage / "linux-dmabuf-upstream.patch")
+        shutil.copytree(STOCK / "stock-kmods", stage / "stock-kmods")
+        metadata = dict(metadata, stock=REQUEST)
+    files = {str(path.relative_to(stage)): digest(path) for path in sorted(stage.rglob("*")) if path.is_file()}
+    require(not any(path.is_symlink() for path in stage.rglob("*")), "symlink in package")
+    (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, binary_selection=binary_identity,
+        selection=hashlib.sha256("".join(sources[name] for name in (PACKAGE / "package-files.txt").read_text().splitlines()).encode()).hexdigest(),
+        **metadata, files=files), sort_keys=True) + "\n")
+
+
+inputs = check_inputs()
+recipe_text = Path(__file__).read_text()
+recipe_end = '    run("depmod", "-b", stage, release)\n'
+kernel_recipe = hashlib.sha256(recipe_text[:recipe_text.index(recipe_end) + len(recipe_end)].encode()).hexdigest()
+binary_inputs = {name: value for name, value in inputs.items()
+                 if not name.startswith(("host/", "systemd/")) and
+                 name not in ("README.md", "storage-layout.json", "storage-format.md", "package-files.txt")}
+binary_inputs["hardware"] = dict(platform=DEPLOYMENT["platform"], unlock=USE_UNLOCK,
+                                devices=sorted(DEVICES.values(), key=lambda device: device["uuid"]))
+if STOCK:
+    binary_inputs["stock"] = hashlib.sha256(json.dumps(dict(
+        kernel=REQUEST["kernel"], driver=DRIVER, architecture=REQUEST["architecture"],
+        sources={name: prepared["files"][name] for name in ("linux.tar.gz", "config", "dma.patch", "nvidia.tar.xz", "NVIDIA-LICENSE")}),
+        sort_keys=True).encode()).hexdigest()
+binary_identity = hashlib.sha256(json.dumps(binary_inputs, sort_keys=True).encode()).hexdigest()
+binary = CACHE / ("binary-" + binary_identity)
+if not binary.exists():
+    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+        workspace = Path(temporary)
+        destination = workspace / "binary"
+        destination.mkdir()
+        metadata = reuse_kernel(destination, workspace, inputs)
+        if metadata is None:
+            metadata = build(workspace, destination, inputs)
+        record = dict(inputs=binary_inputs, kernel_recipe=kernel_recipe, metadata=metadata,
+                      files={str(path.relative_to(destination)): digest(path) for path in destination.rglob("*") if path.is_file()})
+        (destination / "binary.json").write_text(json.dumps(record, sort_keys=True) + "\n")
+        destination.rename(binary)
+binary_record = json.loads((binary / "binary.json").read_text())
+require(binary_record["inputs"] == binary_inputs and binary_record["metadata"]["driver"] == DRIVER and
+        ("unlock" in binary_record["metadata"]) == USE_UNLOCK and
+        all(digest(binary / name) == expected for name, expected in binary_record["files"].items()),
+        "cached kernel/module artifacts changed")
+target = CACHE / hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+if not target.exists():
+    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+        workspace = Path(temporary)
+        destination = workspace / "package"
+        shutil.copytree(binary, destination, ignore=shutil.ignore_patterns("binary.json"))
+        publish_package(destination, inputs, binary_record["metadata"])
+        destination.rename(target)
+record = json.loads((target / "manifest.json").read_text())
+require(record["sources"] == inputs and record["driver"] == DRIVER and ("unlock" in record) == USE_UNLOCK and
+        digest(target / "deployment.json") == inputs["deployment"] and
+        all(digest(target / f) == h for f, h in record["files"].items()),
+        "cached DMA package differs from verified artifacts")
+(CACHE / "current.new").write_text(target.name + "\n")
+(CACHE / "current.new").replace(CACHE / "current")
+print(json.dumps({"directory": target.name, "manifest_sha256": digest(target / "manifest.json"), "qualified": False}))

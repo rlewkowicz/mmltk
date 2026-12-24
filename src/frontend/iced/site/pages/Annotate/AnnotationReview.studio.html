@@ -1,0 +1,73 @@
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page review: AnnotationReview
+  slot assist
+  derive source = review.source
+  derive target = review.target
+  derive save = review.publication
+</bindings>
+<template>
+  <CardPanel symbol={Icon.Route(FeatureId.Validate)} title="Review held sample">
+    <div class="control-list">
+      <span class="selectable">Capture {source.frame.session}/{source.frame.sequence} · model {source.model} · {debug(source.classdomain)} · {source.capture.sampled.width} × {source.capture.sampled.height}</span>
+      <span class="selectable">{source.artifact}</span>
+      <button class="action" id="annotation.review.return" on:press={review.back}>Return to Live</button>
+      <span>{review.count} raw proposals</span>
+      <span class="selectable">Document {target.revision} · selection {target.object} · recipe {target.reciperevision}</span>
+      <if test={review.count > 0}>
+        <div class="grid grid--trio-long">
+          <button class="action" id="annotation.review.previous" disabled={review.current == 0}
+                  on:press={review.inspect(typed(U32, review.previous))}>Previous</button>
+          <button class="action" id="annotation.review.inspect"
+                  on:press={review.inspect(typed(U32, review.current))}>Inspect {review.current + 1}</button>
+          <button class="action" id="annotation.review.next" disabled={review.next >= review.count}
+                  on:press={review.inspect(typed(U32, review.next))}>Next</button>
+        </div>
+      </if>
+      <if let="candidate" value={review.candidate}>
+        <span class="selectable">{match source.classdomain {
+          ClassReferenceDomain.RawOutputSlot => "Raw output slot " + candidate.decision.classreference,
+          ClassReferenceDomain.Foreground => candidate.className != none ? (candidate.className ?? "") : ("Class " + candidate.decision.classreference)
+        }} · region {candidate.decision.region} proposal {candidate.decision.candidate} · Model confidence {fixed(candidate.decision.raw, 3)} · threshold {fixed(candidate.decision.threshold, 3)}</span>
+        <span class="selectable">Pre-clip XYXY [{candidate.proposal}] · visible XYXY [{candidate.visible}]</span>
+      </if>
+      <slot name="assist" message="AssistMessage" on:message={review.assist($event)} />
+      <if let="interrupted" value={review.blocked}>
+        <button class="action" id="annotation.review.preview" on:press={review.retry}>{interrupted.unsent ? "Send" : "Retry"} {debug(interrupted.operation)}</button>
+        <else>
+          <button class="action" id="annotation.review.preview" on:press={review.preview}>Preview selection</button>
+        </else>
+      </if>
+      <div class="grid grid--four-short">
+        <for each={review} as="application" key={application.mode}>
+          <button class="action" id={id("annotation.review.apply", debug(application.mode))}
+                  disabled={!application.enabled}
+                  on:press={review.apply(typed(AnnotationMaskApplication, application.mode))}>{debug(application.mode)}</button>
+        </for>
+      </div>
+      <button class="action" id="annotation.review.cancel" on:press={review.cancel}>Cancel selection</button>
+      <if test={!review.ready}>
+        <span>{!review.drawn ? "Waiting for the reviewed image to be drawn" : "Preview the current selection before applying it"}</span>
+      </if>
+      <if test={review.ready && target.object == 0}>
+        <span>Select an object to replace, add or subtract its mask</span>
+      </if>
+      <if test={review.ready && target.category == none}>
+        <span>Select a class to create a mask</span>
+      </if>
+      <span class="selectable">Training destination · {source.destination} · {source.target.width} × {source.target.height} · {debug(source.resize)}</span>
+      <button class="action" id="annotation.review.save" on:press={review.save}>Save reviewed training sample</button>
+      <if let="failure" value={review.blocked}>
+        <span class="selectable">{debug(failure.operation)} {failure.refused ? "was refused" : (failure.unsent ? "is waiting for delivery" : "lost its delivery confirmation")}. Later changes are retained.</span>
+      </if>
+      <if test={!empty(source.saveerror)}><span class="selectable">{source.saveerror}</span></if>
+      <if test={save.generation != 0}>
+        <span class="selectable">{debug(save.sample.disposition)} · segment {save.sample.segment} · #{save.sample.ordinal} · {save.sample.path} · {save.detail}</span>
+      </if>
+      <if test={review.confirm}>
+        <button class="action" id="annotation.review.confirm" on:press={review.confirm}>Check original publication</button>
+      </if>
+    </div>
+  </CardPanel>
+</template>

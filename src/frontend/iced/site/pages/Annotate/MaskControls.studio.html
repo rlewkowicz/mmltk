@@ -1,0 +1,74 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page inspector: AnnotationProperties
+</bindings>
+<template>
+  <if let="mask" value={inspector.mask}>
+    <div class="site field-list">
+      <CardSection title="Mask" minor={true}>
+        <div class="grid grid--pair">
+          <for each={mask.cleanup} as="operation" key={operation}>
+            <button class="action" disabled={!inspector.available}
+                    on:press={inspector.cleanup(typed(AnnotationMaskCleanup, operation))}>{match operation {
+              AnnotationMaskCleanup.LargestComponent => "Keep largest region",
+              AnnotationMaskCleanup.FillHoles => "Fill enclosed holes",
+              AnnotationMaskCleanup.Dilate => "Expand mask",
+              AnnotationMaskCleanup.Erode => "Shrink mask",
+              AnnotationMaskCleanup.Open => "Remove small protrusions",
+              AnnotationMaskCleanup.Close => "Close small gaps"
+            }}</button>
+          </for>
+        </div>
+      </CardSection>
+      <CardSection title="Color" minor={true}>
+        <div class="field-list">
+          <input type="checkbox" class="control toggle" label="Sample mask colors" checked={mask.sampling}
+                 on:change={inspector.sampling($event)} />
+          <for each={mask} as="range" key={range.supported}>
+            <if test={range.present}>
+              <div class="stack range">
+                <span>{range.supported ? "Supported range" : "Unsupported range"}</span>
+                <div class="field-row">
+                  <div class="heading" />
+                  <for each={mask.channels} as="channel" key={channel}>
+                    <span class="grow field__hint">{match channel {
+                      AnnotationColorChannel.Hue => "Hue",
+                      AnnotationColorChannel.Saturation => "Sat.",
+                      AnnotationColorChannel.Value => "Value"
+                    }}</span>
+                  </for>
+                </div>
+                <for each={range} as="row" key={row.member}>
+                  <div class="field-row">
+                    <span class="field__hint heading">{match row.member {
+                      AnnotationColorRangeMember.Center => "Center",
+                      AnnotationColorRangeMember.Minus => "Minus",
+                      AnnotationColorRangeMember.Plus => "Plus"
+                    }}</span>
+                    <for each={row} as="field" key={field.kind}>
+                      <input type="text" value={field.value}
+                             id={id("annotation.mask", range.supported ? "sup" : "nosup", debug(row.member), debug(field.kind))}
+                             placeholder={match field.kind {
+                               AnnotationColorChannel.Hue => "hue",
+                               AnnotationColorChannel.Saturation => "saturation",
+                               AnnotationColorChannel.Value => "value"
+                             }}
+                             on:focus={inspector.focused}
+                             on:change={inspector.channel(typed(Bool, range.supported), typed(AnnotationColorRangeMember, row.member), typed(AnnotationColorChannel, field.kind), $event)} class="control" />
+                    </for>
+                  </div>
+                </for>
+              </div>
+            </if>
+          </for>
+          <button class="action" on:press={inspector.applyColors}>Apply mask colors</button>
+        </div>
+      </CardSection>
+    </div>
+  </if>
+</template>
+<style>
+  .range { gap: 3px; }
+  .heading { width: 40px; }
+</style>

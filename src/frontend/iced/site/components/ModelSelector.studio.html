@@ -1,0 +1,86 @@
+<use component="Header" from="./Header.studio.html" />
+<use component="ModelPreparation" from="./ModelPreparation.studio.html" />
+<template>
+  <div class="site field-list">
+    <div class="section-list wide" id={selector} on:escape={open ? dismiss() : none}>
+      <div class="stack wide">
+        <hr class="rule model__divider" id={id(page, "model.divider")} />
+        <button id={trigger} class="action wide model__toggle" selected={open}
+                title={(open ? "Hide presets" : "Choose preset") + " · " + name} on:press={toggleList()}>
+          <div class="panel-row wide align-center">
+            <img class="model__mark" src={Icon.Cube} alt="" />
+            <span class="grow truncate card-name">{name}</span>
+            <img class="model__mark" src={Icon.Disclosure(open)} alt="" />
+          </div>
+        </button>
+        <if test={open}>
+          <div class="control-list wide model__presets" id={id(page, "model.presets")}>
+            <span class="selectable field__hint">{name}</span>
+            <for each={weights.groups} as="group" key={group.task}>
+              <div class="control-list">
+                <Header><h3 class="subheading">{enumName(group.task)}</h3></Header>
+                <div class="grid grid--pair-wide">
+                  <for each={group.entries} as="preset" key={preset.presetname}>
+                    <button id={id(page, "model.choose.preset", preset.presetname)}
+                            class="action" selected={!custom && current == preset.presetname}
+                            disabled={!weights.editable} on:press={choose(preset)}>{preset.displayname}</button>
+                  </for>
+                </div>
+              </div>
+            </for>
+          </div>
+        </if>
+      </div>
+      <div class="field-list wide">
+        <if test={summary != ""}><span class="selectable field__hint">{summary}</span></if>
+        <div id={id(page, "card.model.artifact")} reveal={custom}>
+          <if test={custom}>
+            <span class="selectable field__hint">{artifact}</span>
+          </if>
+        </div>
+      </div>
+      <button id={id(page, "model.custom_weights")} class="action disclosure wide" on:press={weights.browse}>
+        <img src={Icon.Folder} alt="" />
+        <span>{live ? "Load artifact" : "Load weights"}</span>
+      </button>
+    </div>
+    <if test={!live}><ModelPreparation weights={weights} /></if>
+  </div>
+</template>
+<bindings>
+  input weights: Weights
+  state retained open: Bool = false
+  derive page = weights.workflow
+  derive selector = id(page, "model.selector")
+  derive trigger = id(page, "model.choose")
+  derive live = page == FeatureId.Live
+  derive custom = weights.source == ModelSelectionSource.Custom
+  derive current = weights.preset ?? ""
+  derive artifact = weights.artifact == "" ? "No custom model selected" : weights.artifact
+  derive name = custom ? basename(artifact) :
+                (weights.displayName ?? weights.preset ?? "Model settings unavailable")
+  derive detail = custom ? "Custom artifact" : match weights.license {
+    ModelLicense.Apache20 => "Apache 2.0", ModelLicense.PlatformModel10 => "Roboflow Platform Model License 1.0", none => ""
+  }
+  derive summary = weights.task == none ? (custom ? detail : "") :
+                   joinNonempty(" · ", enumName(weights.task), detail)
+</bindings>
+<controller>
+  action toggleList() { open = !open }
+  action dismiss() {
+    if open {
+      open = false
+      restoreFocus(trigger, selector)
+    }
+  }
+  action choose(preset: PresetCatalogEntry) {
+    dispatch weights.choose(preset)
+    dismiss()
+  }
+</controller>
+<style>
+  .model__divider { padding: 0; }
+  .model__presets { overflow-y: auto; height: 196px; padding: 8px 10px; background: surface; }
+  .model__toggle { min-height: 38px; tooltip-overflow-wrap: anywhere; }
+  .model__mark { color: primary; }
+</style>

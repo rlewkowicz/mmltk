@@ -1,0 +1,17 @@
+<bindings>
+  global session: SystemInspection
+  prop title: Text
+  prop choices: Choices
+</bindings>
+<template>
+  <div class="site field-list">
+    <span>{title}</span>
+    <div class="grid grid--trio-long">
+      <for each={choices} as="choice" key={choice.value}>
+        <button class="action" id={id(debug(choices.field), debug(choice.value))}
+                selected={choices.current == choice.value} disabled={!session.captureEditable}
+                on:press={session.edit(typed(SystemEdit, choice.operation))}>{debug(choice.value)}</button>
+      </for>
+    </div>
+  </div>
+</template>

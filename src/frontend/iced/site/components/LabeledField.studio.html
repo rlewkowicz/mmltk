@@ -1,0 +1,14 @@
+<bindings>
+  prop label: Text
+  prop inline: Bool = false
+  slot default
+</bindings>
+<template>
+  <div class="site field-list spread wide" class:property-row={inline}>
+    <span class="field__hint property-caption">{label}</span>
+    <slot />
+  </div>
+</template>
+<style>
+  .property-row, .property-caption { min-width: 0; }
+</style>

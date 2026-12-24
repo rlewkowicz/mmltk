@@ -1,0 +1,36 @@
+<use style="./motion.scss" />
+<template>
+  <div class="site stack run-frame" id={frame}>
+    <button class="action wide affirm run" id={id(frame, verb)} on:press={run.invoke}
+            class:destructive={!save && run.activity == Activity.Running}
+            class:preparing={!save && run.activity == Activity.Preparing}
+            class:busy={busy}>
+      <div class="control-row centered">
+        <if test={!save && run.activity != Activity.Preparing}>
+          <img src={busy ? Icon.Stop : Icon.Start} alt="" disabled={!run.invoke} />
+        </if>
+        <span>{label}</span>
+      </div>
+    </button>
+  </div>
+  <slot name="hint" />
+</template>
+<bindings>
+  input run: WorkflowAction
+  slot hint?
+  derive busy = run.activity != Activity.Idle
+  derive save = run.workflow == FeatureId.Annotate
+  derive frame = save ? id("annotation.save") : id(run.workflow, "primary")
+  derive verb = save ? "save" : (busy ? "stop" : "start")
+  derive label = match run.workflow {
+    FeatureId.Train => busy ? "Stop Training" : "Start Training",
+    FeatureId.Validate => busy ? "Stop Validation" : "Start Validation",
+    FeatureId.Predict => busy ? "Stop Predict" : "Run Predict",
+    FeatureId.Export => busy ? "Stop Export" : "Run Export",
+    FeatureId.Live => busy ? "Stop Live" : "Start Live",
+    FeatureId.Annotate => "Save Annotations"
+  }
+</bindings>
+<style>
+  .run-frame { padding: 1px; border-radius: 5px; }
+</style>

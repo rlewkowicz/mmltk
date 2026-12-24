@@ -1,0 +1,43 @@
+<bindings>
+  prop sample: U32
+  prop frame: Id
+  prop previous_id: Id
+  prop next_id: Id
+  prop close_id: Id
+  prop annotate_id: Id
+  prop previous: Action?
+  prop next: Action?
+  prop close: Action?
+  prop annotate: Action?
+  slot image
+  slot source
+  slot upscale
+</bindings>
+<template>
+  <div class="site stack centered fill scrim" opaque={true}>
+    <div class="section-list fill viewer">
+      <div class="control-row align-center">
+        <span class="grow viewer__title">Sample #{sample}</span>
+        <button class="action" id={previous_id} on:press={previous}>Previous</button>
+        <button class="action" id={next_id} on:press={next}>Next</button>
+        <button class="action" id={close_id} on:press={close}>Close</button>
+      </div>
+      <slot name="source" />
+      <div class="grow wide viewer__image" id={frame}><slot name="image" /></div>
+      <div class="control-row align-center">
+        <span>Upscale</span>
+        <slot name="upscale" />
+      </div>
+      <div class="control-row align-center spread">
+        <button id={annotate_id} class="action affirm" on:press={annotate}>Open in Annotation</button>
+        <span class="muted">Ctrl-wheel to zoom · right-drag to pan</span>
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  .scrim { background: #000000; padding: 32px; }
+  .viewer { background: modal; padding: 14px; }
+  .viewer__title { font-size: 20px; }
+  .viewer__image { background: workspace; }
+</style>

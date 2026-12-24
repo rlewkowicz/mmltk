@@ -1,0 +1,18 @@
+<use component="Card" from="./Card.studio.html" />
+<bindings>
+  prop frame: Id
+  prop workflow: FeatureId
+  prop available: Bool
+  slot selector?
+  slot options?
+  derive title = available || workflow == FeatureId.Live ? "Model" : "RF-DETR Model"
+</bindings>
+<template>
+  <Card symbol={Icon.Layers} frame={frame} title={title}>
+    <div class="panel-list">
+      <slot name="selector" />
+      <if test={!available}><span class="selectable">Model workflow unavailable</span></if>
+      <slot name="options" />
+    </div>
+  </Card>
+</template>

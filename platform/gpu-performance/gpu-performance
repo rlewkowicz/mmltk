@@ -1,0 +1,126 @@
+#!/usr/bin/python3 -I
+"""Apply GPU power ceilings and an explicit clock policy without clock offsets."""
+import argparse
+import csv
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def smi(*arguments):
+    result = subprocess.run(
+        ["/usr/bin/nvidia-smi", *arguments], text=True, capture_output=True,
+        timeout=15, env={"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"},
+    )
+    if result.returncode:
+        raise RuntimeError(f"nvidia-smi {arguments}: {result.stderr.strip() or result.stdout.strip()} (status={result.returncode})")
+    return result.stdout.strip()
+
+
+def query(fields, uuid=None):
+    arguments = [f"--query-gpu={','.join(fields)}", "--format=csv,noheader,nounits"]
+    if uuid:
+        arguments += ["-i", uuid]
+    rows = list(csv.reader(smi(*arguments).splitlines(), skipinitialspace=True))
+    if not rows or any(len(row) != len(fields) for row in rows):
+        raise RuntimeError("GPU inventory has missing or unexpected fields")
+    return [dict(zip(fields, (value.strip() for value in row))) for row in rows]
+
+
+def plans(clock_policy, power_policy):
+    devices = query(("uuid", "name", "pci.bus_id", "driver_version", "power.default_limit", "power.min_limit", "power.max_limit"))
+    result = []
+    for device in devices:
+        uuid = device["uuid"]
+        if not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", uuid):
+            raise RuntimeError("GPU inventory has no physical UUID")
+        minimum, default, maximum = (float(device[f"power.{name}_limit"]) for name in ("min", "default", "max"))
+        if not 0 < minimum <= default <= maximum < 10000:
+            raise RuntimeError(f"{uuid}: invalid firmware power limits")
+        memory, graphics = None, None
+        if clock_policy == "locked":
+            clocks = list(csv.reader(smi("-i", uuid, "--query-supported-clocks=memory,graphics", "--format=csv,noheader,nounits").splitlines(), skipinitialspace=True))
+            if not clocks or any(len(row) != 2 or any(not value.strip().isdigit() for value in row) for row in clocks):
+                raise RuntimeError(f"{uuid}: supported clock pairs are unavailable")
+            memory, graphics = max((int(row[0]), int(row[1])) for row in clocks)
+            if not 0 < graphics < 10000 or not 0 < memory < 100000:
+                raise RuntimeError(f"{uuid}: invalid supported clock pair")
+        result.append({"uuid": uuid, "name": device["name"], "pci": device["pci.bus_id"],
+                       "driver": device["driver_version"], "power_w": default if power_policy == "default" else maximum,
+                       "default_power_w": default, "power_policy": power_policy, "clock_policy": clock_policy,
+                       "graphics_mhz": graphics, "memory_mhz": memory})
+    if len({device["uuid"] for device in result}) != len(result):
+        raise RuntimeError("GPU inventory repeats a physical UUID")
+    return result
+
+
+def record(directory, value):
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
+        json.dump(value, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+        temporary = stream.name
+    os.replace(temporary, directory / "last.json")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("plan", "apply", "reset"))
+    parser.add_argument("--clock-policy", choices=("dynamic", "locked"), default="dynamic")
+    parser.add_argument("--power-policy", choices=("default", "maximum"), default="maximum")
+    parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/mmltk-gpu-performance"))
+    args = parser.parse_args()
+    if args.action != "plan" and os.geteuid() != 0:
+        raise RuntimeError("applying GPU policy requires root")
+    policy = plans(args.clock_policy if args.action != "reset" else "dynamic",
+                   args.power_policy if args.action != "reset" else "default")
+    if args.action == "plan":
+        print(json.dumps({"policy": args.power_policy, "devices": policy}))
+        return
+    receipt = {"action": args.action, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(), "devices": []}
+    try:
+        for device in policy:
+            uuid = device["uuid"]
+            item = {"requested": device, "commands": [], "complete": False}
+            receipt["devices"].append(item)
+            item["before"] = query(("uuid", "persistence_mode", "power.limit", "clocks.current.graphics", "clocks.current.memory"), uuid)[0]
+            record(args.state_dir, receipt)
+            if args.action == "apply":
+                clocks = (("-rgc",), ("-rmc",)) if args.clock_policy == "dynamic" else (
+                    ("-lmc", str(device["memory_mhz"])), ("-lgc", str(device["graphics_mhz"])))
+                commands = (("-pm", "1"), ("-pl", str(device["power_w"])), *clocks)
+            else:
+                commands = (("-rgc",), ("-rmc",), ("-pl", str(device["default_power_w"])), ("-pm", "0"))
+            for command in commands:
+                item["commands"].append({"arguments": command, "result": smi("-i", uuid, *command)})
+                record(args.state_dir, receipt)
+            item["after"] = query(("uuid", "persistence_mode", "power.limit", "clocks.current.graphics", "clocks.current.memory", "pstate"), uuid)[0]
+            expected_power = device["power_w"] if args.action == "apply" else device["default_power_w"]
+            expected_persistence = "Enabled" if args.action == "apply" else "Disabled"
+            if abs(float(item["after"]["power.limit"]) - expected_power) > 0.01 or item["after"]["persistence_mode"] != expected_persistence:
+                raise RuntimeError(f"{uuid}: GPU power/persistence readback disagrees with policy")
+            # Command acceptance proves the requested locks. Loaded clocks and
+            # hardware limiting reasons are measured separately by benchmarks.
+            item["complete"] = True
+            record(args.state_dir, receipt)
+            print(json.dumps({"gpu_performance": args.action, "requested": device, "observed": item["after"]}), flush=True)
+    except Exception as error:
+        receipt["error"] = str(error)
+        record(args.state_dir, receipt)
+        raise
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"fatal: GPU performance policy: {error}", file=sys.stderr)
+        sys.exit(1)

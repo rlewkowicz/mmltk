@@ -1,0 +1,27 @@
+<bindings>
+  page setup: AnnotationSetup
+  prop frame: Id
+  prop kind: AnnotationTool
+  prop icon: Icon
+  prop enabled: Bool
+  prop selected: Bool
+  prop shortcut: Text
+  derive label = match kind {
+    AnnotationTool.Select => "Select",
+    AnnotationTool.Box => "Box",
+    AnnotationTool.MaskPaint => "Paint",
+    AnnotationTool.MaskErase => "Erase",
+    AnnotationTool.MaskFill => "Fill mask",
+    AnnotationTool.Spline => "Spline",
+    AnnotationTool.Point => "Point",
+    AnnotationTool.Skeleton => "Joints",
+    AnnotationTool.ColorSample => "Pick color"
+  }
+  derive caption = empty(shortcut) ? label : label + " · " + shortcut
+</bindings>
+<template>
+  <button class="icon quiet" id={frame} title={caption} selected={selected}
+          disabled={!enabled} on:press={setup.tool(typed(AnnotationTool, kind))}>
+    <img src={icon} alt={caption} selected={selected} disabled={!enabled} />
+  </button>
+</template>

@@ -1,0 +1,21 @@
+<use component="Header" from="./Header.studio.html" />
+<use component="LabeledField" from="./LabeledField.studio.html" />
+<use component="SourceTransfer" from="./SourceTransfer.studio.html" />
+<bindings>
+  global transfer: TransferOptions
+  page settings: ExploreDraft
+  derive node = settings.workflows.explore.numa_node
+</bindings>
+<template>
+  <div class="site field-list">
+    <Header><span class="loading__title">{"Data loading & execution"}</span></Header>
+    <div id={debug(transfer.field)}><SourceTransfer transfer={transfer} /></div>
+    <LabeledField label="NUMA node">
+      <input type="number" value-type="I32" value={node.value} disabled={!settings.editable}
+             constraint={fieldConstraint(node)} on:change={settings.numaNode($event)} class="control" />
+    </LabeledField>
+  </div>
+</template>
+<style>
+  .loading__title { font-size: 18px; }
+</style>

@@ -1,0 +1,10 @@
+<bindings>
+  page sample: SampleFit
+</bindings>
+<template>
+  <div class="site control-row align-center">
+    <button class="action" id="validate.detail.fit" on:press={sample.fit}>Fit</button>
+    <input type="checkbox" id="validate.detail.original" checked={sample.original} label="Original"
+           on:change={sample.original($event)} class="control" />
+  </div>
+</template>

@@ -1,0 +1,14 @@
+<use component="CardPanel" from="./CardPanel.studio.html" />
+<bindings>
+  prop frame: Id
+  prop title: Text
+  prop symbol: Icon
+  prop collapsed: Bool = false
+  prop subtitle: Text = ""
+  slot default
+</bindings>
+<template>
+  <div class="site wide" id={frame}>
+    <CardPanel title={title} symbol={symbol} collapsed={collapsed} subtitle={subtitle}><slot /></CardPanel>
+  </div>
+</template>

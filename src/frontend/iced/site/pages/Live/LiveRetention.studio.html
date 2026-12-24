@@ -1,0 +1,40 @@
+<bindings>
+  prop capture: LiveRetention
+  prop hold: Action?
+  prop next: Action?
+  prop resume: Action?
+  prop keep: Action?
+  prop refine: Action?
+</bindings>
+<template>
+  <if let="state" value={capture.state}>
+    <div class="site field-list">
+      <div class="grid actions">
+        <button class="action" id="live.sample.hold" on:press={hold} title="Hold drawn frame">Hold frame</button>
+        <button class="action" id="live.sample.next" on:press={next} title="Hold next analysis">Hold next</button>
+        <button class="action" id="live.sample.resume" on:press={resume}>Resume</button>
+        <button class="action" id="live.sample.keep" on:press={keep}>Keep</button>
+        <button class="action" id="live.sample.refine" on:press={refine} title="Refine in Annotation">Refine</button>
+      </div>
+      <span class="selectable field__hint">{
+        state.hold == LiveHoldPhase.Next ? "Waiting for the next analyzed frame" :
+        state.hold != LiveHoldPhase.Following && !capture.held ? "Waiting for the held frame to be drawn" :
+        !capture.available ? "Waiting for the current Live operation" :
+        state.hold == LiveHoldPhase.Following && state.admittedmodel == none ? "Enable a model to hold an analyzed frame" :
+        state.hold == LiveHoldPhase.Following ? "Hold an analyzed frame to keep or refine it" :
+        !capture.destination ? "Choose a destination to keep this sample" :
+        !empty(capture.catalogError) ? capture.catalogError :
+        state.heldcatalog == none ? "Waiting for the held sample catalog" :
+        state.collection.phase == LiveCollectionPhase.Failed && !empty(state.collection.detail) ? state.collection.detail :
+        state.collection.phase != LiveCollectionPhase.Idle && state.collection.phase != LiveCollectionPhase.Collecting
+          ? "Wait for the sample writer to become available" :
+        !capture.keep ? "Wait for a resolved save destination to keep this frame" :
+        !capture.review ? "Waiting for the Annotation document" : "Editing held pixels · capture continues"
+      }</span>
+    </div>
+    <else><div class="site" /></else>
+  </if>
+</template>
+<style>
+  @container (min-width: 470px) { .actions { grid-template-columns: 1fr 1fr 1fr 1fr 1fr; } }
+</style>

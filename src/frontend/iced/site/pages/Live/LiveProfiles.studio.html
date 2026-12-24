@@ -1,0 +1,28 @@
+<bindings>
+  page profiles: LiveProfiles
+  prop options: [LiveProfileName]
+</bindings>
+<template>
+  <div class="site control-list" id="live.card.profiles">
+    <label id="live.profile.label" for="live.profile.select" class="field__hint">Profile</label>
+    <div class="control-row align-center">
+      <select id="live.profile.select" class="grow control profile-picker" items={options} as="profile" selected={profiles.selected}
+              label={profile.name} placeholder="Choose a profile" on:change={profiles.select($event)} />
+      <button class="action profile-action" id="live.profile.load" on:press={profiles.load}>Load</button>
+    </div>
+    <div class="control-row align-center">
+      <input type="text" id="live.profile.name" placeholder="Profile name" value={profiles.name}
+             on:change={profiles.name($event)} class="grow control" />
+      <button class="action profile-action" id="live.profile.save" on:press={profiles.save}>
+        {profiles.overwrite ? "Update" : "Save"}
+      </button>
+    </div>
+    <if test={!profiles.available || profiles.active}>
+      <span class="field__hint">Apply crop and assist edits before saving. Stop Live before loading.</span>
+    </if>
+  </div>
+</template>
+<style>
+  .profile-picker { min-width: 0; }
+  .profile-action { width: 66px; }
+</style>

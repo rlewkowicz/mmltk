@@ -1,0 +1,33 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<bindings>
+  page dataset: CompileAction
+  slot progress
+</bindings>
+<template>
+  <if let="train" value={dataset.train}>
+    <Card symbol={Icon.Database} frame="train.card.dataset" title="Dataset">
+      <div class="panel-list">
+        <div class="panel-row align-center">
+          <img class="panel-icon" src={Icon.Folder} alt="" />
+          <span class="selectable grow subheading">{train.usecompileddirectorydefaults ?
+            train.compileddatasetdir : "Train split · " + train.request.traincompiledpath}</span>
+        </div>
+        <div class="field-list">
+          <div class="field-row spread">
+            <span class="field__hint">Compile size</span>
+            <span class="field__hint">{train.request.resolution} × {train.request.resolution}</span>
+          </div>
+          <div id="train.compile_dataset.progress"><slot name="progress" /></div>
+          <button class="action wide disclosure" class:destructive={dataset.active} key={dataset.active}
+                  id="train.compile_dataset" on:press={dataset.active ? dataset.stop : dataset.compile}>
+            <img src={Icon.Database} alt="" />
+            <span>{dataset.active ? (dataset.cancelling ? "Cancelling…" : "Cancel compilation") :
+              (train.compilebenchmarkdatasetoverride ? "Compile Benchmark Dataset" : "Compile Dataset")}</span>
+          </button>
+        </div>
+      </div>
+    </Card>
+    <else><CardPanel symbol={Icon.Database} title="Dataset"><span>Dataset settings unavailable</span></CardPanel></else>
+  </if>
+</template>

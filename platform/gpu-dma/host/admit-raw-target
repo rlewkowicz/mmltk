@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""Separate host-only action. The application, package install and checks never invoke it."""
+import os
+from pathlib import Path
+import struct
+import sys
+
+
+def check_protected(profile, serial, partuuid):
+    disks = profile.get("devices")
+    require(profile.get("schema") == 2 and type(disks) is list and 1 <= len(disks) <= 4 and
+            type(profile.get("default_shards")) is int and profile["default_shards"] == len(disks),
+            "incomplete protected storage profile")
+    seen = set()
+    for disk in disks:
+        protected = disk.get("protected_partuuids")
+        identity = disk.get("serial")
+        require(type(identity) is str and identity.isprintable() and identity.strip() == identity and
+                identity and identity not in seen and type(protected) is list and protected and
+                all(type(value) is str and re.fullmatch(r"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", value)
+                    for value in protected), "incomplete protected namespace")
+        require(identity != serial and partuuid not in protected, "protected namespace")
+        seen.add(identity)
+
+
+def admit(partuuid):
+    require(os.geteuid() == 0 and trial_boot(), "dedicated target requires privileged DMA admission")
+    authority = Path("/etc/mmltk-dma/raw-targets.json")
+    trusted(authority.parent)
+    require(trusted(authority).st_mode & 0o077 == 0, "private authority required")
+    permit = json.loads(authority.read_text())[partuuid]
+    require(permit["purpose"] == "dedicated-empty-tensor-partition" and permit["package"] == IDENTITY,
+            "separate dedicated-target authority missing")
+    layout = authority.with_name("storage-layout.json")
+    require(stat.S_ISREG(trusted(layout).st_mode), "trusted storage profile required")
+    # Refuse protected identities before opening any candidate. The open
+    # namespace must subsequently match this same permit, including the serial.
+    check_protected(json.loads(layout.read_text()), permit["serial"], partuuid)
+    manifest = verify_files()
+    live = json.loads((LIVE / "verified.json").read_text())
+    producer = manifest["producers"]["nvme_vram"]
+    require(live == read_receipt("verify") and live["boot"] == BOOT and live["trial"] == current_trial()["nonce"]
+            and live["producers"]["nvme_vram"] == producer and verified_producer("nvme_vram", producer),
+            "unverified live raw producer")
+    path = Path("/dev/disk/by-partuuid", partuuid).resolve(strict=True)
+    require(re.fullmatch(r"nvme[0-9]+n[0-9]+p[1-9][0-9]*", path.name), "dedicated NVMe partition required")
+    fd = os.open(path, os.O_RDWR | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC)
+    dev = os.fstat(fd)
+    require(stat.S_ISBLK(dev.st_mode), "not a partition")
+    target = Path(f"/sys/dev/block/{os.major(dev.st_rdev)}:{os.minor(dev.st_rdev)}").resolve(strict=True)
+    namespace = target.parent
+    require(target.name == path.name and (target / "partition").exists() and
+            list(namespace.glob(namespace.name + "p*")) == [target], "shared or system namespace refused")
+    require(not any((target / "holders").iterdir()) and not any((namespace / "holders").iterdir()),
+            "target already claimed")
+    require(not any(line.split()[2] in ((target / "dev").read_text().strip(), (namespace / "dev").read_text().strip())
+                    for line in Path("/proc/self/mountinfo").read_text().splitlines()), "mounted target")
+    serial = (namespace / "device/serial").read_text().strip()
+    base, size = (int((target / name).read_text()) * 512 for name in ("start", "size"))
+    require((serial, base, size) == (permit["serial"], permit["base"], permit["bytes"]) and
+            re.fullmatch(r"[A-Za-z0-9._-]{1,23}", serial), "raw device identity changed")
+    # A single partition can itself be system storage, a Btrfs member, swap,
+    # an EFI system partition or a boot volume. Check the exact open target.
+    labels = json.loads(run("lsblk", "-n", "-J", "-o", "PARTUUID,PARTTYPE,FSTYPE,MOUNTPOINTS", path))["blockdevices"][0]
+    require(labels["partuuid"] == partuuid and labels["parttype"] == "0fc63daf-8483-4772-8e79-3d69d8477de4"
+            and not labels["fstype"] and not any(labels["mountpoints"]), "boot or filesystem partition")
+    require(not run("wipefs", "--no-act", "--noheadings", "--output", "TYPE", path), "existing signatures")
+    receipt_path = BASE / ("raw-" + partuuid + ".json")
+    pci = next((d.name for d in namespace.parents if re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", d.name)), None)
+    require(pci is not None, "dedicated PCI controller required")
+    domain, bus, slot, function = (int(value, 16) for value in re.split("[:.]", pci))
+    nsid = int((namespace / "nsid").read_text())
+    identity = dict(permit=permit, partuuid=partuuid, pci=pci, nsid=nsid)
+    state = dict(identity=identity, enrollment=uuid.uuid4().hex, pending=True)
+    if receipt_path.exists():
+        trusted(receipt_path)
+        state = json.loads(receipt_path.read_text())
+        require(state["identity"] == identity and type(state["pending"]) is bool, "different raw media authority")
+    initialize = state["pending"] and os.pread(fd, 8192, 0) == bytes(8192)
+    if initialize:
+        block = bytes(4 << 20)
+        for offset in range(0, size, len(block)):
+            length = min(len(block), size - offset)
+            require(os.pread(fd, length, offset) == block[:length], "dedicated target is not empty")
+        publish(receipt_path, json.dumps(state), 0o600)
+    else:
+        require(receipt_path.exists(), "unrecognized dedicated target")
+    require(os.stat(path).st_rdev == dev.st_rdev and 0 < permit["uid"] < 2**31, "unsafe target owner")
+    request = struct.pack("=IiQQ24s40s16s6I", producer["abi"], fd, base, size, serial.encode(), partuuid.encode(),
+                          uuid.UUID(state["enrollment"]).bytes, domain, bus, slot * 8 + function, nsid, initialize, 0)
+    admin = os.open("/dev/mmltk-nvme-admit", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    fcntl.ioctl(admin, 0x40000000 | len(request) << 16 | ord("N") << 8 | 0xd0, request)
+    node = Path("/dev/mmltk-nvme-" + partuuid)
+    require(stat.S_ISCHR(node.lstat().st_mode), "missing scoped producer endpoint")
+    state["pending"] = False
+    publish(receipt_path, json.dumps(state), 0o600)
+    os.chown(node, permit["uid"], -1, follow_symlinks=False)
+    os.close(admin)
+    os.close(fd)
+
+
+if __name__ == "__main__":
+    DIRECTORY = Path("/usr/local/lib/mmltk-dma/host")
+    IDENTITY = Path("/var/lib/mmltk-dma/enrolled").read_text().strip()
+    for name in ("check", "verify"):
+        exec((DIRECTORY / name).read_text(), globals())
+    require(len(sys.argv) == 3 and sys.argv[1] == "--admit-dedicated-target", "explicit authority required")
+    with exclusive():
+        admit(str(uuid.UUID(sys.argv[2])))

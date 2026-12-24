@@ -1,0 +1,87 @@
+<use component="Checklist" from="./Checklist.studio.html" />
+<use component="ExploreSidebar" from="./ExploreSidebar.studio.html" />
+<use component="Output" from="../../components/Output.studio.html" />
+<use component="Fact" from="./Fact.studio.html" />
+<use style="./explore.scss" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<bindings>
+  page details: ExploreDetails
+  page selection: ExploreClasses
+  input output: WorkflowOutput
+</bindings>
+<template>
+  <ExploreSidebar symbol={Icon.Layers} title="Selection" frame="explore.pane.dataset_details.scroll">
+    <div class="panel-list explore-section selection">
+      <if let="image" value={details.selected}>
+        <span class="headline selectable">Compiled image #{image}</span>
+        <else><span class="muted">Select a gallery image to inspect it.</span></else>
+      </if>
+      <if let="data" value={details.snapshot}>
+        <if test={data.ready}>
+          <Fact label="Images"><span>{data.dataset.imagecount}</span></Fact>
+          <Fact label="Compiled size"><span>{data.dataset.imagewidth} × {data.dataset.imageheight} px</span></Fact>
+          <Fact label="Classes"><span>{details.total}</span></Fact>
+        </if>
+      </if>
+    </div>
+    <div class="explore-section"><Checklist selection={selection} included={false} /></div>
+    <CardPanel symbol={Icon.Folder} title={details.running ? "Next export" : "Output"}>
+      <if let="current" value={details.snapshot}>
+        <if test={current.ready}>
+          <span>{details.summary} visible · {current.order.matchingcount} matching samples</span>
+          <if let="subset" value={details.subset}>
+            <span>{subset.names}{subset.extra > 0 ? " and " + subset.extra + " more" : ""}</span>
+          </if>
+          <if test={current.overlay.showboxes || current.overlay.showmasks || current.overlay.showkeypoints}>
+            <span>Each object needs {joinNonempty(" + ", current.overlay.showboxes ? "boxes" : "", current.overlay.showmasks ? "masks" : "", current.overlay.showkeypoints ? "skeletons" : "")}.</span>
+            <else><span>Select an annotation type in the viewer.</span></else>
+          </if>
+        </if>
+      </if>
+      <span class="muted">Export keeps the filtered image order and visible classes. Masks and skeletons include their boxes.</span>
+      <span class="muted">{details.configured && output.automatic ? "Destination · automatic Explore output folder" : (!empty(output.manual) ? "Destination · selected output folder" : "Choose an output folder")}</span>
+      <Output output={output} />
+      <if test={details.running}>
+        <hr class="rule" />
+        <h2 class="headline">Current export</h2>
+      </if>
+      <if let="state" value={details.snapshot}>
+        <if test={state.datasetexport.status != ExploreExportStatus.Idle}>
+          <span class="selectable" id="explore.export.status">{match state.datasetexport.status {
+            ExploreExportStatus.Idle => "",
+            ExploreExportStatus.Running => "Exporting · " + state.datasetexport.processed + " of " + state.datasetexport.total + " checked · " + state.datasetexport.written + " images written",
+            ExploreExportStatus.Cancelling => "Cancelling · " + state.datasetexport.processed + " of " + state.datasetexport.total + " checked · " + state.datasetexport.written + " images written",
+            ExploreExportStatus.Succeeded => "Exported " + state.datasetexport.written + " images to " + state.datasetexport.datasetpath,
+            ExploreExportStatus.Empty => "No images contain qualifying objects.",
+            ExploreExportStatus.Cancelled => "Export cancelled.",
+            ExploreExportStatus.Failed => "Export failed: " + state.datasetexport.failure
+          }}</span>
+        </if>
+      </if>
+      <if test={details.running}>
+        <button class="action destructive" id="explore.export.cancel" on:press={details.cancel}>Cancel export</button>
+      </if>
+    </CardPanel>
+    <div class="panel-list explore-section">
+      <button class="action quiet disclosure" id="explore.details.render.toggle"
+              on:press={details.render(typed(Bool, !details.expanded))}>
+        <span>Render details</span>
+        <img src={Icon.Disclosure(details.expanded)} alt="" />
+      </button>
+      <div id="explore.details.render" reveal={details.expanded} animate-resize={false}>
+        <div class="panel-list">
+          <if let="render" value={details.snapshot}>
+            <Fact label="Viewport"><span>{render.viewport.columns} columns · {render.viewport.rowcount} rows</span></Fact>
+            <Fact label="First row"><span>{render.viewport.firstrow}</span></Fact>
+            <Fact label="Workers"><span>{render.nproc}</span></Fact>
+            <Fact label="Shuffle seed"><span>{render.order.shuffleseed}</span></Fact>
+            <Fact label="Revision"><span>{render.revision}</span></Fact>
+          </if>
+        </div>
+      </div>
+    </div>
+  </ExploreSidebar>
+</template>
+<style>
+  .selection { padding-top: 0; }
+</style>

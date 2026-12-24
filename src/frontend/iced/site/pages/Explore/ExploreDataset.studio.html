@@ -1,0 +1,118 @@
+<use component="Checklist" from="./Checklist.studio.html" />
+<use component="ExploreSidebar" from="./ExploreSidebar.studio.html" />
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<use style="./explore.scss" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<bindings>
+  page dataset: ExploreDataset
+  page selection: ExploreClasses
+  slot loading
+</bindings>
+<template>
+  <ExploreSidebar symbol={Icon.Database} title="Dataset" frame="explore.pane.dataset_filters.scroll">
+    <div class="panel-list explore-section source">
+      <div class="grid segments grid--pair-small">
+        <for each={dataset.sources} as="source" key={source.kind}>
+          <button class="action quiet segment" id={id("explore.dataset.source", debug(source.kind))} selected={source.active}
+                  disabled={!dataset.editable} on:press={dataset.choose(typed(ExploreDatasetSource, source.kind))}>{match source.kind {
+            ExploreDatasetSource.Train => "Training",
+            ExploreDatasetSource.Validation => "Validation",
+            ExploreDatasetSource.Test => "Test",
+            ExploreDatasetSource.Custom => "Custom path"
+          }}</button>
+        </for>
+      </div>
+      <if test={dataset.custom}>
+        <div class="field-list">
+          <input type="text" id="explore.dataset.custom_source" value={dataset.path} placeholder="Compiled dataset path"
+                 disabled={!dataset.editable} on:change={dataset.path($event)} class="control wide" />
+          <button class="action" id="explore.dataset.custom_browse" on:press={dataset.browse}>Browse dataset</button>
+        </div>
+      </if>
+      <if let="path" value={dataset.source}><span class="selectable muted truncate" title={path}>{path}</span></if>
+      <div class="control-row">
+        <button class="action affirm grow" id="explore.open" on:press={dataset.open}>{dataset.ready == none ? "Open dataset" : "Reopen dataset"}</button>
+        <button class="action destructive" id="explore.stop" on:press={dataset.stop}>Stop</button>
+      </div>
+      <span class="selectable muted">{dataset.status}</span>
+    </div>
+    <CardPanel symbol={Icon.Adjust} title="Sample filters">
+      <if let="ready" value={dataset.ready}>
+        <span class="muted">{ready.order.matchingcount} of {ready.dataset.imagecount} samples match · {dataset.included} included</span>
+        <if test={dataset.pending}><span>Applying changes…</span></if>
+      </if>
+      <Checklist selection={selection} included={true} />
+      <button class="action" id="explore.dataset.filters.clear" on:press={dataset.clear}>Clear sample filters</button>
+      <div class="grid grid--pair">
+        <input type="checkbox" class="control toggle" label="Require boxes" checked={dataset.boxes}
+               disabled={!selection.enabled} on:change={dataset.boxes($event)} />
+        <input type="checkbox" class="control toggle" label="Require masks" checked={dataset.masks}
+               disabled={!selection.enabled} on:change={dataset.masks($event)} />
+      </div>
+      <div class="grid grid--pair-short">
+        <LabeledField label="Min. instances">
+          <input type="number" value-type="U32" value={dataset.minimum} constraint={dataset.minBounds}
+                 disabled={!selection.enabled} on:change={dataset.minimum($event)} class="control" />
+        </LabeledField>
+        <LabeledField label="Max. instances">
+          <input type="number" value-type="U32" value={dataset.maximum} constraint={dataset.maxBounds}
+                 disabled={!selection.enabled} on:change={dataset.maximum($event)} class="control" />
+        </LabeledField>
+      </div>
+    </CardPanel>
+    <CardPanel symbol={Icon.Sort} title={"Order & range"}>
+      <div id="explore.dataset.order">
+        <div class="grid segments grid--pair-short">
+          <for each={dataset.orders} as="order" key={order.kind}>
+            <button class="action quiet segment" id={order.kind == ExploreOrder.Sequential ? "explore.dataset.order.sequential" : "explore.dataset.order.shuffled"}
+                    selected={order.active} disabled={!selection.enabled}
+                    on:press={dataset.order(typed(ExploreOrder, order.kind))}>{match order.kind {
+              ExploreOrder.Sequential => "Sequential",
+              ExploreOrder.Shuffled => "Shuffled"
+            }}</button>
+          </for>
+        </div>
+      </div>
+      <LabeledField inline={true} label="Shuffle seed">
+        <input type="number" value-type="U64" class="wide control" value={dataset.seed} constraint={dataset.seedBounds}
+               disabled={!selection.enabled} on:change={dataset.seed($event)} />
+      </LabeledField>
+      <div id="explore.dataset.compiled_range" class="panel-list">
+        <div class="grid grid--pair-short">
+          <LabeledField label="First index">
+            <input type="number" value-type="U64" value={dataset.first} max={dataset.end}
+                   constraint={dataset.firstBounds} disabled={!selection.enabled} on:change={dataset.first($event)} class="control" />
+          </LabeledField>
+          <LabeledField label="Last index">
+            <input type="number" value-type="U64" value={dataset.last} max={dataset.end}
+                   constraint={dataset.lastBounds} disabled={!selection.enabled} on:change={dataset.last($event)} class="control" />
+          </LabeledField>
+        </div>
+        <div class="grid grid--pair">
+          <button class="action" on:press={dataset.unlimited}>Clear upper limit</button>
+          <button class="action" id="explore.dataset.range.start_one"
+                  disabled={!selection.enabled || dataset.end < 1} on:press={dataset.first(typed(U64, 1))}>Start at 1</button>
+        </div>
+      </div>
+    </CardPanel>
+    <div class="panel-list explore-section">
+      <button class="action quiet disclosure" id="explore.dataset.loading.toggle"
+              on:press={dataset.loadingOptions(typed(Bool, !dataset.loading))}>
+        <span>Loading options</span>
+        <img src={Icon.Disclosure(dataset.loading)} alt="" />
+      </button>
+      <div id="explore.dataset.loading" reveal={dataset.loading} animate-resize={false}>
+        <div class="control-list">
+          <slot name="loading" message="LoadingMessage" on:message={dataset.loadingEvent($event)} />
+          <LabeledField label="CUDA device">
+            <input type="number" value-type="I32" value={dataset.device} constraint={dataset.deviceBounds}
+                   disabled={!dataset.editable} on:change={dataset.device($event)} class="control" />
+          </LabeledField>
+        </div>
+      </div>
+    </div>
+  </ExploreSidebar>
+</template>
+<style>
+  .source { padding-top: 0; }
+</style>

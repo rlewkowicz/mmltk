@@ -1,0 +1,21 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page save: PredictionSaving
+  page settings: PredictDraft
+  prop mode: PredictionVideoSaving
+</bindings>
+<template>
+  <div class="site field-list">
+    <div class="grid segments grid--pair-short">
+      <button class="action quiet segment" selected={mode == PredictionVideoSaving.Samples} id="predict.save.video.samples"
+              disabled={!settings.editable} on:press={save.videoMode(PredictionVideoSaving.Samples)}>Samples</button>
+      <button class="action quiet segment" selected={mode == PredictionVideoSaving.Full} id="predict.save.video.full"
+              disabled={!settings.editable} on:press={save.videoMode(PredictionVideoSaving.Full)}>Full video</button>
+    </div>
+    <div id="predict.save.video.count" reveal={mode == PredictionVideoSaving.Samples}>
+      <LabeledField inline={true} label="Samples">
+        <input type="number" bind={settings.workflows.predict.saving.video_samples} cadence="immediate" class="control" />
+      </LabeledField>
+    </div>
+  </div>
+</template>

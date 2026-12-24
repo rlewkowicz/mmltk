@@ -1,0 +1,25 @@
+<use component="ColorMatch" from="./assist/ColorMatch.studio.html" />
+<use component="EdgeDetector" from="./assist/EdgeDetector.studio.html" />
+<use component="SmartFill" from="./assist/SmartFill.studio.html" />
+<use component="Wand" from="./assist/Wand.studio.html" />
+<use component="Cleanup" from="./assist/Cleanup.studio.html" />
+<bindings>
+  global assist: ImageAssist
+  global actions: ScalarActions
+  slot spectrum
+</bindings>
+<template>
+  <div class="site panel-list">
+    <ColorMatch assist={assist} actions={actions}>
+      <fill name="spectrum"><slot name="spectrum" /></fill>
+    </ColorMatch>
+    <hr class="rule rule--section" />
+    <EdgeDetector assist={assist} actions={actions} />
+    <hr class="rule rule--section" />
+    <SmartFill assist={assist} actions={actions} />
+    <hr class="rule rule--section" />
+    <Wand assist={assist} actions={actions} />
+    <hr class="rule rule--section" />
+    <Cleanup assist={assist} actions={actions} />
+  </div>
+</template>

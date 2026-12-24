@@ -1,0 +1,96 @@
+<use component="CardSection" from="../CardSection.studio.html" />
+<use component="Scalar" from="../Scalar.studio.html" />
+<use style="./assist.scss" />
+<bindings>
+  global assist: ImageAssist
+  global actions: ScalarActions
+  slot spectrum
+  derive recipe = assist.editor.recipe
+</bindings>
+<template>
+  <CardSection title="Color match" minor={true}>
+    <div class="control-list">
+      <div class="control-row align-center">
+        <div class="grow">
+          <input type="checkbox" class="control toggle" label="Match a color" id={assist.editor.id + ".color"}
+                 checked={recipe.color.enabled} on:change={assist.recipe(RecipeEdit.ColorEnabled($event))} />
+        </div>
+        <div class="sample" paint:background={assist.swatch} title="Drag the spectrum to change hue. Ctrl+click to sample a color and keep the tolerances." />
+      </div>
+      <div class="wide" id={assist.editor.id + ".spectrum"}>
+        <slot name="spectrum" />
+      </div>
+      <div class="grid channels">
+        <for each={assist.sample} as="channel" key={channel.kind}>
+          <div class="field-row align-center" title={debug(channel.kind)}>
+            <span class="axis">{match channel.kind {
+              AnnotationColorChannel.Hue => "H",
+              AnnotationColorChannel.Saturation => "S",
+              AnnotationColorChannel.Value => "V"
+            }}</span>
+            <input type="number" class="control grow sample-value" id={assist.editor.id + ".swatch." + debug(channel.kind)}
+                   value={channel.scale.current} min={channel.scale.minimum} max={channel.scale.maximum} step={channel.scale.step}
+                   typed-only={true} ignore-scroll={true} ignore-buttons={true} on:submit={actions.finish}
+                   on:change={actions.change(typed(ScaleTarget, channel.scale.target), $event)} />
+          </div>
+        </for>
+      </div>
+      <if test={recipe.color.enabled}>
+        <div class="field-row align-center spread wrap" id={assist.editor.id + ".spectrum.status"}>
+          <span class="field__hint">{assist.editor.suppress ? "Suppress" : "Select"}{assist.editor.inverted ? " · inverted" : ""}</span>
+          <span class="field__hint">{assist.hueRange}</span>
+        </div>
+      </if>
+      <div class="grid grid--pair-long">
+        <button class="action" id={assist.editor.id + ".navigate"} selected={assist.editor.tool == ClickTool.Navigate}
+                on:press={assist.tool(ClickTool.Navigate)}>Navigate</button>
+        <button class="action" id={assist.editor.id + ".pick"} selected={assist.editor.tool == ClickTool.Pick}
+                disabled={!assist.editor.canClick} on:press={assist.tool(ClickTool.Pick)}>
+          Pick color in image
+        </button>
+      </div>
+      <if test={recipe.color.enabled}>
+        <Scalar actions={actions} value={assist.fuzziness} frame={assist.editor.id + ".fuzziness"} label="Color tolerance" />
+        <button class="action" id={assist.editor.id + ".advanced-color"} selected={assist.editor.advancedColor}
+                on:press={assist.expand(typed(Bool, !assist.editor.advancedColor))}>
+          {assist.editor.advancedColor ? "Hide advanced color matching" : "Advanced color matching"}
+        </button>
+        <div id="assist.color.advanced" reveal={assist.editor.advancedColor}>
+          <div class="panel-list">
+            <span class="field__hint">The core matches fully. The color fades to the edge of the falloff.</span>
+            <div class="grid groups">
+              <for each={assist.tolerances} as="group" key={group.member}>
+                <div class="panel-list">
+                  <span>{match group.member {
+                    AssistColorMember.CoreMinus => "Core below",
+                    AssistColorMember.CorePlus => "Core above",
+                    AssistColorMember.OuterMinus => "Falloff below",
+                    AssistColorMember.OuterPlus => "Falloff above",
+                    AssistColorMember.Swatch => "Sampled color"
+                  }}</span>
+                  <for each={group} as="channel" key={channel.kind}>
+                    <Scalar actions={actions} value={channel.scale} label={channel.kind == AnnotationColorChannel.Saturation ? "Sat." : debug(channel.kind)}
+                            frame={assist.editor.id + "." + match group.member {
+                              AssistColorMember.CoreMinus => "core.minus",
+                              AssistColorMember.CorePlus => "core.plus",
+                              AssistColorMember.OuterMinus => "outer.minus",
+                              AssistColorMember.OuterPlus => "outer.plus",
+                              AssistColorMember.Swatch => "swatch"
+                            } + "." + debug(channel.kind)} />
+                  </for>
+                </div>
+              </for>
+            </div>
+          </div>
+        </div>
+      </if>
+    </div>
+  </CardSection>
+</template>
+<style>
+  .sample { width: 36px; height: 20px; border-radius: 4px; border: 1px solid #8991a366; }
+  .channels { grid-template-columns: 1fr 1fr 1fr; }
+  .axis { font-size: $secondary-size; }
+  .sample-value { padding: 4px; }
+  @container (min-width: 280px) { .groups { grid-template-columns: 1fr 1fr; } }
+</style>

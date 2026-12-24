@@ -1,0 +1,18 @@
+<bindings>
+  page selection: TrainingSelection
+</bindings>
+<template>
+  <div class="site stack centered fill">
+    <div class="control-list">
+      <span>Selected output · {debug(selection.method)} · {debug(selection.artifact.weights)}</span>
+      <span>{selection.artifact.path}</span>
+      <span>Validation box AP: {fixed(selection.validation.bbox.ap, 4)}</span>
+      <if let="mask" value={selection.validation.mask}>
+        <span>Validation mask AP: {fixed(mask.ap, 4)}</span>
+      </if>
+      <for each={selection.ingredients} as="ingredient" key={ingredient.modelid}>
+        <span>Model {ingredient.modelid} · coefficient {fixed(ingredient.coefficient, 4)} · {ingredient.sha256}</span>
+      </for>
+    </div>
+  </div>
+</template>

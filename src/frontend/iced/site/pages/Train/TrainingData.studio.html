@@ -1,0 +1,94 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<use component="AugmentationGroup" from="./AugmentationGroup.studio.html" />
+<bindings>
+  page train: TrainingForm
+  input settings: TrainDraft
+  prop locked: Bool
+</bindings>
+<template>
+  <CardSection title="Data sampling and augmentation" minor={false}>
+    <div class="field-list">
+      <div class="field-list">
+        <span>Class balancing</span>
+        <div class="grid balance">
+          <for each={train.balancing} as="option" key={option.kind}>
+            <button class="action" id={id("train.balancing", debug(option.kind))}
+                    selected={option.active} disabled={locked}
+                    on:press={train.balance(typed(TrainBalancing, option.kind))}>
+              {match option.kind {
+                TrainBalancing.Off => "Off",
+                TrainBalancing.Stratified => "Stratified",
+                TrainBalancing.RareRepeatsStratified => "Rare repeats + Stratified"
+              }}
+            </button>
+          </for>
+        </div>
+        <span class="field__hint">Balancing changes exposure; it cannot create missing class support. Unique images and repeated draws remain distinct.</span>
+        <if test={train.request.datapolicy.balancing == TrainBalancing.RareRepeatsStratified}>
+          <div class="grid grid--six">
+            <NumberField label="Rare threshold" disabled={locked}
+                         value={settings.workflows.train.request.data_policy.rare_threshold} />
+            <NumberField label="Maximum repeat factor" disabled={locked}
+                         value={settings.workflows.train.request.data_policy.maximum_repeat_factor} />
+            <NumberField label="Maximum draw multiplier" disabled={locked}
+                         value={settings.workflows.train.request.data_policy.maximum_draw_multiplier} />
+          </div>
+        </if>
+      </div>
+      <div class="control-list">
+        <for each={train.distributions} as="item" key={key(item.modelid, item.epoch)}>
+          <span class="field__hint">Model {item.modelid} · epoch {item.epoch + 1} · {item.uniqueimages} unique images · {item.scheduleddraws} scheduled draws · {item.uniqueclasssupport} class support · {item.repeatedclassexposure} class exposure · {item.missingclasses} missing classes · {item.unusedtail} unused tail</span>
+        </for>
+      </div>
+      <div class="grid grid--trio-wide">
+        <input type="checkbox" class="control toggle" label="GPU augmentation" disabled={locked}
+               bind={settings.workflows.train.request.gpu_augmentation.enabled} cadence="debounced" />
+        <NumberField label="Disable augmentation: final epochs" disabled={locked}
+                     value={settings.workflows.train.request.disable_augmentation_last_epochs} />
+        <input type="checkbox" class="control toggle" label="Perceptual augmentation downscaling" disabled={locked}
+               bind={settings.workflows.train.request.gpu_augmentation.perceptual_downscale} cadence="debounced" />
+      </div>
+      <div class="panel-list">
+        <span class="field__hint">Probability 0 skips the effect and 1 always applies it. Strength runs from 0 to 1. Turning off GPU augmentation keeps these values.</span>
+        <div class="grid pairs">
+          <AugmentationGroup label="Geometry" disabled={locked}
+              probability={settings.workflows.train.request.gpu_augmentation.geometry.probability}
+              minimum={settings.workflows.train.request.gpu_augmentation.geometry.min_strength}
+              maximum={settings.workflows.train.request.gpu_augmentation.geometry.max_strength} />
+          <AugmentationGroup label="Resize" disabled={locked}
+              probability={settings.workflows.train.request.gpu_augmentation.resize.probability}
+              minimum={settings.workflows.train.request.gpu_augmentation.resize.min_strength}
+              maximum={settings.workflows.train.request.gpu_augmentation.resize.max_strength} />
+          <AugmentationGroup label="Color" disabled={locked}
+              probability={settings.workflows.train.request.gpu_augmentation.color.probability}
+              minimum={settings.workflows.train.request.gpu_augmentation.color.min_strength}
+              maximum={settings.workflows.train.request.gpu_augmentation.color.max_strength} />
+          <AugmentationGroup label="Noise" disabled={locked}
+              probability={settings.workflows.train.request.gpu_augmentation.noise.probability}
+              minimum={settings.workflows.train.request.gpu_augmentation.noise.min_strength}
+              maximum={settings.workflows.train.request.gpu_augmentation.noise.max_strength} />
+          <AugmentationGroup label="Blur" disabled={locked}
+              probability={settings.workflows.train.request.gpu_augmentation.blur.probability}
+              minimum={settings.workflows.train.request.gpu_augmentation.blur.min_strength}
+              maximum={settings.workflows.train.request.gpu_augmentation.blur.max_strength} />
+          <AugmentationGroup label="Occlusion" disabled={locked}
+              probability={settings.workflows.train.request.gpu_augmentation.occlusion.probability}
+              minimum={settings.workflows.train.request.gpu_augmentation.occlusion.min_strength}
+              maximum={settings.workflows.train.request.gpu_augmentation.occlusion.max_strength} />
+          <CardSection title="Copy-paste" minor={true}>
+            <div class="grid grid--six">
+              <NumberField label="Probability" disabled={locked} typedOnly={true}
+                           value={settings.workflows.train.request.gpu_augmentation.copy_paste_probability} />
+            </div>
+          </CardSection>
+        </div>
+      </div>
+    </div>
+  </CardSection>
+</template>
+<style>
+  @container (min-width: 378px) { .balance { grid-template-columns: 1fr 1fr 1fr; } }
+  .pairs { column-rule: separator; }
+  @container (min-width: 666px) { .pairs { grid-template-columns: 1fr 1fr; } }
+</style>

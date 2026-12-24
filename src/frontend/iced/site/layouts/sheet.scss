@@ -1,0 +1,105 @@
+@theme light {
+  $plot-surface: $panel;
+  $viewport: #222933;
+  $utility-ink: #6683ab;
+}
+@theme dark {
+  $plot-surface: $panel;
+  $ground: #141e29;
+  $panel: #1b2533;
+  $raised: #263348;
+  $well: #131d2b;
+  $edge: #344356;
+  $strong: #52647e;
+  $ink: #edf2ff;
+  $secondary: #b5c7dc;
+  $primary: #91c3ff;
+  $tint: #253f5e;
+  $action: #5fdfb7;
+  $on-action: #092a20;
+  $danger: #b3333e;
+  $success: #6ee1bc;
+  $hover: #293749;
+  $pressed: #32435a;
+  $hover-edge: #718aa8;
+  $selected-edge: #6098cf;
+  $disabled: #8595ab;
+  $disabled-panel: #202c3d;
+  $action-hover: #7becce;
+  $action-pressed: #41c7a0;
+  $viewport: #222933;
+  $utility-ink: #d8e4f7;
+}
+
+$control-radius: 3px;
+$rail-width: 78px;
+$route-font: 11.5px;
+$command-height: 57px;
+/* Pane fractions use the remaining page width after the rail. */
+$sidebar-portion: 19.7%;
+$sidebar-min: 205px;
+$sidebar-max: 316px;
+$inspector-min: 252px;
+$inspector-max: 430px;
+$inspector-portion: 22.45%;
+$work-padding: 16px;
+$tile-inset: 5px;
+$caption-height: 30px;
+$lead-plot: 56%;
+$plot-columns: 3;
+$plot-min-width: 230px;
+
+.sheet-rail {
+  width: $rail-width;
+  height: 100%;
+  flex: none;
+  background: #11223b;
+  gap: 7px;
+  padding-bottom: 10px;
+}
+.route-strip {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: 3px;
+  scrollbar-spacing: 0;
+}
+.routes, .tab-content { flex-direction: column; width: 100%; gap: 5px; }
+.brand { justify-content: center; width: 100%; height: $command-height; padding: 0; margin-bottom: 5px; }
+.brand-mark { color: #ffffff; }
+.viewport-hint { color: #c3d2e9; }
+.brand__name, .indicator { display: none; }
+.navigation__tab {
+  width: 64px;
+  height: auto;
+  min-height: 57px;
+  padding: 4px 0;
+  border-radius: 6px;
+  line-height: normal;
+  color: #c3d2e9;
+  &:hover { background: #223959; }
+  &:active { background: #29466c; }
+  &:selected { background: #215ccf; color: #ffffff; font-weight: 600; }
+  &:selected:hover { background: #2463dc; }
+  &:selected:active { background: #184fae; }
+  &:focus-visible { border-color: #ffffff; }
+}
+.tab-label { width: 100%; text-align: center; text-overflow: ellipsis; }
+.route-icon, .connection__label { color: #c3d2e9; }
+.route-icon:selected { color: #ffffff; }
+.command-icon { color: $utility-ink; }
+.header-space { display: none; }
+
+.context__title { min-width: 96px; font-size: 21px; }
+.context__summary { font-size: 13px; font-weight: 600; margin-left: 12px; }
+.footer { padding: 6px 18px; }
+.run-frame { max-width: 146px; }
+.workspace-toolbar { min-height: 42px; padding: 4px 16px; gap: 7px; }
+.card-content, .explore-section { padding: 12px 16px 15px; }
+.action.card-heading { min-height: 41px; padding: 5px 16px; }
+.card-body { padding: 0 16px 15px; gap: 9px; }
+.column-count { width: 62px; padding: 4px; }
+.panel-icon { color: $primary; }
+.chip { min-height: 28px; padding: 4px; }
+.class-dot { border-radius: 5px; }

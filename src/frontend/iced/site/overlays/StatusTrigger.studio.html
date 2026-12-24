@@ -1,0 +1,28 @@
+<use style="./status.scss" />
+<bindings>
+  prop compact: Bool
+  prop count: Usize
+  prop activate: Interaction
+  slot warning?
+  derive alert = count > 0
+</bindings>
+<template>
+  <button class="action status-trigger" class:status-trigger--compact={compact} interaction={activate}>
+    <if test={compact}>
+      <span>{alert ? "! " + count : "Status"}</span>
+      <else>
+        <if test={alert}>
+          <div class="panel-row centered"><slot name="warning" /><span>Status: {count}</span></div>
+          <else>
+            <div class="field-row centered"><div class="signal" /><span>Status</span></div>
+          </else>
+        </if>
+      </else>
+    </if>
+  </button>
+</template>
+<style>
+  .status-trigger { width: $status-width; }
+  .status-trigger--compact { width: $compact-status-width; font-size: 13px; }
+  .signal { background: success; width: 7px; height: 7px; border-radius: 4px; }
+</style>

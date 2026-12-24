@@ -1,0 +1,98 @@
+<use component="AssistLayer" from="./AssistLayer.studio.html" />
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use component="Scalar" from="../../components/Scalar.studio.html" />
+<bindings>
+  page assist: LiveAssist
+  global actions: ScalarActions
+  slot editor?
+</bindings>
+<template>
+  <if let="view" value={assist.preview}>
+    <div class="site control-list">
+      <CardSection title="Workspace overlay" minor={true}>
+        <div class="control-list">
+          <input type="checkbox" class="control toggle" id="live.assist.view.EdgesBlackWhite"
+                 label="Black & white edge preview" checked={view.view == LiveAssistView.EdgesBlackWhite}
+                 disabled={!assist.canMonochrome} on:change={assist.monochrome($event)} />
+          <span class="muted">Shows the selected layer’s edge map. Choose Canny, Sobel or Scharr in Edge detection below.</span>
+          <div class="grid modes">
+            <for each={assist.modes} as="mode" key={mode.kind}>
+              <if test={mode.kind != LiveAssistView.EdgesBlackWhite}>
+                <button class="action" id={id("live.assist.view", debug(mode.kind))} selected={mode.active}
+                        disabled={!assist.canPreview || (mode.kind != LiveAssistView.Off && !assist.canSelect)
+                                  || (mode.kind == LiveAssistView.Edges && !assist.canEdges)}
+                        on:press={assist.edit(LiveAssistEdit.Preview(mode.kind))}>
+                  {match mode.kind {
+                    LiveAssistView.Off => "Off",
+                    LiveAssistView.Combined => "All layers",
+                    LiveAssistView.Layer => "Selected layer",
+                    LiveAssistView.Selection => "Selected pixels",
+                    LiveAssistView.Suppression => "Suppression group",
+                    LiveAssistView.Edges => "Edge outlines",
+                    LiveAssistView.EdgesBlackWhite => "Black & white edge preview"
+                  }}
+                </button>
+              </if>
+            </for>
+          </div>
+          <span class="muted">Preview only · Orange selects · Blue suppresses</span>
+        </div>
+      </CardSection>
+      <hr class="rule" />
+      <span class="title">Layers · applied top to bottom</span>
+      <button class="action" id="live.assist.add" disabled={!assist.add}
+              on:press={assist.edit(LiveAssistEdit.Add)}>Add layer</button>
+      <if test={empty(assist.layers)}>
+        <span class="muted">Add a layer to select pixels, refine detections, or create a class-labeled mask.</span>
+      </if>
+      <div class="wide" id="live.assist.layers">
+        <div class="grid summaries" detail-after={assist.detailIndex}>
+          <div class="stack">
+            <if let="layer" value={assist.detail}>
+              <div id={id("live.assist.layer", layer.id.value, "editor")} reveal={assist.open} animate-resize={false}>
+                <AssistLayer assist={assist} layer={layer}>
+                  <slot name="editor" message="AssistMessage" on:message={assist.editor(typed(U32, layer.id.value), $event)} />
+                </AssistLayer>
+              </div>
+            </if>
+          </div>
+          <for each={assist.layers} as="row" key={row.layer.id.value}>
+            <div class="field-list">
+              <button class="action" id={id("live.assist.layer", row.layer.id.value)}
+                      selected={row.selected} on:press={assist.edit(LiveAssistEdit.Select(row.layer.id.value))}>
+                {row.number}. {empty(row.layer.name) ? "Layer " + row.layer.id.value : row.layer.name}{row.layer.enabled ? "" : " · disabled"}
+              </button>
+              <div class="grid grid--trio-short">
+                <button class="action" id={id("live.assist", row.layer.id.value, "visible")} selected={row.visible}
+                        on:press={assist.layer(typed(U32, row.layer.id.value), LiveAssistEdit.Visible(!row.visible))}>
+                  {row.visible ? "Hide" : "Show"}
+                </button>
+                <button class="action" id={id("live.assist", row.layer.id.value, "delete")}
+                        on:press={assist.layer(typed(U32, row.layer.id.value), LiveAssistEdit.Delete)}>Delete</button>
+                <button class="action" id={id("live.assist", row.layer.id.value, "edges")} selected={row.edges}
+                        disabled={!assist.canPreview || !row.layer.enabled || row.layer.recipe.edge.algorithm == AssistEdgeAlgorithm.Bypass}
+                        on:press={assist.layer(typed(U32, row.layer.id.value), LiveAssistEdit.Preview(LiveAssistView.Edges))}>Edges</button>
+              </div>
+            </div>
+          </for>
+        </div>
+      </div>
+      <if let="opacity" value={assist.opacity}>
+        <Scalar actions={actions} value={opacity} frame="live.assist.opacity" label="Overlay opacity" />
+      </if>
+      <hr class="rule" />
+      <div class="grid grid--trio-long">
+        <button class="action" id="live.assist.apply" disabled={!assist.dirty}
+                on:press={assist.edit(LiveAssistEdit.Apply)}>Save assist settings</button>
+        <button class="action" id="live.assist.cancel" disabled={!assist.dirty}
+                on:press={assist.edit(LiveAssistEdit.Cancel)}>Discard changes</button>
+      </div>
+    </div>
+    <else><span class="site selectable">Waiting for Live</span></else>
+  </if>
+</template>
+<style>
+  .title { font-size: 14px; }
+  @container (min-width: 786px) { .modes { grid-template-columns: 1fr 1fr 1fr 1fr 1fr 1fr; } }
+  @container (min-width: 720px) { .summaries { grid-template-columns: 1fr 1fr 1fr; } }
+</style>

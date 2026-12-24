@@ -1,0 +1,44 @@
+<use component="CompileTrack" from="./CompileTrack.studio.html" />
+<bindings>
+  page report: CompileProgress
+</bindings>
+<template>
+  <div class="site control-list wide">
+    <if test={!empty(report.work)}>
+      <div class="wide" id="train.dataset.progress.work">
+        <span class="field__hint selectable">{report.work}</span>
+      </div>
+    </if>
+    <if test={!empty(report.heading)}><span class="field__hint selectable">{report.heading}</span></if>
+    <for each={report} as="live" key={live.generation}>
+      <if test={!empty(live.activity)}><span class="field__hint selectable">{live.activity}</span></if>
+      <if test={!empty(live.metrics)}><span class="field__hint selectable">{live.metrics}</span></if>
+      <CompileTrack frame="train.dataset.progress.acquisition" title="Acquisition" track={live.acquisition} />
+      <CompileTrack frame="train.dataset.progress.labels" title="Labels/masks" track={live.labels} />
+      <CompileTrack frame="train.dataset.progress.pixels" title="Pixels" track={live.pixels} />
+      <for each={live.sources} as="source" key={source.fact.source}>
+        <div class="wide" id={match source.fact.source {
+            BenchmarkDatasetSource.KCoco2017 => "train.dataset.progress.source.coco2017",
+            BenchmarkDatasetSource.KObjects365V2 => "train.dataset.progress.source.objects365v2",
+            BenchmarkDatasetSource.KOpenImagesV7 => "train.dataset.progress.source.openimagesv7",
+            BenchmarkDatasetSource.KCoconut => "train.dataset.progress.source.coconut",
+            BenchmarkDatasetSource.KObjects365V1 => "train.dataset.progress.source.objects365v1"
+        }}>
+          <div class="stack wide source__content">
+            <span class="field__hint selectable">{source.heading}</span>
+            <span class="field__hint selectable">{source.summary}</span>
+            <if test={!source.fact.complete && !empty(source.fact.activity)}>
+              <span class="field__hint selectable">{source.fact.activity}</span>
+            </if>
+            <if test={!empty(source.detail)}><span class="field__hint selectable">{source.detail}</span></if>
+          </div>
+        </div>
+      </for>
+    </for>
+    <if test={!empty(report.detail)}><span class="field__hint selectable">{report.detail}</span></if>
+    <if test={!empty(report.artifact)}><span class="field__hint selectable">{report.artifact}</span></if>
+  </div>
+</template>
+<style>
+  .source__content { gap: 2px; }
+</style>

@@ -1,0 +1,33 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page data: DatasetControls
+  derive train = data.train
+  derive tensor = train.compileoutput.format == CompileFormat.Tensor13
+  derive raw = train.compileoutput.backend == CompileBackend.RawRegion
+</bindings>
+<template>
+  <div class="site field-list">
+    <input type="checkbox" id="train.dataset.tensor" label="Seekable tensor storage" checked={tensor}
+           disabled={!data.selectable} on:change={data.format($event)} class="control" />
+    <if test={tensor}>
+      <input type="checkbox" id="train.dataset.tensor.raw" label="Dedicated raw partitions" checked={raw}
+             disabled={!data.selectable} on:change={data.raw($event)} class="control" />
+      <LabeledField label="Physical shards">
+        <input type="number" value-type="U64" constraint={data.shards} value={data.shardCount}
+               disabled={!data.selectable} on:change={data.shardsChanged($event)} class="control" />
+      </LabeledField>
+      <LabeledField label="Maximum bytes">
+        <input type="number" value-type="U64" constraint={data.budget} value={train.compileoutput.bytebudget}
+               disabled={!data.selectable} on:change={data.budgetChanged($event)} class="control" />
+      </LabeledField>
+      <span class="field__hint">{raw ?
+        "Use an enrolled /dev/mmltk-nvme-… endpoint for each shard." :
+        "Enter host directories or /host paths. Leave all blank to use the configured storage profile."}</span>
+      <for each={data} as="shard" key={shard.index}>
+        <input type="text" id={id(debug(data.destinationsId), shard.index)}
+               placeholder={"Shard " + (shard.index + 1) + " destination"} value={shard.path}
+               disabled={!data.selectable} on:change={data.destination(typed(Usize, shard.index), $event)} class="control" />
+      </for>
+    </if>
+  </div>
+</template>

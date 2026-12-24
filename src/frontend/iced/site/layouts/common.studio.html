@@ -1,0 +1,25 @@
+<template name="shell">
+  <div class="layout-column layout-fill">
+    <div class="layout-mast layout-row layout-middle layout-wide">
+      <slot name="routes" />
+      <div class="layout-grow" />
+      <slot name="status" />
+      <slot name="connection" />
+      <slot name="info" />
+      <slot name="preferences" />
+    </div>
+    <div class="layout-mast-line layout-wide" />
+    <slot name="body" />
+  </div>
+</template>
+
+<template name="workspace">
+  <div class="layout-row layout-fill layout-panels">
+    <div class="layout-column layout-controls">
+      <slot name="context" />
+      <slot name="setup" />
+      <slot name="primary" />
+    </div>
+    <slot name="content" />
+  </div>
+</template>

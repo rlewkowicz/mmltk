@@ -1,0 +1,13 @@
+<bindings>
+  prop evaluation: Bool
+  slot title
+</bindings>
+<template>
+  <div class="site stack fill waiting">
+    <slot name="title" />
+    <div class="stack centered grow wide"><span class="field__hint">{evaluation ? "Waiting for validation" : "No recorded measurements"}</span></div>
+  </div>
+</template>
+<style>
+  .waiting { gap: 2px; }
+</style>

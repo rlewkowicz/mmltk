@@ -1,0 +1,20 @@
+<use component="EffectiveBatch" from="../../components/EffectiveBatch.studio.html" />
+<use component="CardPanel" from="../../components/CardPanel.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<bindings>
+  page settings: ValidateDraft
+  prop execution: BatchFacts
+</bindings>
+<template>
+  <CardPanel symbol={Icon.Adjust} title="Validation settings">
+    <div class="field-list">
+      <div class="grid grid--pair">
+        <NumberField label="Batch size" value={settings.workflows.validate.request.batch_size} />
+        <EffectiveBatch feature={FeatureId.Validate} facts={execution} />
+        <NumberField label="Validate lanes" value={settings.workflows.validate.request.lanes} />
+        <NumberField label="Display confidence (preview only)" typedOnly={true}
+                     value={settings.workflows.validate.display.confidence_threshold} />
+      </div>
+    </div>
+  </CardPanel>
+</template>

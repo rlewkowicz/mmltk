@@ -1,0 +1,17 @@
+<bindings>
+  prop chart: OptionalChart
+  prop compact: Bool
+  slot default
+</bindings>
+<template>
+  <if let="kind" value={chart}>
+    <div class="site fill plot" class:plot--compact={compact} id={id("train.metrics.chart", debug(kind))}>
+      <div class="fill" key={chart}><slot /></div>
+    </div>
+    <else><div class="fill plot" /></else>
+  </if>
+</template>
+<style>
+  .plot { min-width: 0; min-height: 0; padding: 14px 14px 10px; overflow: hidden; background: card; }
+  .plot.plot--compact { padding: 5px 8px 4px; }
+</style>

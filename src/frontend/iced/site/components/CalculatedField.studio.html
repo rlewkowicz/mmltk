@@ -1,0 +1,12 @@
+<use component="LabeledField" from="./LabeledField.studio.html" />
+<bindings>
+  prop label: Text
+  prop inline: Bool = false
+  prop frame: Id
+  prop value: Text
+</bindings>
+<template>
+  <LabeledField inline={inline} label={label}>
+    <input type="text" class="control wide" id={frame} readonly={true} value={value} />
+  </LabeledField>
+</template>

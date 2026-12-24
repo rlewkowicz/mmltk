@@ -1,0 +1,94 @@
+<use component="Modal" from="./Modal.studio.html" />
+<use component="HostSetup" from="./HostSetup.studio.html" />
+<use component="SourceTransfer" from="../components/SourceTransfer.studio.html" />
+<use component="CaptureChoices" from="./CaptureChoices.studio.html" />
+<bindings>
+  global session: SystemInspection
+</bindings>
+<template>
+  <Modal frame="system_info.modal" part-class:panel="modal-wide">
+    <div class="stack tall inspection">
+      <div class="flex-row align-center">
+        <h2 class="headline modal-title">System Info</h2>
+        <div class="grow" />
+        <button class="action" id="settings.close" on:press={session.close}>Close</button>
+      </div>
+      <div class="section-list grow wide inspection__content" id="system_info.scroll">
+        <if let="host" value={session.host}>
+          <HostSetup session={session} host={host} />
+          <h3 class="subheading modal-heading">GPU source storage</h3>
+          <div id="system_info.slots">
+            <span>{host.info.slotcount} fixed slots per GPU · {host.info.slotbytes} bytes each · {host.slots} slots on {len(host.info.devices)} GPUs</span>
+          </div>
+          <for each={host.devices} as="device" key={device.index}>
+            <span>GPU {device.index} · {device.name ?? "Unknown GPU"} · {device.facts.identity.gpuuuid}{"\n"}{device.facts.state == DmaState.CheckPending ? "DMA buffer available" : debug(device.facts.state)} · {device.facts.residentbytes} bytes resident   {device.facts.reason}</span>
+          </for>
+          <h3 class="subheading modal-heading">Compiled inputs</h3>
+          <span>Explore saved {debug(host.info.savedexplore.sourcetransfer)} · migrated preference {debug(host.info.savedexplore.legacypreference)} · launch override {debug(host.info.sourceoverride)}</span>
+          <if test={empty(host.info.readers)}>
+            <span>No active reader in this application process at inspection.</span>
+          </if>
+          <for each={host.readers} as="reader" key={key(reader.route.device, reader.route.rank, reader.occurrence)}>
+            <span>GPU {reader.route.device} · rank {reader.route.rank} · {reader.route.raw ? "Raw region" : "File"} · {debug(reader.route.selected)} → {debug(reader.route.actual)}{"   "}{reader.route.reason}</span>
+          </for>
+          <if test={host.info.readerstruncated}><span>Additional readers were active.</span></if>
+          <for each={host.info.volumes} as="volume" key={volume.directory}>
+            <span>{volume.directory} · {volume.uuid}{"\n"}{volume.available} bytes available</span>
+          </for>
+          <if test={!empty(host.info.storagerefusal)}><span>{host.info.storagerefusal}</span></if>
+          <if test={!empty(host.info.recoveryrefusal)}><span>{host.info.recoveryrefusal}</span></if>
+          <if test={host.info.operation != 0}>
+            <span>Generations · {host.info.published} published · {host.info.previous} previous · {host.info.pending} pending · {host.info.damaged} damaged</span>
+          </if>
+          <span>Check refreshes mount and recovery facts. Raw storage requires separate exclusive host enrollment.</span>
+          <else><span>Waiting for the native session…</span></else>
+        </if>
+        <if let="output" value={session.output}>
+          <span>Compile {debug(output.format)} · {debug(output.backend)} · {output.shards} shards · {output.bytebudget} byte budget</span>
+        </if>
+        <for each={session.loading} as="loading" key={loading.options.feature}>
+          <span>{debug(loading.options.feature)} · comparison preference {debug(loading.preference)}</span>
+          <SourceTransfer transfer={loading.options} />
+        </for>
+        <if let="capture" value={session.capture}>
+          <h3 class="subheading modal-heading">Live capture</h3>
+          <CaptureChoices session={session} title="Camera" choices={capture.camera} />
+          <CaptureChoices session={session} title="Desktop" choices={capture.desktop} />
+          <CaptureChoices session={session} title="Clean channel order" choices={capture.order} />
+        </if>
+        <if let="live" value={session.live}>
+          <span>{live.capture.sourceextent.width} × {live.capture.sourceextent.height} · {live.capture.pixelformat} · {live.capture.cadence.negotiated.numerator}/{live.capture.cadence.negotiated.denominator} fps{"\nCamera "}{debug(live.capture.transport)} · Desktop {debug(live.capture.desktoptransport)} · HDMI {live.capture.activehdmi}{"\nQualification run "}{live.capture.qualificationrun} · Verified route {live.capture.routeverified}</span>
+          <if test={!empty(live.capture.transportrefusal)}><span>{live.capture.transportrefusal}</span></if>
+          <if let="reason" value={live.capture.croprefusal}>
+            <span>Crop refused · {reason}</span>
+            <else>
+              <if test={live.capture.fullsource}>
+                <span>Full admitted source</span>
+                <else><span>{len(live.capture.regions)} active crops</span></else>
+              </if>
+            </else>
+          </if>
+          <if let="model" value={live.admittedmodel}>
+            <if let="dispatch" value={model.dispatch}>
+              <span>Model {debug(dispatch.qualification)} · device eligible {dispatch.deviceeligible} · device launched {dispatch.devicelaunched}{"\n"}{dispatch.reason}</span>
+            </if>
+          </if>
+        </if>
+        <h3 class="subheading modal-heading">Training placement</h3>
+        <if let="start" value={session.start}>
+          <span>Starting plan · {start.ranks} ranks · {start.minimumrankbatch}–{start.maximumrankbatch} samples each</span>
+        </if>
+        <if let="admitted" value={session.admitted}>
+          <span>Admitted batches by card {debug(admitted.cardBatches)}</span>
+          <for each={admitted} as="row" key={row.worker.rank}>
+            <span>Rank {row.worker.rank} · GPU {row.worker.deviceid} · {row.worker.gpuuuid} · {row.batch} samples</span>
+          </for>
+        </if>
+      </div>
+    </div>
+  </Modal>
+</template>
+<style>
+  .inspection { gap: 12px; max-height: 680px; }
+  .inspection__content { overflow-y: auto; padding: 0 6px; }
+</style>

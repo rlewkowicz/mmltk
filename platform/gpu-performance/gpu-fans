@@ -1,0 +1,142 @@
+#!/usr/bin/python3 -I
+"""Apply a fixed NVIDIA fan target through NVML, independently of the display server."""
+import argparse
+import ctypes
+import json
+import os
+import re
+import sys
+
+
+class NvmlFans:
+    def __init__(self):
+        self.library = ctypes.CDLL("libnvidia-ml.so.1")
+        self.library.nvmlErrorString.argtypes = [ctypes.c_int]
+        self.library.nvmlErrorString.restype = ctypes.c_char_p
+        self.functions = {}
+        pointer = ctypes.c_void_p
+        unsigned = ctypes.c_uint
+        output = ctypes.POINTER(unsigned)
+        signatures = {
+            "nvmlInit_v2": (), "nvmlShutdown": (),
+            "nvmlDeviceGetHandleByUUID": (ctypes.c_char_p, ctypes.POINTER(pointer)),
+            "nvmlDeviceGetHandleByPciBusId_v2": (ctypes.c_char_p, ctypes.POINTER(pointer)),
+            "nvmlDeviceGetNumFans": (pointer, output),
+            "nvmlDeviceGetMinMaxFanSpeed": (pointer, output, output),
+            "nvmlDeviceGetFanControlPolicy_v2": (pointer, unsigned, output),
+            "nvmlDeviceGetTargetFanSpeed": (pointer, unsigned, output),
+            "nvmlDeviceGetFanSpeed_v2": (pointer, unsigned, output),
+            "nvmlDeviceSetFanSpeed_v2": (pointer, unsigned, unsigned),
+            "nvmlDeviceSetDefaultFanSpeed_v2": (pointer, unsigned),
+        }
+        for name, arguments in signatures.items():
+            function = getattr(self.library, name)
+            function.argtypes = arguments
+            function.restype = ctypes.c_int
+            self.functions[name] = function
+
+    def call(self, name, *arguments):
+        code = self.functions[name](*arguments)
+        if code:
+            message = self.library.nvmlErrorString(code).decode(errors="replace")
+            raise NvmlError(name, code, message)
+
+    def query(self, name, *arguments):
+        value = ctypes.c_uint()
+        self.call(name, *arguments, ctypes.byref(value))
+        return value.value
+
+    def snapshot(self, device, count):
+        return [{"fan": fan,
+                 "policy": self.query("nvmlDeviceGetFanControlPolicy_v2", device, fan),
+                 "target_percent": self.query("nvmlDeviceGetTargetFanSpeed", device, fan),
+                 "reported_percent": self.query("nvmlDeviceGetFanSpeed_v2", device, fan)}
+                for fan in range(count)]
+
+    def apply(self, uuid, pci, percent):
+        self.call("nvmlInit_v2")
+        device, physical = ctypes.c_void_p(), ctypes.c_void_p()
+        modified = []
+        before = []
+        try:
+            self.call("nvmlDeviceGetHandleByUUID", uuid.encode(), ctypes.byref(device))
+            self.call("nvmlDeviceGetHandleByPciBusId_v2", pci.encode(), ctypes.byref(physical))
+            if device.value != physical.value:
+                raise ValueError("GPU UUID and PCI address identify different devices")
+            count = self.query("nvmlDeviceGetNumFans", device)
+            if not 0 < count <= 32:
+                raise ValueError("GPU has no supported fan inventory")
+            if percent is not None:
+                low, high = ctypes.c_uint(), ctypes.c_uint()
+                self.call("nvmlDeviceGetMinMaxFanSpeed", device, ctypes.byref(low), ctypes.byref(high))
+                if not low.value <= percent <= high.value:
+                    raise ValueError(f"fan target outside device range {low.value}..{high.value}")
+            before = self.snapshot(device, count)
+            for fan in range(count):
+                if percent is None:
+                    self.call("nvmlDeviceSetDefaultFanSpeed_v2", device, fan)
+                else:
+                    self.call("nvmlDeviceSetFanSpeed_v2", device, fan, percent)
+                modified.append(fan)
+            after = self.snapshot(device, count)
+            if any(item["policy"] != (0 if percent is None else 1) or
+                   (percent is not None and item["target_percent"] != percent) for item in after):
+                raise RuntimeError("NVIDIA fan target/policy readback disagrees with request")
+            return {"uuid": uuid, "pci": pci, "requested_percent": percent,
+                    "before": before, "after": after, "complete": True}
+        except Exception as failure:
+            # A lost GPU is terminal. Otherwise undo a partial change to its
+            # original policy, without a retry loop or periodic GPU queries.
+            if not isinstance(failure, NvmlError) or failure.code != 15:
+                for fan in modified:
+                    try:
+                        if before[fan]["policy"] == 0:
+                            self.call("nvmlDeviceSetDefaultFanSpeed_v2", device, fan)
+                        else:
+                            self.call("nvmlDeviceSetFanSpeed_v2", device, fan, before[fan]["target_percent"])
+                    except NvmlError as rollback:
+                        print(f"fatal: GPU fan policy rollback: {rollback}", file=sys.stderr)
+                        if rollback.code == 15:
+                            break
+            raise
+        finally:
+            # Keep the original failure if shutdown also fails.
+            status = self.functions["nvmlShutdown"]()
+            if status:
+                failure = NvmlError("nvmlShutdown", status, self.library.nvmlErrorString(status).decode(errors="replace"))
+                if sys.exc_info()[0] is None:
+                    raise failure
+                print(f"fatal: GPU fan policy NVML shutdown: {failure}", file=sys.stderr)
+
+
+class NvmlError(RuntimeError):
+    def __init__(self, name, code, message):
+        super().__init__(f"{name}: {message} (status={code})")
+        self.code = code
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uuid", required=True)
+    parser.add_argument("--pci", required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--percent", type=int)
+    target.add_argument("--default", action="store_true", help="restore NVIDIA's automatic cooling")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        raise PermissionError("applying GPU fan policy requires root")
+    if not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", args.uuid):
+        raise ValueError("invalid physical GPU UUID")
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{4}|[0-9a-fA-F]{8}):[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]", args.pci):
+        raise ValueError("invalid physical PCI address")
+    if args.percent is not None and not 0 <= args.percent <= 100:
+        raise ValueError("fan target must be between 0 and 100 percent")
+    print(json.dumps(NvmlFans().apply(args.uuid, args.pci, args.percent)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"fatal: GPU fan policy: {error}", file=sys.stderr)
+        sys.exit(1)

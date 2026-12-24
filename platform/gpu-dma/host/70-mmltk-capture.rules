@@ -1,0 +1,2 @@
+# Elgato 4K X: direct capture opens usbfs after validating the selected V4L2 node.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fd9", ATTR{idProduct}=="009[bcd]", GROUP="video", MODE="0660", TAG+="uaccess"

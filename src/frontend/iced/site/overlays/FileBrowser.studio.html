@@ -1,0 +1,135 @@
+<bindings>
+  global picker: Picker
+  prop listing: Listing
+  derive page = listing.page
+  derive go = picker.ready && !empty(listing.location)
+  derive folder = page.mode == FileDialogMode.OpenFolder
+  derive replace = listing.action == FileDialogAction.ConfirmOverwrite
+  derive label = replace ? "Replace" : match page.mode {
+    FileDialogMode.OpenFile => "Open",
+    FileDialogMode.OpenFolder => "Select folder",
+    FileDialogMode.SaveFile => "Save"
+  }
+  derive choose = picker.ready && listing.choice != none
+  derive choice = listing.choice ?? ""
+</bindings>
+<template>
+  <div class="site panel-list tall browser">
+    <div class="flex-row align-center">
+      <h2 class="grow headline modal-title">{page.title}</h2>
+      <button class="action" id="dialog.file.close" on:press={picker.cancel}>
+        Close
+      </button>
+    </div>
+    <div class="field-row">
+      <button class="action" id="dialog.file.back"
+              on:press={picker.ready && listing.back != none ? picker.back(typed(Text, listing.back ?? "")) : none}>
+        Back
+      </button>
+      <button class="action" id="dialog.file.parent"
+              on:press={picker.ready && listing.parent != none ? picker.request(FileDialogAction.Navigate, typed(Text, listing.parent ?? "")) : none}>
+        Up
+      </button>
+      <input type="text" id="dialog.file.location" placeholder="Location" value={listing.location}
+             disabled={!picker.cancel} on:change={picker.location($event)}
+             on:submit={go ? picker.request(FileDialogAction.Navigate, typed(Text, listing.location)) : none} class="control grow" />
+      <button class="action" id="dialog.file.go"
+              on:press={go ? picker.request(FileDialogAction.Navigate, typed(Text, listing.location)) : none}>
+        Go
+      </button>
+      <button class="action" id="dialog.file.refresh" disabled={!picker.ready}
+              on:press={picker.request(FileDialogAction.Refresh, typed(Text, ""))}>
+        Refresh
+      </button>
+    </div>
+    <if let="parent" value={listing.parent}>
+      <div class="field-row">
+        <button class="action" id="dialog.file.root" disabled={!picker.ready}
+                on:press={picker.request(FileDialogAction.Navigate, typed(Text, page.root))}>
+          Root
+        </button>
+        <if let="ancestor" value={listing.ancestor}>
+          <button class="action" id="dialog.file.ancestor" disabled={!picker.ready}
+                  on:press={picker.request(FileDialogAction.Navigate, typed(Text, parent))}>
+            {ancestor}
+          </button>
+        </if>
+        <if let="current" value={listing.current}><span class="selectable">{current}</span></if>
+      </div>
+    </if>
+    <div class="grow listing" optional-id={listing.scope}>
+      <div class="stack tall listing__scroll" id="dialog.file.entries">
+        <for each={listing.entries} as="entry" key={entry.id}>
+          <button class="action" id={entry.id} selected={listing.filename == entry.name}
+                  on:press={!picker.ready ? none : entry.directory ?
+                    picker.request(FileDialogAction.Navigate, typed(Text, entry.name)) :
+                    picker.pick(typed(Text, entry.name))}>
+            <div class="panel-row">
+              <span class="selectable" hint-for={entry.id}>{entry.name}</span>
+              <span class="muted">{entry.directory ? "Folder" : "File"}</span>
+            </div>
+          </button>
+        </for>
+        <if test={empty(page.entries)}>
+          <span>{page.loading ? "Loading…" : "No matching items"}</span>
+        </if>
+      </div>
+    </div>
+    <div class="field-row">
+      <button class="action" id="dialog.file.previous" disabled={!picker.ready || !page.previous}
+              on:press={picker.request(FileDialogAction.Previous, typed(Text, ""))}>
+        Previous
+      </button>
+      <button class="action" id="dialog.file.next" disabled={!picker.ready || !page.next}
+              on:press={picker.request(FileDialogAction.Next, typed(Text, ""))}>
+        Next
+      </button>
+      <div class="grow" />
+      <button class="action" id="dialog.file.hidden" disabled={!picker.ready}
+              on:press={picker.request(FileDialogAction.ToggleHidden, typed(Text, ""))}>
+        {page.showhidden ? "Hide hidden" : "Show hidden"}
+      </button>
+      <button class="action" id="dialog.file.new" on:press={picker.newFolder}>
+        New folder
+      </button>
+    </div>
+    <if let="name" value={listing.folderName}>
+      <div class="field-row">
+        <input type="text" id="dialog.file.new_name" placeholder="New folder name" value={name}
+               disabled={!picker.cancel} on:change={picker.folderName($event)}
+               on:submit={picker.ready && !empty(name) ? picker.request(FileDialogAction.CreateFolder, typed(Text, name)) : none} class="control grow" />
+        <button class="action" id="dialog.file.create"
+                on:press={picker.ready && !empty(name) ? picker.request(FileDialogAction.CreateFolder, typed(Text, name)) : none}>
+          Create
+        </button>
+      </div>
+    </if>
+    <div class="field-row">
+      <input type="text" id="dialog.file.filename" value={listing.filename} disabled={!picker.cancel}
+             placeholder={folder ? "Folder or path" : "Filename or path"} on:change={picker.filename($event)}
+             on:submit={choose ? picker.request(typed(FileDialogAction, listing.action), typed(Text, choice)) : none} class="control grow" />
+      <if test={!folder}>
+        <button class="action" id="dialog.file.filter" disabled={!picker.ready}
+                on:press={picker.request(FileDialogAction.ToggleFilter, typed(Text, ""))}>
+          {page.allfiles ? "All files" : page.filter}
+        </button>
+      </if>
+    </div>
+    <if test={!empty(page.error)}><span class="selectable error">{page.error}</span></if>
+    <if test={replace}><span class="selectable">Replace {page.overwrite}?</span></if>
+    <div class="control-row">
+      <div class="grow" />
+      <button class="action" id="dialog.file.stop" on:press={picker.cancel}>
+        Cancel
+      </button>
+      <button class="action affirm" id="dialog.file.select"
+              on:press={choose ? picker.request(typed(FileDialogAction, listing.action), typed(Text, choice)) : none}>{label}</button>
+    </div>
+  </div>
+</template>
+<style>
+  .browser { max-height: 550px; overflow: hidden; }
+  .listing { min-height: 0; }
+  .listing__scroll { overflow-y: auto; gap: 1px; }
+  .error { color: warning; }
+</style>

@@ -1,0 +1,35 @@
+<bindings>
+  prop frame: Id
+  prop report: Progress
+  derive tracking = !empty(report.stage)
+</bindings>
+<template>
+  <if test={report.active}>
+    <span class="site selectable field__hint">Active</span>
+    <else>
+      <if test={report.terminal}>
+        <span class="site selectable field__hint">{joinNonempty(" · ", report.stage, report.activity)}</span>
+        <else>
+          <div class="site field-list" class:progress--known={tracking}>
+            <if test={tracking}>
+              <span class="selectable">{report.stage}</span>
+              <if test={!empty(report.activity)}>
+                <span class="selectable field__hint">{report.activity}</span>
+              </if>
+              <if test={report.total == 0}>
+                <span class="selectable field__hint">{report.completed} completed</span>
+                <else>
+                  <span class="selectable field__hint">{report.completed} / {report.total}</span>
+                  <progress class="control wide progress-bar" id={id(frame, "bar")} value={report.fraction} />
+                </else>
+              </if>
+            </if>
+          </div>
+        </else>
+      </if>
+    </else>
+  </if>
+</template>
+<style>
+  .progress--known { width: 100%; }
+</style>

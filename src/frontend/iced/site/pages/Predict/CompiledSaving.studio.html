@@ -1,0 +1,41 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page save: PredictionSaving
+  page settings: PredictDraft
+  prop path: Text
+  prop mode: PredictionCompiledSampling
+</bindings>
+<template>
+  <div class="site field-list">
+    <div class="grid segments grid--pair-short">
+      <button class="action quiet segment" selected={mode == PredictionCompiledSampling.Percent} id="predict.save.percent"
+              disabled={!settings.editable} on:press={save.compiledMode(PredictionCompiledSampling.Percent)}>Percent</button>
+      <button class="action quiet segment" selected={mode == PredictionCompiledSampling.Total} id="predict.save.total"
+              disabled={!settings.editable} on:press={save.compiledMode(PredictionCompiledSampling.Total)}>Total</button>
+    </div>
+    <div id="predict.save.percent.value" reveal={mode == PredictionCompiledSampling.Percent}>
+      <LabeledField inline={true} label="Samples (%)">
+        <input type="number" bind={settings.workflows.predict.saving.compiled_percent} cadence="immediate" class="control" />
+      </LabeledField>
+    </div>
+    <div id="predict.save.total.value" reveal={mode == PredictionCompiledSampling.Total}>
+      <LabeledField inline={true} label="Samples to save">
+        <input type="number" bind={settings.workflows.predict.saving.compiled_total}
+               disabled={!save.counted} max={save.limit} cadence="immediate" class="control" />
+      </LabeledField>
+    </div>
+    <button class="action" id="predict.save.inspect" disabled={!save.available}
+            on:press={save.inspect(typed(Text, path))}>
+      {save.counting ? "Counting samples…" : "Inspect dataset count"}
+    </button>
+    <if let="inspection" value={save.inspection}>
+      <if test={empty(inspection.error)}>
+        <span class="field__hint">{inspection.count} samples in dataset</span>
+        <else><span class="field__hint warning">{inspection.error}</span></else>
+      </if>
+    </if>
+  </div>
+</template>
+<style>
+  .warning { color: warning; }
+</style>

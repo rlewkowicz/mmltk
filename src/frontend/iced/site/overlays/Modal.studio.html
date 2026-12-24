@@ -1,0 +1,14 @@
+<use style="./modal.scss" />
+<bindings>
+  prop frame: Id
+  slot default
+</bindings>
+<template>
+  <div class="site stack centered fill">
+    <div class="border-box modal-panel" part="panel" id={frame}><slot /></div>
+  </div>
+</template>
+<style>
+  .modal-panel { background: modal; border-radius: 9px; padding: 24px; min-height: 0; }
+  .modal-panel.modal-preferences { width: 454px; padding: 18px; }
+</style>

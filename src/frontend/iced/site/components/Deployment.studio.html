@@ -1,0 +1,15 @@
+<use component="CardPanel" from="./CardPanel.studio.html" />
+<use component="DeploymentFields" from="./DeploymentFields.studio.html" />
+<bindings>
+  input deployment: Deployment
+</bindings>
+<template>
+  <if test={deployment.workflow == FeatureId.Live}>
+    <DeploymentFields deployment={deployment} />
+    <else>
+      <CardPanel symbol={Icon.Cube} title="Deployment">
+        <DeploymentFields deployment={deployment} />
+      </CardPanel>
+    </else>
+  </if>
+</template>

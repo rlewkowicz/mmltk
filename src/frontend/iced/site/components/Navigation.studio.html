@@ -1,0 +1,36 @@
+<bindings>
+  global tabs: Navigation
+  derive spacious = tabs.available >= 900.0
+</bindings>
+<template>
+  <div class="site flex-row align-center routes" class:routes--wide={spacious}>
+    <div class="control-row align-center brand" class:brand--wide={spacious}>
+      <img class="brand-mark" src={Icon.Brand} alt="" />
+      <span class="brand__name" font-size={tabs.brand}>mmltk</span>
+    </div>
+    <for each={tabs.routes} as="tab" key={tab.feature}>
+      <div class="stack">
+        <button class="action navigation__tab" class:navigation__tab--wide={spacious} id={tab.id} selected={tab.feature == tabs.active}
+                on:press={tabs.select(tab.feature)}>
+          <div class="control-row centered tab-content">
+            <img class="route-icon" src={Icon.Route(tab.feature)} alt="" selected={tab.feature == tabs.active} />
+            <span class="tab-label" font-size={tabs.primary}>{tab.label}</span>
+          </div>
+        </button>
+        <div class="indicator" class:indicator--active={tab.feature == tabs.active} />
+      </div>
+    </for>
+  </div>
+</template>
+<style>
+  .routes, .tab-content, .tab-label, .brand-mark, .route-icon { box-sizing: border-box; }
+  .brand { padding-right: 22px; }
+  .routes--wide { gap: 6px; }
+  .brand--wide { padding-right: 49px; }
+  .brand__name { font-weight: 600; }
+  .navigation__tab { background: navigation; height: 49px; padding: 0 11px; border-radius: 0; border: 1px solid transparent; white-space: nowrap; }
+  .navigation__tab--wide { padding: 0 15px; }
+  .navigation__tab:focus-visible { border-color: primary; }
+  .indicator { height: 2px; }
+  .indicator--active { background: primary; }
+</style>

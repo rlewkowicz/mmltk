@@ -1,0 +1,36 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<use style="./annotate.scss" />
+<bindings>
+  page bar: AnnotationToolbar
+</bindings>
+<template>
+  <div class="site workspace-toolbar wide wrap">
+    <div class="field-row align-center">
+      <button id="annotation.undo" class="icon quiet" title="Undo · Ctrl+Z" on:press={bar.undo}>
+        <img src={Icon.Undo} alt="Undo · Ctrl+Z" disabled={!bar.undo} />
+      </button>
+      <button id="annotation.redo" class="icon" title="Redo · Ctrl+Shift+Z" on:press={bar.redo}>
+        <img src={Icon.Redo} alt="Redo · Ctrl+Shift+Z" disabled={!bar.redo} />
+      </button>
+      <button id="annotation.hold" class="action" selected={bar.held}
+              disabled={!bar.available} on:press={bar.hold(typed(Bool, !bar.held))}>
+        {bar.held ? "Release hold" : "Hold"}
+      </button>
+    </div>
+    <button class="icon quiet" id="annotation.fit" title="Fit image · F" on:press={bar.fit}>
+      <img src={Icon.Fit} alt="Fit image · F" />
+    </button>
+    <button class="action" id="annotation.cancel" on:press={bar.cancel}>Cancel gesture</button>
+    <div class="grow" />
+    <div class="radius" class:radius--hidden={!bar.brush} id="annotation.brush_radius">
+      <LabeledField label="Brush radius">
+        <input type="number" value-type="I32" value={bar.radius} constraint={bar.constraint}
+               disabled={!bar.editable || !bar.brush} on:change={bar.resize($event)} class="control" />
+      </LabeledField>
+    </div>
+  </div>
+</template>
+<style>
+  .radius { width: 112px; }
+  .radius--hidden { visibility: hidden; }
+</style>

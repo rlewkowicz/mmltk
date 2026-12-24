@@ -1,0 +1,124 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<bindings>
+  page samples: LiveSamples
+  derive locked = !samples.editable
+</bindings>
+<template>
+  <if let="state" value={samples.state}>
+    <div id="live.samples" class="site panel-list">
+      <div class="grid pair">
+        <div class="control-list">
+          <span>Saved image size</span>
+          <div class="grid grid--trio">
+            <for each={samples.sizes} as="size" key={size.kind}>
+              <button class="action" id={id("live.samples.size", debug(size.kind))}
+                      selected={size.active} disabled={locked} on:press={samples.edit(SampleEdit.Size(size.kind))}>
+                {match size.kind {
+                  LiveSaveSize.MatchDataset => "Match compiled dataset",
+                  LiveSaveSize.Capture => "Capture size",
+                  LiveSaveSize.Custom => "Custom"
+                }}
+              </button>
+            </for>
+          </div>
+          <if test={samples.settings.size == LiveSaveSize.Custom}>
+            <div class="grid grid--pair">
+              <LabeledField label="Saved width">
+                <input type="number" value-type="U32" value={samples.settings.custom.width} disabled={locked}
+                       constraint={samples.width} min={1} on:change={samples.edit(SampleEdit.Width($event))} class="control" />
+              </LabeledField>
+              <LabeledField label="Saved height">
+                <input type="number" value-type="U32" value={samples.settings.custom.height} disabled={locked}
+                       constraint={samples.height} min={1} on:change={samples.edit(SampleEdit.Height($event))} class="control" />
+              </LabeledField>
+            </div>
+          </if>
+        </div>
+        <div class="control-list">
+          <span>Resize geometry</span>
+          <div class="grid grid--trio">
+            <for each={samples.modes} as="mode" key={mode.kind}>
+              <button class="action" id={id("live.samples.resize", debug(mode.kind))}
+                      selected={mode.active} disabled={locked} on:press={samples.edit(SampleEdit.Resize(mode.kind))}>
+                {match mode.kind {
+                  LiveResizePreference.MatchDataset => "Match dataset",
+                  LiveResizePreference.Letterbox => "Letterbox",
+                  LiveResizePreference.Stretch => "Stretch"
+                }}
+              </button>
+            </for>
+          </div>
+        </div>
+      </div>
+      <div class="grid pair">
+        <div class="field-list">
+          <div>
+            <span class="selectable">Compiled bin · {empty(state.savegeometry.source.compiledsource) ? "None" : state.savegeometry.source.compiledsource}</span>
+            <if let="extent" value={state.savegeometry.binextent}>
+              <span class="selectable">{" · "}{extent.width} × {extent.height}</span>
+            </if>
+          </div>
+          <div class="grid grid--pair-long">
+            <button class="action" id={id("dialog", samples.bin)} disabled={!samples.chooseBin}
+                    on:press={samples.dialog(typed(U64, samples.bin))}>Select bin</button>
+            <button class="action" id="live.samples.bin.reset" disabled={locked || empty(samples.settings.binoverride)}
+                    on:press={samples.edit(SampleEdit.ResetBin)}>Use selected dataset</button>
+          </div>
+        </div>
+        <div class="field-list">
+          <span class="selectable">Destination · {samples.settings.destination}</span>
+          <button class="action" id={id("dialog", samples.destination)} disabled={!samples.chooseDestination}
+                  on:press={samples.dialog(typed(U64, samples.destination))}>Choose destination</button>
+        </div>
+      </div>
+      <if test={state.savegeometry.phase == LiveSaveGeometryPhase.Ready}>
+        <span class="selectable">Saved images · {state.savegeometry.extent.width} × {state.savegeometry.extent.height} · {debug(state.savegeometry.resize)}</span>
+        <else><span class="selectable">Save size {debug(state.savegeometry.phase)} · {state.savegeometry.detail}</span></else>
+      </if>
+      <if test={samples.backgrounds == 0}>
+        <span class="field__hint">Collection uses the background rectangles in Regions</span>
+        <else><span class="field__hint">Background crops · {samples.included} of {samples.backgrounds} included in saves</span></else>
+      </if>
+      <div class="grid grid--pair-wide">
+        <button class="action" id="live.samples.start" disabled={samples.collection.active || !samples.collection.enabled}
+                on:press={samples.collect(typed(Bool, true))}>Start collection</button>
+        <button class="action" id="live.samples.stop" disabled={!samples.collection.active || !samples.collection.enabled}
+                on:press={samples.collect(typed(Bool, false))}>Stop collection</button>
+      </div>
+      <span class="selectable" id="live.samples.pending">{debug(state.collection.phase)} · {state.collection.saved} published · {state.collection.pending} pending · {state.collection.failed} failed</span>
+      <if test={samples.collection.wait != SampleWait.Ready}>
+        <span class="selectable">{match samples.collection.wait {
+          SampleWait.Ready => "",
+          SampleWait.Operation => "Waiting for the current Live operation",
+          SampleWait.Destination => "Choose a destination for the samples",
+          SampleWait.Processing => "Apply a capture crop to collect samples",
+          SampleWait.Model => "Enable a model and wait for readiness",
+          SampleWait.Catalog => "Waiting for the active model catalog",
+          SampleWait.CatalogError => state.catalog.saveerror,
+          SampleWait.Geometry => empty(state.savegeometry.detail) ? "Resolving saved image geometry" : state.savegeometry.detail,
+          SampleWait.Draining => "Finishing previously admitted samples"
+        }}</span>
+      </if>
+      <if test={state.collection.pressure}>
+        <span class="selectable" id="live.samples.pressure">Storage pressure · model submissions waiting</span>
+      </if>
+      <if test={!empty(state.collection.detail)}>
+        <span class="selectable" id="live.samples.failure">{state.collection.detail}</span>
+      </if>
+      <if test={!empty(state.collection.segmentpath)}>
+        <span class="selectable">Compilable segment · {state.collection.segmentpath}</span>
+      </if>
+      <if let="last" value={state.collection.last}>
+        <span class="selectable">Last frame {last.frame.session}/{last.frame.sequence} · {debug(last.origin)} · segment {last.segment} #{last.ordinal} · {debug(last.disposition)}</span>
+      </if>
+      <for each={state.collection.outstanding} as="item"
+           key={key(item.frame.session, item.frame.sequence, item.model, item.segment, item.ordinal)}>
+        <span class="selectable">Frame {item.frame.session}/{item.frame.sequence} · segment {item.segment} #{item.ordinal} · {debug(item.disposition)}</span>
+      </for>
+    </div>
+    <else><span class="site selectable">Waiting for capture settings</span></else>
+  </if>
+</template>
+<style>
+  @container (min-width: 686px) { .pair { grid-template-columns: 1fr 1fr; } }
+</style>
