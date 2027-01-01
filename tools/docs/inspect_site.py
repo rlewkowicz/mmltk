@@ -88,7 +88,15 @@ def inspect(browser, url, mobile):
     failures = []
     page.on("pageerror", lambda error: failures.append(str(error)))
     page.on("response", lambda reply: failures.append(reply.url) if reply.status >= 400 else None)
+    # Exercise the inline bootstrap without sending browser tests to the live container.
+    page.route("https://www.googletagmanager.com/**",
+               lambda route: route.fulfill(content_type="application/javascript", body=""))
     page.goto(url)
+    preview = "noindex" in page.locator('meta[name="robots"]').get_attribute("content")
+    bootstrapped = page.evaluate("""() => window.dataLayer?.length === 1
+        && dataLayer[0][0] === 'js' && dataLayer[0][1] instanceof Date""")
+    if bootstrapped == preview:
+        raise ValueError(f"{device}: unexpected Tag Manager bootstrap for preview={preview}")
     sidebar = page.locator("#sidebar")
     for theme in ("light", "dark"):
         if theme == "dark":

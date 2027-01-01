@@ -333,6 +333,14 @@ thread_local! {
             env.pop("MMLTK_DOCS_PREVIEW", None)
             subprocess.run(renderer, cwd=checkout, env=env, check=True)
             site = out / "site"
+            container = "https://www.googletagmanager.com/"
+            loader = f'<script async src="{container}gtm.js?id=GTM-NSSFT7WQ"></script>'
+            fallback = f'<body><noscript><iframe src="{container}ns.html?id=GTM-NSSFT7WQ"'
+            for path in site.rglob("*.html"):
+                page = path.read_text()
+                self.assertEqual(page.count(loader), 1, path)
+                self.assertIn(loader, page.split("</head>")[0], path)
+                self.assertEqual(page.count(fallback), int(path == site / "index.html"), path)
             self.assertFalse((site / "assets/debug.log").exists())
             self.assertFalse((site / "docs/screenshots/unlinked.webp").exists())
             subprocess.run(["pagefind", "--site", str(site), "--quiet"], check=True)
@@ -391,6 +399,9 @@ thread_local! {
             for match in ("missing /index.html#missing", "index alias", "/core.57", "/leak", "unreachable",
                           "sitemap", "missing source missing.h"):
                 self.assertIn(match, issues)
+            subprocess.run(renderer, cwd=checkout, env=env | {"MMLTK_DOCS_PREVIEW": "1"}, check=True)
+            for path in site.rglob("*.html"):
+                self.assertNotIn(container, path.read_text(), path)
             symbols.write_text(json.dumps(sample | {"id": "bad", "signature": "void visit()",
                                                      "file": "../escape"}) + "\n")
             failed = subprocess.run(renderer, cwd=checkout, env=env, capture_output=True)

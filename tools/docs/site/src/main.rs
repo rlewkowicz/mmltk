@@ -18,6 +18,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SITE: &str = "build/docs/site";
 /// Application repository for declaration and Markdown source links.
 const SOURCE: &str = "https://github.com/rlewkowicz/mmltk";
+/// Public web container shared by the release loader and homepage verification fallback.
+const TAG_MANAGER: &str = "GTM-NSSFT7WQ";
 
 /// Escape text for HTML element bodies and quoted attributes.
 fn escape(text: &str) -> String {
@@ -117,10 +119,32 @@ impl Site {
             "assets/mmltk.png"
         });
         let title = page.browser_title(self.preview);
+        let tag_loader = if self.preview {
+            String::new()
+        } else {
+            format!(
+                r#"<script async src="https://www.googletagmanager.com/gtm.js?id={TAG_MANAGER}"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){{dataLayer.push(arguments);}}
+  gtag('js', new Date());
+</script>"#
+            )
+        };
+        // Search Console looks for this iframe immediately after the opening body tag.
+        let tag_fallback = if home && !self.preview {
+            format!(
+                r#"<noscript><iframe src="https://www.googletagmanager.com/ns.html?id={TAG_MANAGER}" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>"#
+            )
+        } else {
+            String::new()
+        };
         // Expand the template once. Source text can contain literal template
         // delimiters and must never be interpreted as additional fields.
         let html = format!(
             include_str!("../../../../website/templates/page.html"),
+            tag_loader = tag_loader,
+            tag_fallback = tag_fallback,
             title = escape(&title),
             description = escape(page.summary),
             canonical = canonical,
