@@ -1,0 +1,16 @@
+<bindings>
+  slot default
+</bindings>
+<template>
+  <div class="site stack tall modal-layer">
+    <div class="header-space" />
+    <div class="grow wide backdrop">
+      <div class="fill" opaque={true}><slot /></div>
+    </div>
+  </div>
+</template>
+<style>
+  .modal-layer { width: 100%; }
+  .header-space { flex-shrink: 0; }
+  .backdrop { background: backdrop; }
+</style>

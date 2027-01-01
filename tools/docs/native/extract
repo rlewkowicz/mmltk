@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Replay registered C++ inputs and give MrDocs the resulting GCC sites plus C and CUDA."""
+
+from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
+from pathlib import Path
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "collect"))
+from sources import NON_CMAKE, OUTPUT, load_json, tracked
+from project import project
+
+## Spools stay outside the deliverable. Only a successfully projected file replaces native.jsonl.
+WORK = OUTPUT / "native"
+## Replays use the same compiler prefix as the standalone tools and product.
+CXX = Path("/opt/gcc-16.2/bin/g++")
+## Constrain simultaneous large Torch parses independently of CUDA code generation.
+JOBS = max(1, min(12, int(os.environ.get("MMLTK_JOBS", "4"))))
+
+
+def interfaces():
+    """Read the configured product's public CMake file sets, including header-only targets."""
+    graph = Path(os.environ["MMLTK_DOCS_GRAPHS"].split(":")[0])
+    reply = graph / ".cmake/api/v1/reply"
+    index = load_json(max(reply.glob("index-*.json")))
+    model = load_json(reply / index["reply"]["codemodel-v2"]["jsonFile"])
+    exposed = set()
+    for configuration in model["configurations"]:
+        for entry in configuration["targets"]:
+            if not entry["name"].startswith("mmltk_"):
+                continue
+            target = load_json(reply / entry["jsonFile"])
+            for source in target.get("sources", []):
+                for slot in source.get("fileSetIndexes", []):
+                    group = target["fileSets"][slot]
+                    if group["visibility"] in {"PUBLIC", "INTERFACE"}:
+                        exposed.add(source["path"])
+    if not exposed:
+        raise ValueError("missing public file sets in the documentation graph")
+    return exposed
+
+
+def inputs(files):
+    """Select tracked units, including CMake isolation wrappers for registered headers."""
+    roots = [Path(p).resolve() for p in os.environ["MMLTK_DOCS_GRAPHS"].split(":")]
+    dev = Path(os.environ["MMLTK_DOCS_DEV_GRAPH"]).resolve()
+    if len(roots) < 2 or dev in roots:
+        raise ValueError("separate Release, Dev and standalone CMake graphs are required")
+    found = set()
+    guarded = set()
+    for root in [*roots, dev]:
+        product = root in (roots[0], dev)
+        if product:
+            owners = set((root / "mmltk-first-party-targets.txt").read_text().splitlines())
+        for entry in load_json(root / "compile_commands.json"):
+            directory = Path(entry["directory"])
+            path = (directory / entry["file"]).resolve()
+            if not path.is_relative_to(Path.cwd()):
+                continue
+            source = str(path.relative_to(Path.cwd()))
+            isolated = re.search(r"/header-isolation/[^/]+/(src/.*)\.cpp$", str(path))
+            if isolated:
+                source = isolated[1]
+            if source not in files:
+                continue
+            if directory.resolve() != root:
+                raise ValueError(f"{source}: compile command working directory outside {root}")
+            args = entry.get("arguments") or shlex.split(entry["command"])
+            if product:
+                owner = re.search(r"(?:^|/)CMakeFiles/([^/]+?)(?:@synth_\d+)?\.dir/", entry["output"])
+                if not owner or owner[1] not in owners:
+                    raise ValueError(f"{source}: no product owner for {entry['output']}")
+                if root == dev:
+                    # Include the provider graph for Dev imports, plus every
+                    # source that tests the profiling switch from MmltkOptions.
+                    if source not in guarded and path.suffix != ".cppm":
+                        continue
+                    if "-DMMLTK_ENABLE_PROFILING=1" not in args:
+                        raise ValueError(f"{source}: expected the Dev profiling configuration")
+                    guarded.discard(source)
+                elif re.search(rb"(?m)^\s*#\s*(?:if|elif).*\bMMLTK_ENABLE_PROFILING\b",
+                               Path(source).read_bytes()):
+                    guarded.add(source)
+            found.add(source)
+            yield path, directory, args
+    if guarded:
+        raise ValueError(f"missing Dev commands for {sorted(guarded)}")
+    # --diagnose-gpu-program --torch --onnx compiles this standalone probe.
+    # Bind the same normalized payload and put the system protobuf headers
+    # ahead of Torch's private headers without changing /usr/include ordering.
+    probe = NON_CMAKE["diagnostic"]
+    if str(probe) in files and str(probe) not in found:
+        payload = load_json(Path("docker/nvidia-payload.json"))
+        torch = payload["torch_root"] + "/include"
+        protobuf = WORK / "system-protobuf"
+        protobuf.mkdir(exist_ok=True)
+        google = protobuf / "google"
+        if not google.is_symlink():
+            google.symlink_to("/usr/include/google")
+        yield probe.resolve(), Path.cwd(), [
+            str(CXX), "-std=c++26", "-freflection", "-O2", "-g", "-Wall", "-Wextra",
+            "-Wno-missing-field-initializers", "-Ithird_party/json/include",
+            "-I" + payload["cuda_root"] + "/include", "-DONNX_ML=1",
+            "-DONNX_NAMESPACE=mmltk_onnx", "-I" + str(protobuf), "-I/opt/onnx/include",
+            "-pthread", "-isystem", torch, "-isystem", torch + "/torch/csrc/api/include",
+            "-D_GLIBCXX_USE_CXX11_ABI=1", str(probe.resolve())
+        ]
+        found.add(str(probe))
+    missing = sorted(name for name in files if name not in found and
+                     Path(name).suffix in {".cpp", ".cppm", ".cu", ".c", ".cc", ".cxx", ".ixx"}
+                     and Path(name) not in NON_CMAKE.values())
+    if missing:
+        raise ValueError("no compiler commands for " + ", ".join(missing) +
+                         " (configure all applicable CMake graphs)")
+
+    # The documentation plugin has a Dockerfile build command outside CMake.
+    plugin = NON_CMAKE["plugin"]
+    if str(plugin) in files:
+        include = subprocess.check_output([CXX, "-print-file-name=plugin"], text=True).strip()
+        yield plugin.resolve(), Path.cwd(), [
+            str(CXX), "-std=c++23", "-fPIC", "-shared", "-fno-rtti", f"-I{include}/include",
+            str(plugin.resolve())
+        ]
+
+
+def parse_args(args, directory):
+    """Remove output writes without altering module maps, definitions or search order."""
+    words = iter(args[1:])
+    result = []
+    for arg in words:
+        if arg in {"-o", "-MF", "-MT", "-MQ", "-fdeps-file", "-fdeps-target"}:
+            next(words)
+        elif arg == "-include":
+            value = next(words)
+            if Path(value).name == "cmake_pch.hxx":
+                # Keep the exact forced include while bypassing the adjacent
+                # .gch, whose compiler events happened in another process.
+                header = (directory / value).resolve()
+                alias = WORK / header.relative_to(Path.cwd())
+                alias.parent.mkdir(parents=True, exist_ok=True)
+                alias.write_bytes(header.read_bytes())
+                value = str(alias.resolve())
+            result.extend((arg, value))
+        elif arg not in {"-c", "-MD", "-MMD", "-MP"} and not arg.startswith(
+            ("-fdeps-file=", "-fdeps-target=", "-fdeps-format=")
+        ):
+            result.append(arg)
+    return result
+
+
+def clang_command(path, directory, args):
+    """Use MrDocs's embedded Clang driver for CUDA host parsing and C translation units."""
+    cuda = path.suffix == ".cu"
+    if Path(args[0]).name != ("nvcc" if cuda else "gcc"):
+        raise ValueError(f"{path}: unexpected compiler {args[0]}")
+    flags = ["--gcc-toolchain=/opt/gcc-16.2"]
+    words = iter(parse_args(args, directory))
+    if not cuda:
+        # -Werror is a complete GCC option. Only NVCC consumes a warning class.
+        flags.extend(arg for arg in words if arg not in {"-fhardened", "-Werror=hardened"})
+        return dict(directory=str(directory), file=str(path), arguments=[args[0], *flags])
+    flags.extend(["--cuda-host-only", "--cuda-path=" + str(Path(args[0]).parent.parent)])
+    architectures = set()
+    for arg in words:
+        option, _, value = arg.partition("=")
+        if option in {"--generate-code", "-gencode", "-ccbin", "--compiler-bindir",
+                      "-Xcompiler", "--compiler-options", "-rdc", "--relocatable-device-code",
+                      "--Werror", "-Werror"}:
+            value = value or next(words, "")
+            if not value:
+                raise ValueError(f"{path}: missing value for {option}")
+            if option in {"--generate-code", "-gencode"}:
+                request = re.fullmatch(r"arch=compute_(\d+),code=(?:\[([^\]]+)\]|(\w+))", value)
+                if not request:
+                    raise ValueError(f"{path}: invalid NVCC architecture request {value}")
+                for code in (request[2] or request[3]).split(","):
+                    target = re.fullmatch(r"(compute|sm|lto)_(\d+)", code)
+                    if not target or int(target[2]) < int(request[1]):
+                        raise ValueError(f"{path}: invalid NVCC code target {code}")
+                    if target[1] != "compute":
+                        architectures.add(int(target[2]))
+            elif option in {"-Xcompiler", "--compiler-options"}:
+                flags.extend(value.split(","))
+            elif option in {"-rdc", "--relocatable-device-code"} and value == "true":
+                flags.append("-fgpu-rdc")
+        elif arg in {"-forward-unknown-to-host-compiler", "--forward-unknown-to-host-compiler",
+                     "--allow-unsupported-compiler", "-allow-unsupported-compiler", "-lineinfo",
+                     "-fhardened", "-Werror=hardened"}:
+            continue
+        elif arg == "-x":
+            language = next(words)
+            flags.extend(["-x", "cuda" if language == "cu" else language])
+        else:
+            flags.append(arg.removeprefix("-") if arg.startswith("--std=") else arg)
+    if not architectures:
+        raise ValueError(f"{path}: no concrete CUDA architecture in NVCC command")
+    flags.append(f"--cuda-gpu-arch=sm_{min(architectures)}")
+    return dict(directory=str(directory), file=str(path),
+                arguments=[str(CXX), *flags])
+
+
+def refresh_modules(tasks):
+    """Use Ninja's scanners and provider dependencies, leaving ordinary consumers syntax-only."""
+    graphs = defaultdict(dict)
+    modules = defaultdict(set)
+    for source, directory, args in tasks:
+        for arg in args:
+            if arg.startswith("-fmodule-mapper="):
+                path = (directory / arg.partition("=")[2]).resolve()
+                graphs[directory][path.relative_to(directory)] = str(source.relative_to(Path.cwd()))
+    for directory, maps in graphs.items():
+        cmake = ["cmake", "--build", directory, "--parallel", str(JOBS), "--target"]
+        subprocess.run([*cmake, *sorted(maps)], check=True)
+        providers, artifacts = set(), set()
+        for path, source in maps.items():
+            manifest = load_json(directory / path.with_suffix(".ddi"))
+            for rule in manifest["rules"]:
+                if rule.get("provides"):
+                    providers.add(rule["primary-output"])
+                    modules[source].update(item["logical-name"] for item in rule["provides"])
+            for line in (directory / path).read_text().splitlines():
+                name, value = line.split(maxsplit=1)
+                if name == "$root":
+                    continue
+                artifact = (directory / value).resolve().relative_to(directory)
+                artifacts.add(artifact)
+                if artifact.suffix == ".bmi":
+                    providers.add(str(artifact))
+        if providers:
+            subprocess.run([*cmake, *sorted(providers)], check=True)
+        for artifact in artifacts:
+            if not (directory / artifact).is_file():
+                raise ValueError(f"missing module dependency {directory / artifact}")
+    return modules
+
+
+def run_gcc(task):
+    """Require a successful compiler exit and consume only this invocation's spool."""
+    path, directory, args = task
+    with tempfile.TemporaryDirectory(dir=WORK) as scratch:
+        spool = Path(scratch).resolve() / "sites"
+        subprocess.run([CXX, *args, "-fsyntax-only", "-fplugin=/opt/mmltk-docs-gcc.so"],
+                       cwd=directory, check=True,
+                       env={**os.environ, "MMLTK_GCC_OBSERVATIONS": str(spool)})
+        groups = defaultdict(set)
+        included = {str(path)}
+        with spool.open() as source:
+            for row in source:
+                if row.startswith("+"):
+                    included.add(row[1:].rstrip("\n"))
+                    continue
+                site, uid = row.rstrip("\n").rsplit("\t", 1)
+                if uid.startswith("module:") or "@" in site:
+                    fields = site.split("\t")
+                    # GCC appends an owning-module suffix only in importing
+                    # units. The provider and consumer must agree on the key.
+                    for index in (2, 3):
+                        fields[index] = re.sub(r"@[\w.]+(?::(?!:)[\w.]+)?", "", fields[index])
+                    site = "\t".join(fields)
+                    if uid.startswith("module:"):
+                        # The ABI method type distinguishes overloads and
+                        # qualifiers but omits the class and function names.
+                        uid += ":" + fields[3]
+                groups[uid].add(site)
+    rows = set()
+    module = None
+    for uid, sites in groups.items():
+        # A UID never escapes a unit. Overloads have distinct declaration
+        # coordinates even when the diagnostic pretty-printer elides types.
+        position, file, name, _, kind, _, _ = min(sites).split("\t")
+        key = [position, file, name, kind]
+        if uid.startswith("external:"):
+            key = [uid]
+        if uid.startswith("module:") and "-DMMLTK_ENABLE_PROFILING=1" not in args:
+            # Alternate Dev definitions must remain distinct from the
+            # Release body and its interface declaration.
+            if module is None:
+                module = re.search(rb"(?m)^\s*(?:export\s+)?module\s+([\w.]+)", path.read_bytes())
+            if not module:
+                raise ValueError(f"{path}: missing module owner of {uid}")
+            key = [module[1].decode(), uid]
+        rows.update(site + "\t" + json.dumps(key) for site in sites)
+    return rows, included
+
+
+def gcc_observations(rows):
+    """Keep a namespace opening's export if any translation unit exports it."""
+    for row in sorted(rows):
+        # GCC updates namespace visibility when a module reopens the scope.
+        # A header outside that module can report the same opening as internal.
+        position, file, name, qualified, kind, access, args, key = row.split("\t")
+        if kind == "namespace" and access == "internal":
+            exported = (position, file, name, qualified, kind, "public", args, key)
+            if "\t".join(exported) in rows:
+                continue
+        yield position, file, name, qualified, kind, access, args, key
+
+
+def extract():
+    """Run both front ends, reject incomplete compiler output and atomically replace the stream."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    files, errors = tracked()
+    if errors:
+        raise ValueError("\n".join(errors))
+    native = {name: language for name, language in files.items()
+              if language in {"C++", "CUDA", "C"} and name.startswith(("src/", "tools/"))}
+    gcc, clang = [], []
+    for path, directory, args in inputs(native):
+        if path.suffix in {".cu", ".c"}:
+            clang.append(clang_command(path, directory, args))
+        elif Path(args[0]).resolve() == CXX.resolve():
+            gcc.append((path, directory, parse_args(args, directory)))
+        else:
+            raise ValueError(f"{path}: unsupported compiler {args[0]}")
+    if not gcc or not any(entry["file"].endswith(".cu") for entry in clang):
+        raise ValueError("expected C++ and CUDA translation units in the configured graphs")
+    if len({entry["file"] for entry in clang}) != len(clang):
+        raise ValueError("MrDocs cannot choose between multiple commands for one Clang unit")
+    (WORK / "compile_commands.json").write_text(json.dumps(clang, indent=2))
+    modules = refresh_modules(gcc)
+    observations, included = set(), set()
+    with ThreadPoolExecutor(JOBS) as workers:
+        for index, (rows, seen) in enumerate(workers.map(run_gcc, gcc), 1):
+            observations.update(rows)
+            included.update(seen)
+            if index % 100 == 0 or index == len(gcc):
+                print(f"docs: parsed {index}/{len(gcc)} C++ inputs", flush=True)
+    accepted = {str(Path(file).resolve().relative_to(Path.cwd())) for file in included} & native.keys()
+    with (WORK / "gcc.tsv").open("w") as output:
+        for position, file, *fields in gcc_observations(observations):
+            name = str(Path(file).resolve().relative_to(Path.cwd()))
+            if name in native:
+                print(position, name, *fields, sep="\t", file=output)
+    corpus = WORK / "corpus.json"
+    corpus.unlink(missing_ok=True)
+    subprocess.run(["mrdocs", "--config=website/mrdocs.yml", f"--concurrency={JOBS}"], check=True)
+    symbols = load_json(corpus)
+    observed = {loc["file"] for item in symbols if item["compiler"] == "clang"
+                for loc in item["origins"]}
+    missing = {str(Path(entry["file"]).relative_to(Path.cwd())) for entry in clang} - observed
+    if missing:
+        raise ValueError(f"MrDocs did not extract Clang units: {sorted(missing)}")
+    accepted.update(observed)
+    (WORK / "accepted.json").write_text(json.dumps(sorted(accepted), indent=2))
+    records = project(symbols, native, accepted, modules, WORK)
+    exposed = interfaces()
+    pending = OUTPUT / "native.next"
+    with pending.open("w") as stream:
+        for item in records:
+            item["interface"] = any(origin["file"] in exposed for origin in item["origins"])
+            print(json.dumps(item, ensure_ascii=False), file=stream)
+    pending.replace(OUTPUT / "native.jsonl")
+
+
+if __name__ == "__main__":
+    try:
+        extract()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as cause:
+        sys.exit(f"native documentation failed: {cause}")

@@ -1,0 +1,10 @@
+<bindings>
+  prop source: EncoderPretrainingProvenance
+</bindings>
+<template>
+  <div class="site field-list">
+    <span class="field__hint">Base encoder: {source.assetid}</span>
+    <span class="field__hint selectable">SHA-256 {source.sha256}</span>
+    <span class="field__hint selectable">Revision {source.sourcerevision} · adaptation {source.adaptationrevision}</span>
+  </div>
+</template>

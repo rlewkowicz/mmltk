@@ -1,0 +1,238 @@
+{
+  "overview": [
+    ["@live", "@annotation", "@datasets", "@training", "Model weights", "@prediction"],
+    ["Model weights", "@validation"],
+    ["Model weights", "@deployment"]
+  ],
+  "areas": [
+    {
+      "section": "Data and models",
+      "key": "datasets",
+      "title": "Datasets",
+      "guide": "datasets",
+      "summary": "Compile labeled images into reusable splits. Open a split to inspect samples or feed ordered batches to a model.",
+      "flow": [
+        ["Images and labels", "#DatasetCompiler", "#CompiledDataset", "#DatasetLoader", "#Batch"],
+        ["#CompiledDataset", "#ExploreSystem"],
+        ["#Batch", "@training"],
+        ["#Batch", "@prediction"]
+      ],
+      "topics": [
+        ["Compilation", "backend/data/compiler", "backend/data/benchmark", "controller/subsystems/system/dataset_system"],
+        ["Compiled storage", "backend/data/compiled", "backend/data/storage"],
+        ["Loading", "backend/data/loading"],
+        ["Formats and labels", "backend/data"]
+      ]
+    },
+    {
+      "key": "models",
+      "title": "Models",
+      "guide": "rfdetr-workflows",
+      "summary": "Select a checkpoint, check its class catalog and resolve the model configuration shared by training and inference.",
+      "flow": [
+        ["Workflow", "#ModelSystem", "#ModelArtifactAdmission", "@prediction"],
+        ["#ModelArtifactAdmission", "@deployment"]
+      ],
+      "topics": [
+        ["Selection", "controller/subsystems/system/model_system", "controller/subsystems/system/admitted_model", "backend/models/catalog"],
+        ["RF-DETR", "backend/models"],
+        ["Configuration and presets", "backend/models/rfdetr/contract"],
+        ["Checkpoints and weights", "backend/models/rfdetr/core/artifact", "backend/models/rfdetr/core/model_state", "backend/models/rfdetr/contract/weight_catalog", "backend/models/rfdetr/contract/artifacts"],
+        ["Neural network layers", "backend/ml"]
+      ]
+    },
+    {
+      "key": "training",
+      "title": "Training",
+      "guide": "rfdetr-training",
+      "summary": "Schedule a training run, update model weights and save the state needed to resume.",
+      "flow": [
+        ["#TrainingSystem", "Training run", "Checkpoint", "@validation"],
+        ["#DatasetLoader", "Training run"],
+        ["Checkpoint", "@deployment"]
+      ],
+      "topics": [
+        ["Run control", "controller/subsystems/train"],
+        ["Optimization", "backend/models/rfdetr/training/optimization"],
+        ["Augmentation", "backend/models/rfdetr/augmentation"],
+        ["Training loop", "backend/models/rfdetr/training"]
+      ]
+    },
+    {
+      "key": "validation",
+      "title": "Validation",
+      "guide": "rfdetr-workflows",
+      "summary": "Evaluate a checkpoint against labeled data and inspect predictions alongside the expected annotations.",
+      "flow": [
+        ["Model and split", "#ValidationSystem", "#mmltk::controller::ValidationSnapshot", "Sample detail"]
+      ],
+      "topics": [
+        ["Evaluation", "controller/subsystems/validate"]
+      ]
+    },
+    {
+      "key": "prediction",
+      "title": "Prediction",
+      "guide": "rfdetr-workflows",
+      "summary": "Run a model on images, video or a compiled split. Inspect the preview or save the resulting media and predictions.",
+      "flow": [
+        ["#PredictSystem", "#PredictionSession", "Predictions", "Saved output"],
+        ["Predictions", "@application"]
+      ],
+      "topics": [
+        ["Run control", "controller/subsystems/system/prediction"],
+        ["Inference", "backend/models/rfdetr/inference"],
+        ["Video", "backend/media/video"]
+      ]
+    },
+    {
+      "key": "deployment",
+      "title": "Deployment and export",
+      "guide": "rfdetr-workflows",
+      "summary": "Prepare an admitted model for inference and publish ONNX graphs or TensorRT engines.",
+      "flow": [
+        ["Checkpoint", "#ExportSystem", "ONNX graph", "TensorRT engine"],
+        ["ONNX graph", "@prediction"],
+        ["TensorRT engine", "@prediction"]
+      ],
+      "topics": [
+        ["Export jobs", "controller/subsystems/export", "controller/subsystems/system/export_"],
+        ["Graph and engine", "backend/models/rfdetr/export"]
+      ]
+    },
+    {
+      "section": "Capture and imaging",
+      "key": "live",
+      "title": "Live capture",
+      "guide": "live-samples",
+      "summary": "Capture frames from a camera or screen. Follow a frame through analysis, display and sample review.",
+      "flow": [
+        ["#LiveSystem", "#CaptureSession", "Source frame", "Analysis", "@application"],
+        ["Source frame", "Review"],
+        ["Analysis", "Review", "@annotation"]
+      ],
+      "topics": [
+        ["Session control", "controller/subsystems/live"],
+        ["Capture", "backend/media/capture"],
+        ["Analysis and samples", "backend/media"],
+        ["Phone camera", "backend/media/phone"]
+      ]
+    },
+    {
+      "key": "annotation",
+      "title": "Annotation and exploration",
+      "guide": "gui-interaction",
+      "summary": "Browse a compiled dataset, edit labels and save reviewed images with their annotations.",
+      "flow": [
+        ["#CompiledDataset", "#ExploreSystem", "Gallery"],
+        ["Held image", "#AnnotationSystem", "Training sample", "@datasets"]
+      ],
+      "topics": [
+        ["Annotation", "controller/subsystems/annotation", "backend/imaging/annotation"],
+        ["Exploration", "controller/subsystems/explore", "backend/imaging/explore"]
+      ]
+    },
+    {
+      "key": "imaging",
+      "title": "Imaging and upscaling",
+      "guide": "gpu-execution",
+      "summary": "Resize images, rasterize masks and produce larger images for viewing or export.",
+      "flow": [
+        ["Source image", "#UpscaleSystem", "Upscaled image", "@application"]
+      ],
+      "topics": [
+        ["Upscaling", "backend/imaging/upscale", "controller/subsystems/upscale"],
+        ["Rasterization", "backend/imaging/raster"],
+        ["Image processing", "backend/imaging"]
+      ]
+    },
+    {
+      "section": "Runtime and tools",
+      "key": "gpu",
+      "title": "GPU execution",
+      "guide": "gpu-execution",
+      "summary": "Resolve device placement, move data and control when GPU storage can be reused.",
+      "flow": [
+        ["CUDA ordinal", "#DeviceExecution", "#ExecutionPlacement"],
+        ["#DeviceExecution", "GPU work", "Completion", "Storage reuse"]
+      ],
+      "topics": [
+        ["Device placement", "frameworks/gpu/cuda"],
+        ["Memory and transfers", "frameworks/gpu/memory", "platform/"],
+        ["Graphics and images", "frameworks/gpu"]
+      ]
+    },
+    {
+      "key": "application",
+      "title": "Application and presentation",
+      "guide": "architecture",
+      "summary": "Trace requests through the application shell, workflow controllers and the system that presents their images.",
+      "flow": [
+        ["#ApplicationSystems", "Workflow owner", "Retained image", "#PresentationSystem", "@frontend"],
+        ["Workflow owner", "Event", "@frontend"]
+      ],
+      "topics": [
+        ["Composition", "controller/application_systems", "controller/shell", "entrypoints"],
+        ["Presentation", "controller/presentation"],
+        ["Services", "controller/services"],
+        ["Settings", "controller/contracts/settings"],
+        ["Workflow contracts", "controller/contracts/workflow"],
+        ["Requests and state", "controller"]
+      ]
+    },
+    {
+      "key": "frontend",
+      "title": "Browser and frontend",
+      "guide": "application-wire",
+      "summary": "Exchange typed requests and events with the browser, reduce them into Iced state and render the workspace.",
+      "flow": [
+        ["Native events", "Browser transport", "#App", "Iced view"],
+        ["Studio templates", "Iced view"]
+      ],
+      "topics": [
+        ["Protocol", "controller/browser", "frameworks/transport", "frontend/iced/src/protocol"],
+        ["Views", "frontend/iced/src/view"],
+        ["Live controls", "frontend/iced/src/view/live"],
+        ["Dataset views", "frontend/iced/src/view/annotation", "frontend/iced/src/view/explore"],
+        ["Workflow views", "frontend/iced/src/view/train", "frontend/iced/src/view/workflow", "frontend/iced/src/view/metrics", "frontend/iced/src/view/status"],
+        ["Shared controls", "frontend/iced/src/view/shared"],
+        ["Workspace state", "frontend/iced/src/view_model", "frontend/iced/src/workspace", "frontend/iced/src/app"],
+        ["Inspection and automation", "frontend/iced/src/gui_inspector", "frontend/iced/src/integration_control"],
+        ["Studio", "frontend/iced/studio-compiler"],
+        ["Application state", "frontend"]
+      ]
+    },
+    {
+      "key": "shared",
+      "title": "Shared infrastructure",
+      "guide": "architecture",
+      "summary": "Find common scheduling, file, process, reflection and serialization interfaces used across workflows.",
+      "flow": [
+        ["Submitted task", "#WorkerPool", "Worker thread", "Future"]
+      ],
+      "topics": [
+        ["Concurrency", "common/concurrency"],
+        ["Reflection", "frameworks/reflection"],
+        ["Serialization", "frameworks/serialization"],
+        ["System facilities", "frameworks", "common"]
+      ]
+    },
+    {
+      "key": "tools",
+      "title": "Developer tooling",
+      "guide": "commands",
+      "summary": "Follow the repository wrapper into its build, test, diagnostic and documentation tools.",
+      "flow": [
+        ["./mmltk", "Build", "Package"],
+        ["./mmltk", "Tests", "Evidence"],
+        ["./mmltk", "Documentation", "Static site"]
+      ],
+      "topics": [
+        ["Testing", "tools/driver", "acceptance"],
+        ["Diagnostics", "tools/diagnostics", "tools/logging", "tools/profiling"],
+        ["Documentation", "tools/docs", "website/"],
+        ["Build and maintenance", ""]
+      ]
+    }
+  ]
+}

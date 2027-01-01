@@ -1,0 +1,13 @@
+<bindings>
+  prop details: ProfileDetails
+</bindings>
+<template>
+  <div class="field-list">
+    <span class="selectable">{details.name} · {details.cropsize} × {details.cropsize} crop</span>
+    <if let="size" value={details.resolution}>
+      <span class="field__hint selectable">{details.preset} · {size} × {size} input</span>
+      <else><span class="field__hint selectable">{details.preset}</span></else>
+    </if>
+    <span class="field__hint selectable">Classes · {details.classes}</span>
+  </div>
+</template>

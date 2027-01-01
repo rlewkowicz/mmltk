@@ -1,0 +1,59 @@
+<bindings>
+  page tools: LiveTools
+  slot body?
+</bindings>
+<template>
+  <div class="site card-content inspector-tabs" id="live.card.tools">
+    <div class="panel-list">
+      <div class="grid tools">
+        <button class="action quiet tool" id="live.panel.Classes" selected={tools.panel == LivePanel.Classes}
+                on:press={tools.select(LivePanel.Classes)}>Classes</button>
+        <button class="action quiet tool" id="live.panel.Regions" selected={tools.panel == LivePanel.Regions}
+                on:press={tools.select(LivePanel.Regions)}>Regions</button>
+        <button class="action quiet tool" id="live.panel.Assist" selected={tools.panel == LivePanel.Assist}
+                on:press={tools.select(LivePanel.Assist)}>Assist</button>
+        <button class="action quiet tool" id="live.panel.Samples" selected={tools.panel == LivePanel.Samples}
+                on:press={tools.select(LivePanel.Samples)}>Samples</button>
+      </div>
+      <if test={tools.editingAssist && (tools.panel == LivePanel.Classes || tools.panel == LivePanel.Regions)}>
+        <span>Apply or cancel the pending Assist recipe before changing other policy settings.</span>
+      </if>
+      <if test={tools.recovery}>
+        <div class="stack">
+          <if test={tools.disconnected}>
+            <span>The connection changed. The draft is retained for inspection. Cancel to return to the installed policy.</span>
+            <else><span>Policy delivery failed. Retry this edit or cancel the draft.</span></else>
+          </if>
+          <div class="field-row">
+            <button class="action" id="live.policy.retry" on:press={tools.retry}>Retry</button>
+            <button class="action" id="live.policy.cancel" on:press={tools.recovery}>Cancel draft</button>
+          </div>
+        </div>
+        <else>
+          <if let="fps" value={tools.fps}>
+            <div class="section-list">
+              <slot name="body" message="LiveMessage" on:message={tools.dispatch($event)} />
+              <div class="grid grid--pair">
+                <div id="live.samples.save_fps">
+                  <input type="checkbox" class="control toggle" label="Save FPs" disabled={!fps.enabled}
+                         checked={fps.active} on:change={tools.collect($event)} />
+                </div>
+                <div id="live.samples.saved" class="stack saved">
+                  <span class="field__hint count">{fps.saved} images saved</span>
+                </div>
+              </div>
+            </div>
+            <else><slot name="body" message="LiveMessage" on:message={tools.dispatch($event)} /></else>
+          </if>
+        </else>
+      </if>
+    </div>
+  </div>
+</template>
+<style>
+  .inspector-tabs { padding-top: 0; }
+  .tools { gap: 0; grid-template-columns: 1fr 1fr 1fr 1fr; }
+  .tool { font-size: 12px; padding: 6px 1px; min-height: 41px; border-radius: 0; }
+  .saved { width: auto; align-items: end; }
+  .count { font-family: mono; }
+</style>

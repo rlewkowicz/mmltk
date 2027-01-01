@@ -1,0 +1,27 @@
+<use style="./status.scss" />
+<bindings>
+  prop frame: Id
+  prop count: Usize
+  prop close: Interaction
+  slot rows
+</bindings>
+<template>
+  <div class="site section-list wide panel" id={frame}>
+    <div class="flex-row align-center">
+      <h2 class="headline title">Status ({count})</h2>
+      <div class="grow" />
+      <button class="action close" interaction={close}>
+        Close
+      </button>
+    </div>
+    <div class="panel-list notices" id="status.scroll">
+      <slot name="rows" keyed="U64" />
+    </div>
+  </div>
+</template>
+<style>
+  .panel { padding: 14px; background: modal; border-radius: 9px; }
+  .title { font-size: 20px; }
+  .close { width: 64px; }
+  .notices { height: auto; overflow-y: auto; scrollbar-spacing: 4px; }
+</style>

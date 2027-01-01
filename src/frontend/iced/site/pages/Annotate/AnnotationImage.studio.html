@@ -1,0 +1,15 @@
+<use style="./annotate.scss" />
+<bindings>
+  slot actions
+  slot image
+</bindings>
+<template>
+  <div class="site stack align-center tall">
+    <slot name="actions" />
+    <slot name="image" />
+    <div class="wide strip"><span class="muted">Ctrl-wheel to zoom · Right-drag to pan · Esc to cancel · Ctrl+S to save</span></div>
+  </div>
+</template>
+<style>
+  .strip { padding: 6px 14px; background: card; }
+</style>

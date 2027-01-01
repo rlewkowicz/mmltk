@@ -1,0 +1,23 @@
+<use component="TimingLine" from="./TimingLine.studio.html" />
+<bindings>
+  prop label: Text
+  prop measure: ReadingState
+  prop amount: Text
+  prop hint: Text = ""
+  derive presentation = match measure.status {
+    LivePresentationStatus.Presented => "Wayland confirmed the surface commit containing this image. The screen timestamp uses the capture clock.",
+    LivePresentationStatus.Estimated => "The compositor confirmed the image; its presentation time in the capture clock is estimated.",
+    LivePresentationStatus.Discarded => "The compositor discarded the pending surface commit.",
+    LivePresentationStatus.Unmatched => "The surface commit could not be matched to this Live image.",
+    LivePresentationStatus.UnsupportedClock => "The compositor did not supply a timestamp in the capture clock domain.",
+    LivePresentationStatus.Hidden => "The Live image is hidden.",
+    LivePresentationStatus.Lost => "Presentation observations were lost before they could be matched.",
+    LivePresentationStatus.Waiting => "Waiting for matched Wayland presentation feedback."
+  }
+</bindings>
+<template>
+  <TimingLine label={label} amount={amount} warning={measure.negative}
+              hint={empty(hint)
+                ? (measure.incomplete ? "Presentation observations were lost during this interval." : presentation)
+                : (measure.incomplete ? "No completed matching measurements in the last two-second interval." : hint)} />
+</template>

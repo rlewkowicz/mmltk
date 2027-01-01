@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Compare handwritten declarations, extracted contracts and actual site articles."""
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import asdict
+from html.parser import HTMLParser
+from itertools import chain, zip_longest
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from xml.etree.ElementTree import TreeBuilder
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "collect"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "native"))
+from validate import verify_extraction
+import dma
+import native
+from project import registration_links
+import rust
+import scripts
+from sources import (DMA, OUTPUT, load_json, nodes, production, source_bytes,
+                     tracked, unique_object, text, valid_record, valid_text)
+
+
+def enclosing(node, kinds):
+    """Find the nearest enclosing definition, ignoring anonymous control-flow blocks."""
+    parent = node.parent
+    while parent and parent.type not in kinds:
+        parent = parent.parent
+    return parent
+
+
+def script_inventory(file, data, language):
+    """Probe declaration sites independently of the documentation visitor."""
+    if language == "CMake":
+        cache = set()
+        for line, command, arguments, _ in scripts.cmake_commands(file, data):
+            if command in {"function", "macro"}:
+                yield line, arguments[0].strip('"')
+            elif command == "option" or command == "set" and "CACHE" in arguments[1:]:
+                name = arguments[0].strip('"')
+                if name not in cache:
+                    yield line, name
+                    cache.add(name)
+        return
+    if language == "WGSL":
+        source = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda m: "\n" * m[0].count("\n"), data.decode())
+        for match in re.finditer(r"\b(?:struct|var(?:<[^>]+>)?|fn|alias|const|override)\s+(\w+)", source):
+            prefix = source[:match.start()]
+            if prefix.count("{") == prefix.count("}"):
+                yield prefix.count("\n") + 1, match[1]
+        for struct in re.finditer(r"\bstruct\s+\w+\s*\{([^}]*)\}", source):
+            for field in re.finditer(r"(\w+)\s*:", struct[1]):
+                yield source.count("\n", 0, struct.start(1) + field.start()) + 1, field[1]
+        return
+    grammar = language.lower()
+    root = scripts.syntax(file, data, grammar)
+    kinds = {
+        "python": "function_definition class_definition assignment",
+        "bash": "function_definition variable_assignment",
+        "javascript": ("function_declaration generator_function_declaration method_definition "
+                       "class_declaration field_definition variable_declarator "
+                       "arrow_function function_expression generator_function"),
+    }
+    assigned = set()
+    callables = {"function_definition", "function_declaration", "method_definition",
+                 "arrow_function", "function_expression", "generator_function",
+                 "generator_function_declaration"}
+    for node in nodes(grammar, root, kinds[grammar]):
+        name = node.child_by_field_name("name")
+        if node.type == "field_definition":
+            name = node.child_by_field_name("property")
+        if node.type == "assignment":
+            name = node.child_by_field_name("left")
+            scope = enclosing(node, {"function_definition", "class_definition"})
+            if scope and scope.type == "function_definition":
+                continue
+            if name.type not in {"identifier", "pattern_list", "tuple_pattern", "list_pattern"}:
+                continue
+            for target in nodes("python", name, "identifier"):
+                key = (scope, text(target))
+                if key not in assigned:
+                    yield node.start_point.row + 1, key[1]
+                    assigned.add(key)
+            continue
+        if node.type in {"variable_assignment", "variable_declarator"}:
+            if enclosing(node, callables):
+                continue
+            if grammar == "bash":
+                if text(name) in assigned:
+                    continue
+                assigned.add(text(name))
+        if node.type in {"arrow_function", "function_expression", "generator_function"}:
+            node = node.parent
+            field = {"pair": "key", "variable_declarator": "name", "assignment_expression": "left",
+                     "field_definition": "property"}.get(node.type)
+            if not field:
+                continue
+            name = node.child_by_field_name(field)
+        if node.type == "variable_declarator" or node.parent.type == "declaration_command":
+            node = node.parent
+        if node.parent.type == "export_statement":
+            node = node.parent
+        yield node.start_point.row + 1, text(name)
+
+
+def explain_empty(file, data, language):
+    """Allow declaration-free inputs only for recognizable build or forwarding roles."""
+    if language == "CMake" and any(scripts.cmake_commands(file, data)):
+        return "command-only build input"
+    if language == "Bash" and re.search(rb"(?m)^exec\s", data):
+        return "exec wrapper"
+    if language == "JavaScript" and file.endswith(".html") and data.strip():
+        return "inline initialization"
+    if language in {"C", "C++", "CUDA"}:
+        source = re.sub(rb"(?m)^\s*#(?:include|pragma|if|else|endif)[^\n]*|//[^\n]*|/\*[\s\S]*?\*/", b"", data)
+        if b"#include" in data and (not source.strip() or re.fullmatch(
+                rb"\s*static_assert\([\s\S]+\);\s*", source)):
+            return "include surface or compile assertion"
+    raise ValueError(f"{file}: no classified declarations or forwarding role")
+
+
+def macro_inventory(node, rules):
+    """Count members from raw macro tokens independently of the projected enum and impl trees."""
+    macro = text(node.child_by_field_name("macro")).split("::")[-1]
+    args = rust.macro_tokens(node, named=True)[-1]
+    operands = rust.macro_tokens(args, named=True)
+    line = node.start_point.row + 1
+    if macro == "thread_local":
+        code = rust.macro_code(node)
+        for match in re.finditer(rb"(?m)^\s*(?:pub\S*\s+)?static\s+(\w+)\s*:", code):
+            yield line + code.count(b"\n", 0, match.start(1)), match[1].decode()
+        return
+    if macro.endswith("_value_accessor"):
+        yield line, text(operands[0])
+        return
+    if macro not in rules:
+        return
+    rule = rules[macro]
+    code = rust.macro_code(rule)
+    count = 1
+    if re.search(rb"\bimpl\s+\w+\s+for\s+\$", code):
+        count = sum(part.type == "primitive_type" for part in operands)
+    for match in re.finditer(rb"\b(?:fn|enum|const(?!\s+fn))\s+(\$?\w+)", code):
+        name = text(operands[0]) if match[1].startswith(b"$") else match[1].decode()
+        for _ in range(count):
+            yield rule.start_point.row + code.count(b"\n", 0, match.start()) + 1, name
+    if not re.search(rb"\benum\s+", code):
+        return
+    groups = [args]
+    if macro in {"keys", "phases"}:
+        groups = [part for part in operands if part.type == "token_tree" and part.text.startswith(b"{")]
+    if macro == "phases":
+        groups.append(args)
+    for group in groups:
+        separator = ";" if macro == "charts" else ","
+        tokens = rust.macro_tokens(group)
+        for pos, token in enumerate(tokens[1:-1], 1):
+            if token.type != "identifier" or tokens[pos - 1].type not in {"{", "(", separator}:
+                continue
+            yield token.start_point.row + 1, text(token)
+            fields = tokens[pos + 1]
+            if macro != "phases" or fields.type != "token_tree":
+                continue
+            members = rust.macro_tokens(fields)
+            if fields.text.startswith(b"{"):
+                for member, following in zip(members, members[1:]):
+                    if member.type in {"identifier", "field_identifier"} and following.type == ":":
+                        yield member.start_point.row + 1, text(member)
+            else:
+                # Parenthesized and array types are nested token trees. Only
+                # commas outside generic type arguments start another field.
+                index = depth = 0
+                for previous, part in zip(members, members[1:-1]):
+                    if depth == 0 and previous.type in {"(", ","}:
+                        yield part.start_point.row + 1, str(index)
+                        index += 1
+                    if part.type in {"<", "<<"}:
+                        depth += len(part.type)
+                    elif part.type in {">", ">>"}:
+                        depth = max(0, depth - len(part.type))
+
+
+def rust_inventory(file, data):
+    """Scan the complete grammar independently, including nested types and macro input."""
+    root = rust.rust_tree(file, data)
+    rules = {text(node.child_by_field_name("name")): node for node in nodes("rust", root, "macro_definition")}
+    candidates = " ".join(rust.ROLES) + " ordered_field_declaration_list macro_invocation extern_crate_declaration"
+    for node in nodes("rust", root, candidates):
+        parent = node
+        targets = {"host", "wasm"}
+        while parent and targets:
+            targets = rust.active(rust.attributes(parent), targets)
+            parent = parent.parent
+        if not targets:
+            continue
+        line = node.start_point.row + 1
+        if node.type == "macro_invocation":
+            yield from macro_inventory(node, rules)
+            continue
+        if node.type == "use_declaration":
+            if any(c.type == "visibility_modifier" for c in node.named_children):
+                for _, alias in rust.use_names(node.child_by_field_name("argument")):
+                    yield line, alias
+            continue
+        if node.type == "ordered_field_declaration_list":
+            for index, field in enumerate(node.children_by_field_name("type")):
+                prev = field.prev_named_sibling
+                start = prev if prev and prev.type == "visibility_modifier" else field
+                if rust.active(rust.attributes(start), targets):
+                    yield start.start_point.row + 1, str(index)
+            continue
+        name = text(node.child_by_field_name("name"))
+        if name != "_" and (node.type != "mod_item" or production(Path(name + ".rs"))):
+            yield line, name
+
+
+def inventory(files, errors, empty, diagnostics):
+    """Read the checkout afresh before opening any extraction artifact."""
+    counts = {}
+    expected = defaultdict(list)
+    with (OUTPUT / "inventory.jsonl").open("w") as output:
+        for file, language in files.items():
+            data = source_bytes(file)
+            counts[file] = 0
+            try:
+                if language in {"C", "C++", "CUDA"}:
+                    items = native.declarations(file, data, language, errors, diagnostics)
+                else:
+                    if language == "Rust":
+                        probes = Counter(rust_inventory(file, data))
+                        items = list(rust.declarations(file, data, language))
+                    else:
+                        probes = Counter(set(script_inventory(file, data, language)))
+                        items = list(scripts.declarations(file, data, language))
+                    for line, name in sorted(probes - Counter((d.line, d.name) for d in items)):
+                        errors.append(f"{file}:{line}:{name}: unclassified {language} syntax")
+                for item in items:
+                    counts[file] += 1
+                    print(json.dumps(asdict(item) | {"language": language}), file=output)
+                    expected[file, item.line, item.name].append(item)
+                if not counts[file]:
+                    empty[file] = explain_empty(file, data, language)
+            except (SyntaxError, ValueError) as problem:
+                errors.append(str(problem))
+    return counts, expected
+
+
+def source_records(files, expected, errors):
+    """Derive the full source contracts from the inventory, companions and raw rustdoc spans."""
+    package = []
+    rust_items = []
+    for items in expected.values():
+        for item in items:
+            language = files[item.file]
+            if item.file.startswith(DMA):
+                package.append(item)
+            elif language == "Rust":
+                rust_items.append(item)
+            elif language not in {"C", "C++", "CUDA"}:
+                yield item.symbol(language), [item]
+    if package:
+        yield from dma.records(package, files, errors, required=True)
+    if rust_items:
+        rust_files = {name for name, language in files.items() if language == "Rust"}
+        for item, record in rust.reconcile(rust_items, rust_files, errors):
+            yield record, [item]
+
+
+def symbols():
+    """Require the exact ordered stream written by extraction, including every secondary origin."""
+    with ((OUTPUT / "native.jsonl").open("rb") as compiled,
+          (OUTPUT / "other.jsonl").open("rb") as collected,
+          (OUTPUT / "symbols.jsonl").open("rb") as combined):
+        for number, (row, original) in enumerate(zip_longest(combined, chain(compiled, collected)), 1):
+            if row != original:
+                raise ValueError(f"symbols.jsonl:{number}: extraction stream mismatch")
+            symbol = json.loads(row, object_pairs_hook=unique_object)
+            if not valid_record(symbol):
+                raise ValueError(f"symbols.jsonl:{number}: malformed declaration")
+            yield symbol
+
+
+def compare(files, expected, errors):
+    """Require a unique source match for each origin and every handwritten declaration."""
+    records, contracts = {}, {}
+    matched = set()
+    for record, items in source_records(files, expected, errors):
+        key = record["id"]
+        if key in contracts:
+            errors.append(f"{key}: ambiguous source identity")
+        contracts[key] = (record, items)
+    compiler = native.Evidence(files)
+    for symbol in symbols():
+        identity = symbol["id"]
+        if identity in records:
+            errors.append(f"duplicate id {identity}")
+            continue
+        records[identity] = symbol
+        if files.get(symbol["file"]) != symbol["language"]:
+            errors.append(f"{identity}: stale source or language")
+            continue
+        if identity.startswith("native-"):
+            try:
+                items = compiler.check(symbol, expected)
+            except (KeyError, ValueError, TypeError) as cause:
+                errors.append(f"{identity}: {cause}")
+                continue
+        else:
+            contract, items = contracts.get(identity, (None, []))
+            if not contract or symbol != contract:
+                errors.append(f"{identity}: stale source contract, target evidence or merged origins")
+                continue
+        for item in items:
+            if id(item) in matched:
+                errors.append(f"{item.key}: duplicate declaration")
+            matched.add(id(item))
+    for items in expected.values():
+        for item in items:
+            if id(item) not in matched:
+                errors.append(f"{item.key}: missing declaration")
+    registrations = dict(registration_links(item for key, item in records.items() if key.startswith("native-")))
+    for identity, symbol in records.items():
+        if identity.startswith("native-") and symbol.get("links", []) != registrations.get(identity, []):
+            errors.append(f"{identity}: incorrect reflection owners")
+        for target in symbol.get("links", []):
+            if target not in records:
+                errors.append(f"{identity}: unknown link {target}")
+    return records, len(matched)
+
+
+def owner_heading(symbol):
+    """Use the relationship checked against compiler evidence for the visible section."""
+    if symbol["language"] == "Rust" and symbol["kind"] == "use":
+        return "Original declaration"
+    if symbol.get("id", "").startswith("native-") and symbol["kind"] == "function":
+        return "Registered type and macro"
+    return "See also"
+
+
+def uses_owner(symbol):
+    """Check whether this entry relies on a verified source relationship for its prose."""
+    return (bool(symbol.get("links")) and not symbol["brief"] and not symbol["description"]
+            and owner_heading(symbol) != "See also")
+
+
+def documented(symbol, records):
+    """Follow verified links by one hop. Every owner must have its own meaningful contract."""
+    prose = [symbol[k] for k in ("brief", "description") if symbol[k]]
+    if prose:
+        return all(map(valid_text, prose))
+    if not uses_owner(symbol):
+        return False
+    for target in symbol["links"]:
+        owner = records.get(target)
+        if not owner or uses_owner(owner):
+            return False
+        if symbol["language"] == "Rust" and (owner["language"] != "Rust" or owner["kind"] == "use"):
+            return False
+        if not documented(owner, records):
+            return False
+    return True
+
+
+def contracts_by_owner(records, errors):
+    """Count each merged contract once, separating re-exports that rely on a missing owner."""
+    owners = defaultdict(Counter)
+    for symbol in records.values():
+        linked = uses_owner(symbol)
+        valid = documented(symbol, records)
+        if linked:
+            status = "linked" if valid else "unresolved"
+        else:
+            status = "documented" if valid else "missing"
+        owners[symbol["file"]][status] += 1
+        if not valid:
+            problem = "undocumented source owner" if linked else "empty or placeholder documentation"
+            errors.append(f"{symbol['file']}:{symbol['line']}: {symbol['qualified']}: {problem}")
+    return {"totals": Counter({key: sum(count[key] for count in owners.values())
+                               for key in ("documented", "missing", "linked", "unresolved")}),
+            "files": dict(sorted(owners.items()))}
+
+
+class Articles(HTMLParser):
+    """Compare an article's own rendered fields, keeping neighboring overloads separate."""
+
+    def __init__(self, file, rendered, records, seen, errors):
+        """Release each declaration's parse tree when its article closes."""
+        super().__init__()
+        self.file, self.rendered, self.records = file, rendered, records
+        self.seen, self.errors = seen, errors
+        self.article = None
+
+    def handle_starttag(self, tag, attrs):
+        """Only visible markup in the declaration's actual article counts."""
+        attrs = dict(attrs)
+        if tag == "article" and "data-symbol-id" in attrs:
+            if self.article:
+                raise ValueError(f"{self.file}: nested symbol article")
+            self.article = TreeBuilder()
+        if self.article:
+            if (tag in {"script", "style", "template", "noscript"} or "hidden" in attrs
+                    or attrs.get("aria-hidden") == "true" or "style" in attrs):
+                raise ValueError(f"{self.file}: hidden content inside API article")
+            if tag != "wbr":
+                self.article.start(tag, attrs)
+
+    def handle_data(self, data):
+        """Preserve entity-decoded text and whitespace in its original element."""
+        if self.article:
+            self.article.data(data)
+
+    def handle_endtag(self, tag):
+        """Verify section-specific fields before marking an article as seen."""
+        if not self.article:
+            return
+        self.article.end(tag)
+        if tag != "article":
+            return
+        article = self.article.close()
+        self.article = None
+        identity, anchor = article.get("data-symbol-id"), article.get("id")
+        if not anchor or self.rendered.get(identity) != f"{self.file}#{anchor}":
+            self.errors.append(f"{self.file}: missing or stale anchor for {identity}")
+        if identity in self.seen or identity not in self.records:
+            self.errors.append(f"{self.file}: duplicate or stale article {identity}")
+            return
+        self.seen.add(identity)
+        for problem in self.fields(article, self.records[identity]):
+            self.errors.append(f"{identity}: {problem}")
+
+    def fields(self, article, symbol):
+        """Check visible text, links and contractual details at their semantic positions."""
+        def content(element):
+            """Read text independently of syntax highlighting within the element."""
+            return "".join(element.itertext()) if element is not None else ""
+
+        heading = article.find("h2/a")
+        if content(heading) != symbol["qualified"] or heading.get("href") != "#" + article.get("id", ""):
+            yield "wrong declaration heading"
+        meta = article.find("p[@class='meta']")
+        location = f"{symbol['file']}:{symbol['line']}"
+        access = "shared interface" if symbol.get("interface") and symbol["access"] == "internal" else symbol["access"]
+        expected = " · ".join([symbol["language"], symbol["kind"], access, location])
+        source = article.find("p[@class='meta']/a")
+        url = f"https://github.com/rlewkowicz/mmltk/blob/main/{symbol['file']}#L{symbol['line']}"
+        if content(meta) != expected or content(source) != location or source.get("href") != url:
+            yield "wrong source or metadata"
+        if content(article.find("pre[@class='signature']/code")) != symbol["signature"]:
+            yield "wrong signature"
+        section, paragraphs, references, parameters = "", {}, [], []
+        for block in article:
+            if block.tag == "h3":
+                section = content(block)
+            elif block.tag == "p" and block.get("class") != "meta":
+                key = block.get("class") or section or "brief"
+                if key in paragraphs:
+                    yield "duplicate prose section"
+                paragraphs[key] = content(block)
+            elif section == "Parameters" and block.tag == "dl":
+                parameters.extend((part.tag, part.get("data-argument"), content(part)) for part in block)
+            elif section == owner_heading(symbol) and block.tag == "ul":
+                references.extend((a.get("href"), content(a)) for a in block.findall("li/a"))
+        description = symbol["description"]
+        if paragraphs.get("brief", "") != symbol["brief"]:
+            yield "wrong brief"
+        if paragraphs.get("description", "") != (description if description != symbol["brief"] else ""):
+            yield "wrong description"
+        expected = []
+        descriptions = {param["name"]: param["description"] for param in symbol.get("params", [])}
+        for arg in symbol.get("formals", []):
+            expected.append(("dt", arg["name"], arg["syntax"]))
+            if arg["name"] in descriptions:
+                expected.append(("dd", None, descriptions.pop(arg["name"])))
+        for name, text in descriptions.items():
+            expected.extend([("dt", None, name), ("dd", None, text)])
+        if parameters != expected:
+            yield "wrong parameters"
+        result = symbol.get("result_type", "")
+        if result in ("()", "void") and not symbol.get("returns"):
+            result = ""
+        if content(article.find("code[@class='result']")) != result:
+            yield "wrong result type"
+        if paragraphs.get("Returns", "") != symbol.get("returns", ""):
+            yield "wrong result documentation"
+        if references != [("/" + self.rendered[key], self.records[key]["name"])
+                          for key in symbol.get("links", [])]:
+            yield "wrong related declarations"
+
+
+def rendered_records(records, errors):
+    """Inspect all HTML files to catch dangling articles outside the manifest."""
+    rendered = load_json(OUTPUT / "rendered.json")
+    if not isinstance(rendered, dict) or not all(isinstance(v, str) for v in rendered.values()):
+        raise ValueError("malformed rendered.json")
+    if len(set(rendered.values())) != len(rendered):
+        errors.append("duplicate rendered location")
+    for identity in rendered.keys() - records.keys():
+        errors.append(f"{identity}: stale rendered entry")
+    seen = set()
+    site = OUTPUT / "site"
+    for page in site.rglob("*.html"):
+        content = page.read_text()
+        if "data-symbol-id" in content:
+            parser = Articles(str(page.relative_to(site)), rendered, records, seen, errors)
+            parser.feed(content)
+            parser.close()
+            if parser.article:
+                errors.append(f"{page}: unterminated API article")
+    for identity in records.keys() - seen:
+        errors.append(f"{identity}: no rendered article")
+    return len(seen)
+
+
+def check(inventory_only):
+    """Write evidence for failed checks as well as for complete sites."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    path = OUTPUT / "coverage.json"
+    path.unlink(missing_ok=True)
+    errors, counts = [], {}
+    report = {"inventory_only": inventory_only, "empty_inputs": {}, "non_declaration_recoveries": []}
+    try:
+        files, problems = tracked()
+        errors.extend(problems)
+        counts, expected = inventory(files, errors, report["empty_inputs"], report["non_declaration_recoveries"])
+        errors.extend(native.registrations(files))
+        if not expected:
+            errors.append("no source declarations")
+        if not inventory_only:
+            verify_extraction()
+            receipt = load_json(OUTPUT / "collect.json")
+            if receipt["scripts_only"] or sorted(receipt["rust_files"]) != sorted(
+                    file for file, lang in files.items() if lang == "Rust"):
+                errors.append("missing or stale rustdoc inventory")
+            errors.extend(receipt["errors"])
+            records, report["matched"] = compare(files, expected, errors)
+            report["records"] = len(records)
+            report["contracts"] = contracts_by_owner(records, errors)
+            if not records:
+                errors.append("empty extraction")
+            report["rendered"] = rendered_records(records, errors)
+    except (OSError, KeyError, ValueError, TypeError, AssertionError, AttributeError,
+            IndexError, subprocess.CalledProcessError) as problem:
+        errors.append(str(problem))
+    report.update(files=counts, declarations=sum(counts.values()), errors=errors,
+                  complete=not errors and not inventory_only)
+    path.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"docs: {report['declarations']} declarations in {len(counts)} files, "
+          f"{len(errors)} issues ({path})", file=sys.stderr if errors else sys.stdout)
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    ## The inventory mode checks source eligibility before compiler reports are available.
+    arguments = argparse.ArgumentParser(description=__doc__)
+    arguments.add_argument("--inventory-only", action="store_true", help="Inspect sources before extraction")
+    sys.exit(check(arguments.parse_args().inventory_only))

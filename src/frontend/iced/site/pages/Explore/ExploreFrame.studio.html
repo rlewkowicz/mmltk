@@ -1,0 +1,39 @@
+<use component="Panes" from="../../components/Panes.studio.html" />
+<use style="./explore.scss" />
+<bindings>
+  prop width: F32
+  prop panes: PaneLayout
+  prop summary: Text
+  prop covered: Bool
+  slot filters
+  slot gallery
+  slot information
+  prop export: Action?
+  slot detail?
+</bindings>
+<template>
+  <div class="site layer-stack tall" width={width}>
+    <div class="tall" width={width} inert={covered}>
+      <Panes layout={panes} page={FeatureId.Explore} summary={summary} caption="Explore">
+        <fill name="setup">
+          <div class="fill" id="explore.pane.dataset_filters"><slot name="filters" /></div>
+        </fill>
+        <fill name="content">
+          <div class="dock-row fill">
+            <slot name="gallery" />
+            <div class="tall" id="explore.pane.dataset_details" width={panes.inspector}><slot name="information" /></div>
+          </div>
+        </fill>
+        <fill name="primary">
+          <button class="action wide affirm run" id="explore.export.start" on:press={export}>
+            <div class="control-row centered">
+              <img src={Icon.Route(FeatureId.Export)} alt="" disabled={export == none} />
+              <span>Export visible classes</span>
+            </div>
+          </button>
+        </fill>
+      </Panes>
+    </div>
+    <slot name="detail" absolute={true} />
+  </div>
+</template>

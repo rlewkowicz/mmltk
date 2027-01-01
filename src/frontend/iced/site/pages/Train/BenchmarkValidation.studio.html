@@ -1,0 +1,21 @@
+<bindings>
+  page data: DatasetControls
+  prop option: CoconutValidation
+  prop frame: Id
+  prop label: Text
+  prop detail: Text
+</bindings>
+<template>
+  <div class="site stack validation">
+    <input type="radio" id={frame} label={label}
+           checked={data.train.benchmarkselection.validation == option} disabled={!data.selectable}
+           on:press={data.validation(typed(CoconutValidation, option))} class="control" />
+    <div class="border-box validation__indent field__hint">
+      <span id={id(frame, "description")}>{detail}</span>
+    </div>
+  </div>
+</template>
+<style>
+  .validation { gap: 2px; }
+  .validation__indent { padding-left: 24px; }
+</style>

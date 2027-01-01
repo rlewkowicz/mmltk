@@ -1,0 +1,38 @@
+<bindings>
+  page route: CropRouting
+  prop models: [SlotChoice]
+  prop classes: [RouteClass]
+</bindings>
+<template>
+  <div class="site field-list wide" id="live.crop.routing" key={route.identity}>
+    <div class="control-row align-center wrap">
+      <label for="live.crop.slot" class="field__hint">Crop {route.index + 1} model</label>
+      <select class="control bounded-field field-text slot-choice" id="live.crop.slot"
+              items={models} as="model" selected={route.model} label={"Slot " + model.slot + " · " + model.name}
+              option-id={id("live.crop.slot", model.slot)} placeholder="Select a model"
+              disabled={!route.editable} wheel={false} on:change={route.slot($event)} />
+      <button class="action" id="live.crop.all" selected={route.all} disabled={!route.editable}
+              on:press={route.edit(RouteEdit.All)}>All classes</button>
+      <if test={route.hasClasses}>
+        <select class="control bounded-field field-text class-choice" id="live.crop.classes"
+                items={classes} as="entry" selected={route.choice} label={(entry.active ? "✓ " : "+ ") + entry.name}
+                option-id={id("live.crop.class", entry.name)} placeholder="Toggle class"
+                disabled={!route.editable} wheel={false} on:change={route.toggle($event)} />
+      </if>
+      <input class="control bounded-field field-text class-choice" id="live.crop.class-name" type="text"
+             placeholder="Exact class name" value={route.name} disabled={!route.editable}
+             on:change={route.edit(RouteEdit.Name($event))} on:submit={route.edit(RouteEdit.Add)} />
+      <button class="icon" id="live.crop.class-add" title="Include this class"
+              disabled={!route.add} on:press={route.edit(RouteEdit.Add)}>
+        <img src={Icon.Add} alt="Include this class" disabled={!route.add} />
+      </button>
+    </div>
+    <span class="field__hint selectable" id="live.crop.included">
+      {route.all ? "All classes included" : "Only · " + route.included}
+    </span>
+  </div>
+</template>
+<style>
+  .slot-choice { flex: 1 1 165px; max-width: 255px; }
+  .class-choice { flex: 1 1 110px; max-width: 175px; }
+</style>

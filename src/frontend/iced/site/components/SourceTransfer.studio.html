@@ -1,0 +1,20 @@
+<bindings>
+  global transfer: TransferOptions
+</bindings>
+<template>
+  <div class="site grid grid--pair">
+    <for each={transfer} as="option" key={option}>
+      <button class="action" id={id(debug(transfer.field), debug(option))}
+              selected={transfer.value == option}
+              disabled={!transfer.editable || (transfer.calibration && transfer.value == option)}
+              on:press={transfer.choose(transfer.feature, typed(SourceTransfer, option))}>
+        {transfer.calibration && transfer.value == option ? "✓ " : ""}{match option {
+          SourceTransfer.Auto => "Automatic",
+          SourceTransfer.DmaRequired => "Require DMA",
+          SourceTransfer.H2d => "Host to device",
+          SourceTransfer.GdrCopy => "GDRCopy"
+        }}
+      </button>
+    </for>
+  </div>
+</template>

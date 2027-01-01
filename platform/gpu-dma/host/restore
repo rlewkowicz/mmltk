@@ -1,0 +1,97 @@
+#!/usr/bin/python3 -I
+def recover_capture():
+    # The owner holds the setup lock. A marker always makes just that
+    # route inadmissible, including when cleanup itself is interrupted.
+    for route in ("Usb", "Desktop"):
+        destination, marker = capture_paths(route)
+        if not marker.exists():
+            continue
+        intent = read_receipt(marker.stem)
+        require(intent["route"] == route, "misdirected capture recovery")
+        destination.unlink(missing_ok=True)
+        receipt("failed-" + route.lower(), nonce=intent["nonce"], trial=intent["trial"],
+                interrupted_boot=intent["boot"], session=intent["session"])
+        marker.unlink()
+        sync_parent(marker)
+
+
+def restore():
+    recover_capture()
+    # Recovery remains usable even when the candidate manifest or modules are corrupt.
+    revoke()
+    state = restore_selection()
+    if UBUNTU and not trial_boot():
+        running_stock(state, os.uname().release, Path("/proc/cmdline").read_text().split())
+    ARMING.unlink(missing_ok=True)
+    CHECKING.unlink(missing_ok=True)
+    if (BASE / "trial-pending.json").exists():
+        receipt("closed", nonce=read_receipt("trial-pending")["nonce"])
+    return receipt("restore", stock=state, reboot_required=trial_boot(), active_module_unloaded=False)
+
+
+def preserve_crash_evidence():
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    retained = 0
+    destination = BASE / "receipts" / BOOT
+    for source in (Path("/sys/fs/pstore"), Path("/var/lib/systemd/pstore")):
+        if not source.is_dir():
+            continue
+        for item in sorted(source.iterdir())[:32]:
+            info = item.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size <= 1048576:
+                with item.open("rb") as stream:
+                    publish(destination / (stamp + "-pstore-" + str(retained)), stream.read(1048576).hex(), 0o600)
+                    retained += 1
+    require(retained, "no pstore records available")
+
+
+def evidence(previous=False):
+    errors = []
+    destination = BASE / "receipts" / BOOT
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for which in (["0", "-1"] if previous else ["0"]):
+        try:
+            data = run("journalctl", "--no-pager", "-b", which, "-k", "-n", "2000", seconds=15)
+            require(data and data != "-- No entries --", "journal unavailable")
+            publish(destination / (stamp + "-kernel-" + which + ".txt"), data[-1048576:], 0o600)
+        except Exception as error:
+            errors.append(str(error)[:512])
+    try:
+        preserve_crash_evidence()
+    except Exception as error:
+        errors.append(str(error)[:512])
+    return errors
+
+
+def failed(reason):
+    # Diagnostics can invalidate evidence, never a boot selection.
+    revoke()
+    pending = read_receipt("trial-pending")
+    receipt("recovery", complete=False, desktop_recovery_required=False, reason=reason,
+            nonce=pending["nonce"], evidence_errors=evidence(), watchdog_reset_observed=False)
+    for marker in (ARMING, CHECKING, BASE / "default-pending.json"):
+        marker.unlink(missing_ok=True)
+    sync_parent(ARMING)
+
+
+def recover():
+    recover_capture()
+    if ARMING.exists() or CHECKING.exists() or (BASE / "default-pending.json").exists():
+        failed("interrupted DMA request")
+        return
+    if not (BASE / "trial-pending.json").exists():
+        return
+    pending = read_receipt("trial-pending")
+    nonce = pending["nonce"]
+    if pending["boot"] == BOOT or ((BASE / "closed.json").exists() and read_receipt("closed")["nonce"] == nonce):
+        return
+    # The operator may select any installed kernel. Observe it once per boot.
+    if (BASE / "boot-health.json").exists():
+        checked = read_receipt("boot-health")
+        if checked["boot"] == BOOT and checked["nonce"] == nonce:
+            return
+    running = trial_boot()
+    if not running:
+        revoke()
+        receipt("returned", nonce=nonce, stock=pending["stock"], evidence_errors=evidence(previous=True))
+    receipt("boot-health", nonce=nonce, dma_boot=running, runtime_qualified=False)

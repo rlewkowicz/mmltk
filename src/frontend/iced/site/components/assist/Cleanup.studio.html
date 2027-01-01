@@ -1,0 +1,65 @@
+<use component="Scalar" from="../Scalar.studio.html" />
+<use style="./assist.scss" />
+<bindings>
+  global assist: ImageAssist
+  global actions: ScalarActions
+  derive recipe = assist.editor.recipe
+</bindings>
+<template>
+  <span class="site">Shape and cleanup</span>
+  <input type="checkbox" class="control toggle" label="Smooth mask contours" id={assist.editor.id + ".smooth-mask"}
+         checked={recipe.smoothmask} on:change={assist.recipe(RecipeEdit.SmoothMask($event))} />
+  <div class="site grid sliders">
+    <Scalar actions={actions} value={assist.contourRadius} frame={assist.editor.id + ".contour-radius"}
+            label="Contour smoothing (px)" />
+    <Scalar actions={actions} value={assist.density} frame={assist.editor.id + ".density-threshold"}
+            label="Smoothed mask density (%)" />
+  </div>
+  <input type="checkbox" class="control toggle" label="Filter islands" id={assist.editor.id + ".remove-islands"}
+         checked={recipe.removeislands} on:change={assist.recipe(RecipeEdit.RemoveIslands($event))} />
+  <div class="site grid sliders">
+    <Scalar actions={actions} value={assist.maximumIslands} frame={assist.editor.id + ".maximum-islands"}
+            label="Maximum islands to keep" />
+    <Scalar actions={actions} value={assist.minimumIslandArea} frame={assist.editor.id + ".minimum-island-area"}
+            label="Minimum island size (pixels)" />
+  </div>
+  <input type="checkbox" class="control toggle" label="Fill enclosed holes" id={assist.editor.id + ".fill-holes"}
+         checked={recipe.fillholes} on:change={assist.recipe(RecipeEdit.FillHoles($event))} />
+  <div class="site grid sliders">
+    <Scalar actions={actions} value={assist.minimumSegmentWidth} frame={assist.editor.id + ".min-width"}
+            label="Min width (px)" />
+    <Scalar actions={actions} value={assist.maximumSegmentWidth} frame={assist.editor.id + ".max-width"}
+            label="Max width (px)" />
+  </div>
+  <div class="site grid grid--pair-short">
+    <button class="action" id={assist.editor.id + ".width.outside"} selected={!recipe.widthfrominside}
+            on:press={assist.recipe(RecipeEdit.WidthFromInside(false))}>From outside</button>
+    <button class="action" id={assist.editor.id + ".width.inside"} selected={recipe.widthfrominside}
+            title="Follow holes and open U shapes. Use the outer edge for solid islands."
+            on:press={assist.recipe(RecipeEdit.WidthFromInside(true))}>From inside</button>
+  </div>
+  <span class="site field__hint">Min removes thin branches. Max keeps an edge band. Set either to 0 to turn it off.</span>
+  <span class="site muted">Full-resolution pixels. Cleanup changes the mask and saved labels; preview opacity only changes its appearance.</span>
+  <div class="site grid grid--four">
+    <for each={assist.morphology} as="option" key={option.kind}>
+      <button class="action" id={assist.editor.id + ".morph." + debug(option.kind)} selected={option.active}
+              on:press={assist.recipe(RecipeEdit.Morphology(option.kind))}>
+        {match option.kind {
+          AssistMorphology.None => "Off",
+          AssistMorphology.Grow => "Grow",
+          AssistMorphology.Shrink => "Shrink",
+          AssistMorphology.Close => "Fill gaps"
+        }}
+      </button>
+    </for>
+  </div>
+  <if test={recipe.morphology != AssistMorphology.None}>
+    <Scalar actions={actions} value={assist.radius} frame={assist.editor.id + ".radius"} label="Radius (px)" />
+  </if>
+  <Scalar actions={actions} value={assist.feather} frame={assist.editor.id + ".feather"} label="Feather / bleed (px)" />
+  <input type="checkbox" class="control toggle" label="Invert selection within the chosen area" id={assist.editor.id + ".inverted"}
+         checked={assist.editor.inverted} on:change={assist.invert($event)} />
+  <if test={assist.editor.opacityEnabled}>
+    <Scalar actions={actions} value={assist.opacity} frame={assist.editor.id + ".opacity"} label="Preview opacity" />
+  </if>
+</template>

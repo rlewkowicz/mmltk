@@ -1,0 +1,81 @@
+<use component="CardSection" from="../../components/CardSection.studio.html" />
+<use style="../../components/assist/assist.scss" />
+<use style="./annotate.scss" />
+<bindings>
+  page inspector: AnnotationProperties
+</bindings>
+<template>
+  <if let="mask" value={inspector.mask}>
+    <div class="site field-list">
+      <CardSection title="Mask" minor={true}>
+        <div class="grid grid--pair">
+          <for each={mask.cleanup} as="operation" key={operation}>
+            <button class="action" disabled={!inspector.available}
+                    on:press={inspector.cleanup(typed(AnnotationMaskCleanup, operation))}>{match operation {
+              AnnotationMaskCleanup.LargestComponent => "Keep largest region",
+              AnnotationMaskCleanup.FillHoles => "Fill enclosed holes",
+              AnnotationMaskCleanup.Dilate => "Expand mask",
+              AnnotationMaskCleanup.Erode => "Shrink mask",
+              AnnotationMaskCleanup.Open => "Remove small protrusions",
+              AnnotationMaskCleanup.Close => "Close small gaps"
+            }}</button>
+          </for>
+        </div>
+      </CardSection>
+      <CardSection title="Color" minor={true}>
+        <div class="field-list">
+          <input type="checkbox" class="control toggle" label="Sample mask colors" checked={mask.sampling}
+                 on:change={inspector.sampling($event)} />
+          <for each={mask} as="range" key={range.supported}>
+            <if test={range.present}>
+              <div class="field-list">
+                <span>{range.supported ? "Supported range" : "Unsupported range"}</span>
+                <div class="field-row align-center wrap">
+                  <div class="heading" />
+                  <div class="grid grid--channels range-channels">
+                    <for each={mask.channels} as="channel" key={channel}>
+                      <span class="field__hint">{match channel {
+                        AnnotationColorChannel.Hue => "Hue",
+                        AnnotationColorChannel.Saturation => "Sat.",
+                        AnnotationColorChannel.Value => "Value"
+                      }}</span>
+                    </for>
+                  </div>
+                </div>
+                <for each={range} as="row" key={row.member}>
+                  <div class="field-row align-center wrap">
+                    <span class="field__hint heading">{match row.member {
+                      AnnotationColorRangeMember.Center => "Center",
+                      AnnotationColorRangeMember.Minus => "Minus",
+                      AnnotationColorRangeMember.Plus => "Plus"
+                    }}</span>
+                    <div class="grid grid--channels range-channels">
+                      <for each={row} as="field" key={field.kind}>
+                        <input type="text" value={field.value}
+                               id={id("annotation.mask", range.supported ? "sup" : "nosup", debug(row.member), debug(field.kind))}
+                               placeholder={match field.kind {
+                                 AnnotationColorChannel.Hue => "hue",
+                                 AnnotationColorChannel.Saturation => "saturation",
+                                 AnnotationColorChannel.Value => "value"
+                               }}
+                               on:focus={inspector.focused}
+                               on:change={inspector.channel(typed(Bool, range.supported), typed(AnnotationColorRangeMember, row.member), typed(AnnotationColorChannel, field.kind), $event)} class="control field-text channel" />
+                      </for>
+                    </div>
+                  </div>
+                </for>
+              </div>
+            </if>
+          </for>
+          <button class="action compact-action" on:press={inspector.applyColors}>Apply mask colors</button>
+        </div>
+      </CardSection>
+    </div>
+  </if>
+</template>
+<style>
+  .heading { width: 44px; flex: none; }
+  .range-channels { flex: 1 1 240px; }
+  /* Leave 66px for “saturation” in the narrow Sheet inspector. */
+  .channel { padding-left: 1.5px; padding-right: 1.5px; }
+</style>

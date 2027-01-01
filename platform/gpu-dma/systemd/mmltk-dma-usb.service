@@ -1,0 +1,10 @@
+[Unit]
+Description=Load the MMLTK USB capture driver
+ConditionKernelCommandLine=mmltk_dma
+ConditionPathExists=/usr/lib/modules/%v/extra/usb_vram.ko
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=modprobe --ignore-install usb_vram
+RemainAfterExit=yes

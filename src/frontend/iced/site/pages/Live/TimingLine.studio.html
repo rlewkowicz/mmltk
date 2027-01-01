@@ -1,0 +1,17 @@
+<bindings>
+  prop label: Text
+  prop amount: Text
+  prop hint: Text
+  prop warning: Bool = false
+</bindings>
+<template>
+  <div class="site field-row align-center metric" title={hint} title-for={label}>
+    <span class="grow">{label}</span>
+    <span class="value" class:warning={warning}>{amount}</span>
+  </div>
+</template>
+<style>
+  .metric { font-size: $secondary-size; tooltip-font-size: $secondary-size; tooltip-max-width: 290px; }
+  .value { text-align: right; }
+  .warning { color: warning; }
+</style>

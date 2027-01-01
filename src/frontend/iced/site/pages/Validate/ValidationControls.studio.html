@@ -1,0 +1,14 @@
+<use component="ValidationLayer" from="./ValidationLayer.studio.html" />
+<bindings>
+  page display: ValidationControls
+</bindings>
+<template>
+  <if let="layers" value={display.layers}>
+    <ValidationLayer title="Ground truth" visible={layers.selection.groundtruthlayer} overlay={layers.gt} />
+    <ValidationLayer title="Detections" visible={layers.selection.predictionlayer} overlay={layers.pred} />
+    <input type="checkbox" id="validate.uncertainty" label="Joint uncertainty"
+           checked={layers.selection.uncertainty} disabled={!layers.pred.editable}
+           on:change={display.uncertainty($event)} class="control" />
+    <else><span class="site selectable">Waiting for validation</span></else>
+  </if>
+</template>

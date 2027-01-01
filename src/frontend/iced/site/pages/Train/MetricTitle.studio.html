@@ -1,0 +1,24 @@
+<bindings>
+  prop target: Id
+  prop label: Text
+  prop reading: Text
+  prop series: Text
+  prop color: OptionalColor
+  prop toggle: Action?
+</bindings>
+<template>
+  <button class="site action quiet wide plot-title" id={target} on:press={toggle} title={empty(series) ? label : label + " · " + series}>
+    <div class="field-row align-center wide">
+      <span class="subheading grow truncate plot-name">{label}</span>
+      <if test={!empty(reading)}>
+        <span class="plot-reading" paint:color={color}>{reading}</span>
+      </if>
+      <img src={Icon.Fit} alt="" />
+    </div>
+  </button>
+</template>
+<style>
+  .action.plot-title { min-height: 22px; padding: 0; }
+  .plot-name { text-align: left; }
+  .plot-reading { font-size: 15px; font-weight: 600; text-align: right; white-space: nowrap; flex-shrink: 0; }
+</style>

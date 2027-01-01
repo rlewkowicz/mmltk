@@ -1,0 +1,14 @@
+<bindings>
+  prop chart: Chart
+  prop compact: Bool
+  slot default
+</bindings>
+<template>
+  <div class="site fill plot" class:plot--compact={compact} id={id("train.metrics.chart", debug(chart))}>
+    <div class="fill" key={chart}><slot /></div>
+  </div>
+</template>
+<style>
+  .plot { min-width: 0; min-height: 0; padding: 14px 14px 10px; overflow: hidden; background: card; }
+  .plot.plot--compact { padding: 5px 8px 4px; }
+</style>

@@ -1,0 +1,18 @@
+<use component="OverlayControls" from="../../components/OverlayControls.studio.html" />
+<bindings>
+  global overlay: OverlayOptions
+  prop title: Text
+  prop visible: Bool
+</bindings>
+<template>
+  <div id={overlay.prefix + ".group"} class="site">
+    <div class="stack layer">
+      <input type="checkbox" id={overlay.prefix + ".layer"} label={title} checked={visible}
+             disabled={!overlay.editable} on:change={overlay.layer($event)} class="control" />
+      <OverlayControls overlay={overlay} wrapped={true} base={true} skeletons={true} />
+    </div>
+  </div>
+</template>
+<style>
+  .layer { gap: 3px; }
+</style>

@@ -1,0 +1,12 @@
+# Deployment-only overrides for the pinned CPython 3.12 Linux x86-64 donor.
+# The NVIDIA binding wheel uses the matching native TensorRT from the donor.
+pyDeprecate==0.16.0 --hash=sha256:22481535fd81309250f7b73fd06b1d2f36f439b87f853f6b28ee7a643c639a5a
+onnx==1.21.0 --hash=sha256:a9261bd580fb8548c9c37b3c6750387eb8f21ea43c63880d37b2c622e1684285
+onnxruntime==1.27.0 --hash=sha256:7c65a7438632d55dfbc8a02ee60bd6cf7dd9d1ba05a43d4b851452f32338e194
+ml-dtypes==0.5.4 --hash=sha256:9ad459e99793fa6e13bd5b7e6792c8f9190b4e5a1b45c63aba14a4d0a7f1d5ff
+protobuf==6.33.5 --hash=sha256:cbf16ba3350fb7b889fca858fb215967792dc125b35c7976ca4818bee3521cf0
+flatbuffers==25.12.19 --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
+onnxconverter-common==1.16.0 --hash=sha256:df39ee96f17fff119dff10dd245467651b60b9e8a96020eb93402239794852f7
+polygraphy==0.53.6 --hash=sha256:539095f64054823aabac5d4c8d64875b5a1542b71ca76443e218a01fdc1a4e03
+# TensorRT and its bindings come from the immutable NGC donor. The deployment
+# import inventory checks both the frontend and native extension.

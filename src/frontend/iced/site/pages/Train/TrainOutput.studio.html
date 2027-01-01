@@ -1,0 +1,51 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<use component="Output" from="../../components/Output.studio.html" />
+<bindings>
+  input output: WorkflowOutput
+  input training: TrainingOutput
+</bindings>
+<template>
+  <Card symbol={Icon.Folder} frame="train.card.output" title="Output">
+    <Output output={output}>
+      <fill name="details">
+        <for each={training.run} as="run" key={run.runid}>
+          <if test={!empty(run.runid)}>
+            <span class="selectable">{run.runid} · {match run.evaluatedweights {
+              EvaluatedWeights.Ordinary => "Ordinary",
+              EvaluatedWeights.Ema => "Ema",
+              EvaluatedWeights.Soup => "Soup"
+            }} weights</span>
+          </if>
+        </for>
+        <for each={training.deployment} as="deployment" key={deployment.result.precision}>
+          <div id="train.output.deployment">
+            <span class="selectable">Selected model deployment · {deployment.precision} · {match deployment.result.status {
+              TrainingDeploymentStatus.Pending => deployment.inactive ? "Pending (no terminal result recorded)" : "Pending",
+              TrainingDeploymentStatus.Deployed => "Deployed",
+              TrainingDeploymentStatus.Failed => "Failed",
+              TrainingDeploymentStatus.Cancelled => "Cancelled"
+            }}</span>
+          </div>
+          <if test={!empty(deployment.result.onnxpath)}>
+            <span class="selectable">{deployment.provenance}</span>
+            <span class="selectable">{deployment.result.onnxpath}</span>
+          </if>
+          <if test={!empty(deployment.result.enginepath)}>
+            <span class="selectable">{deployment.result.enginepath}</span>
+          </if>
+          <if test={!empty(deployment.result.detail)}>
+            <span class="selectable">{deployment.result.detail}</span>
+          </if>
+        </for>
+        <for each={training.record} as="record" key={key(record.runid, record.attemptid)}>
+          <if test={!empty(record.progress.fullcheckpointpath)}>
+            <span class="selectable">Full checkpoint: {record.progress.fullcheckpointpath}</span>
+          </if>
+          <if test={!empty(record.progress.checkpointpath)}>
+            <span class="selectable">Selected / epoch weights: {record.progress.checkpointpath}</span>
+          </if>
+        </for>
+      </fill>
+    </Output>
+  </Card>
+</template>

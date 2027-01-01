@@ -1,0 +1,33 @@
+<bindings>
+  prop title: Text
+  prop symbol: Icon
+  prop subtitle: Text = ""
+  prop collapsed: Bool = false
+  state changed: Bool = false
+  state expanded: Bool = false
+  derive open = changed ? expanded : !collapsed
+  slot default
+</bindings>
+<controller>
+  action toggle() {
+    expanded = !open
+    changed = true
+  }
+</controller>
+<template>
+  <div class="site stack wide section-panel">
+    <button class="action quiet wide card-heading" on:press={toggle()}>
+      <div class="panel-row wide align-center">
+        <img class="panel-icon" src={symbol} alt="" />
+        <span class="headline grow card-name">{title}</span>
+        <img class="panel-icon" src={Icon.Chevron(open)} alt="" />
+      </div>
+    </button>
+    <if test={open}>
+      <div class="section-list wide card-body">
+        <if test={!empty(subtitle)}><span class="muted">{subtitle}</span></if>
+        <slot />
+      </div>
+    </if>
+  </div>
+</template>

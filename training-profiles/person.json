@@ -1,0 +1,9 @@
+{
+  "label": "Person",
+  "preset_name": "rf-detr-small",
+  "crop_size": 640,
+  "classes": [
+    "person"
+  ],
+  "legacy_id": 1
+}

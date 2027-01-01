@@ -1,0 +1,24 @@
+<bindings>
+  prop spacing: F32
+  prop upperColumns: Usize
+  prop upperHeight: F32
+  prop lowerColumns: Usize
+  prop lowerHeight: F32
+  slot upper
+  slot lower
+</bindings>
+<template>
+  <div class="site stack fill" gap={spacing}>
+    <if test={upperColumns > 0}>
+      <div class="wide plots" height={upperHeight} columns={upperColumns} gap={spacing}>
+        <slot name="upper" many={true} />
+      </div>
+    </if>
+    <div class="wide plots" height={lowerHeight} columns={lowerColumns} gap={spacing}>
+      <slot name="lower" many={true} />
+    </div>
+  </div>
+</template>
+<style>
+  .plots { display: grid; flex: auto; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
+</style>

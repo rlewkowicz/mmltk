@@ -1,0 +1,13 @@
+[Unit]
+Description=Record the running kernel without changing boot selection
+ConditionPathExists=/var/lib/mmltk-dma/enrolled
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mmltk-dma/host/helper recover
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ReadOnlyPaths=/boot

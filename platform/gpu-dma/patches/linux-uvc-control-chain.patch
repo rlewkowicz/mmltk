@@ -1,0 +1,39 @@
+diff --git a/drivers/media/usb/uvc/uvc_driver.c b/drivers/media/usb/uvc/uvc_driver.c
+--- a/drivers/media/usb/uvc/uvc_driver.c
++++ b/drivers/media/usb/uvc/uvc_driver.c
+@@ -1513,14 +1513,23 @@
+ 	struct uvc_entity *entity, struct uvc_entity *prev)
+ {
+ 	struct uvc_entity *forward;
++	u16 reference = entity->id;
+ 	int found;
++
++	/* Broken descriptors can reference a streaming output terminal. Its
++	 * software namespace bit is absent from the wire. Preserve the real
++	 * entity on devices that deliberately reuse the same hardware ID.
++	 */
++	if (UVC_ENTITY_IS_OTERM(entity) &&
++	    !uvc_entity_by_id(chain->dev, UVC_HARDWARE_ENTITY_ID(reference)))
++		reference = UVC_HARDWARE_ENTITY_ID(reference);
+ 
+ 	/* Forward scan */
+ 	forward = NULL;
+ 	found = 0;
+ 
+ 	while (1) {
+-		forward = uvc_entity_by_reference(chain->dev, entity->id,
++		forward = uvc_entity_by_reference(chain->dev, reference,
+ 			forward);
+ 		if (forward == NULL)
+ 			break;
+@@ -1565,6 +1574,10 @@
+ 				}
+ 
+ 				forward->baSourceID[0] = source->id;
++				/* Attach when the backward walk reaches that source,
++				 * rather than encountering the same unit twice.
++				 */
++				continue;
+ 			}
+ 
+ 			list_add_tail(&forward->chain, &chain->entities);

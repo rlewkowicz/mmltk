@@ -1,0 +1,40 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<use component="RgbResize" from="../../components/RgbResize.studio.html" />
+<bindings>
+  page data: DatasetControls
+  input resize: ResizeOptions
+  derive train = data.train
+</bindings>
+<template>
+  <div class="site stack">
+    <div class="field-list">
+      <div id="train.dataset.compile_dimensions">
+        <input type="checkbox" class="control toggle" label="Compile dimensions" checked={train.compiledimensions}
+               disabled={!data.editable} on:change={data.compileDimensions($event)} />
+      </div>
+      <div class="field-row">
+        <input type="radio" id="train.dataset.resize.stretch" label="Stretch"
+               checked={train.compileresizemode == ImageResizeMode.Stretch} disabled={!data.editable}
+               on:press={data.resizeMode(ImageResizeMode.Stretch)} class="control" />
+        <input type="radio" id="train.dataset.resize.letterbox" label="Letterbox"
+               checked={train.compileresizemode == ImageResizeMode.Letterbox} disabled={!data.editable}
+               on:press={data.resizeMode(ImageResizeMode.Letterbox)} class="control" />
+      </div>
+      <RgbResize resize={resize} />
+    </div>
+    <div id="train.dataset.compile_size" reveal={train.compiledimensions}>
+      <div class="border-box dimensions__options">
+        <div id="train.dataset.resolution">
+          <LabeledField label="Compile size">
+            <input type="number" value-type="I32" constraint={data.resolution}
+                   value={train.request.resolution} disabled={!data.editable}
+                   on:change={data.resolutionChanged($event)} class="control" />
+          </LabeledField>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  .dimensions__options { padding-top: $field-gap; }
+</style>

@@ -1,0 +1,24 @@
+<use style="./annotate.scss" />
+<bindings>
+  page inspector: AnnotationProperties
+</bindings>
+<template>
+  <if let="skeleton" value={inspector.skeleton}>
+    <div class="site field-list">
+      <span>Skeleton joints</span>
+      <div class="field-list">
+        <for each={skeleton} as="joint" key={joint.index}>
+          <div class="grid grid--pair-short">
+            <button class="action" id={id("annotation.joint", joint.index)}
+                    disabled={!inspector.available} on:press={inspector.joint(typed(U16, joint.index))}>{joint.node.key} · {debug(joint.node.visibility)}</button>
+            <if let="link" value={joint.connection}>
+              <button class="action" id={id("annotation.connection", link.first, joint.index)}
+                      disabled={!inspector.available}
+                      on:press={inspector.connect(typed(U16, link.first), typed(U16, joint.index), typed(Bool, !link.connected))}>{link.connected ? "Disconnect" : "Connect"}</button>
+            </if>
+          </div>
+        </for>
+      </div>
+    </div>
+  </if>
+</template>

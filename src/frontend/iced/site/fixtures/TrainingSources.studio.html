@@ -1,0 +1,29 @@
+<use component="LabeledField" from="../components/LabeledField.studio.html" />
+<use component="CalculatedField" from="../components/CalculatedField.studio.html" />
+<use component="EffectiveBatch" from="../components/EffectiveBatch.studio.html" />
+<bindings>
+  global fixture: LaneFixture
+  slot chart
+</bindings>
+<template>
+  <div class="site panel-list shell-base fixture">
+    <span>Training source and lane fixture</span>
+    <div class="grid grid--four">
+      <for each={fixture.rows} as="row" key={key(row.feature, row.validation)}>
+        <LabeledField label={row.validation ? "Training-validation lanes" : debug(row.feature) + " lanes"}>
+          <input type="number" value-type="I32" constraint={row.constraint} value={row.lanes}
+                 disabled={true} on:change={fixture.redraw($event)} class="control" />
+        </LabeledField>
+        <CalculatedField label="Batch size" value={debug(row.batch)}
+                         frame={id("fixture", debug(row.feature), row.validation, "batch")} />
+        <EffectiveBatch feature={row.feature} validation={row.validation} facts={row.execution} />
+        <span>{row.validation ? "Scheduled evaluation" : "Native facts"}</span>
+      </for>
+    </div>
+    <span>Aggregate images / round: {fixture.aggregate}</span>
+    <slot name="chart" message="MetricMessage" on:message={fixture.chart($event)} />
+  </div>
+</template>
+<style>
+  .fixture { width: 850px; padding: 12px; }
+</style>

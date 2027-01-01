@@ -1,0 +1,11 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<template>
+  <LabeledField inline={true} label="Epochs">
+    <input type="number" id={fieldId(epochs)} bind={epochs}
+           disabled={!settings.editable} cadence="debounced" class="control" />
+  </LabeledField>
+</template>
+<bindings>
+  input settings: TrainDraft
+  derive epochs = settings.workflows.train.request.epochs
+</bindings>

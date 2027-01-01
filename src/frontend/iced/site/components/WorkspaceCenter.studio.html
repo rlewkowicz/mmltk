@@ -1,0 +1,44 @@
+<bindings>
+  prop page: FeatureId
+  prop width: F32
+  prop position: ScrollPosition
+  prop editor: Bool
+  slot workspace
+  slot options?
+  derive formTitle = match page {
+    FeatureId.Explore => "Gallery",
+    FeatureId.Train => "Training history",
+    FeatureId.Validate => "Validation preview",
+    FeatureId.Predict => "Prediction",
+    FeatureId.Export => "Export preview",
+    FeatureId.Live => "Live preview",
+    FeatureId.Annotate => "Annotation"
+  }
+</bindings>
+<template>
+  <div width={width} class="workflow-center stack" id="workflow.workspace_and_advanced">
+    <if test={editor}>
+      <div class="grow wide editor-frame" id="workflow.workspace"><slot name="workspace" /></div>
+      <if test={page == FeatureId.Annotate}>
+        <div class="editor-options"><slot name="options" /></div>
+      </if>
+      <else>
+        <div class="workspace-toolbar">
+          <img src={Icon.Route(page)} alt="" />
+          <h2 class="workspace-title">{formTitle}</h2>
+        </div>
+        <div class="grow pane-scroll" id="workflow.center.scroll" remember={position}>
+          <div class="dock-stack">
+            <div class="work" id="workflow.workspace"><slot name="workspace" /></div>
+            <slot name="options" />
+          </div>
+        </div>
+      </else>
+    </if>
+  </div>
+</template>
+<style>
+  .work { background: workspace; }
+  .editor-frame { min-height: 0; }
+  .editor-options { background: card; }
+</style>

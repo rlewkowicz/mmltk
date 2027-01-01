@@ -1,0 +1,21 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<use component="Epochs" from="./Epochs.studio.html" />
+<bindings>
+  input settings: TrainDraft
+  derive locked = !settings.editable
+</bindings>
+<template>
+  <Card frame="train.card.settings" symbol={Icon.Adjust} title="Training settings">
+    <div class="section-list">
+      <Epochs settings={settings} />
+      <NumberField inline={true} label="Global batch" value={settings.workflows.train.request.batch_size} disabled={locked} />
+      <NumberField inline={true} label="Accumulation" value={settings.workflows.train.request.grad_accum_steps} disabled={locked} />
+      <NumberField inline={true} label="Lanes / worker" disabled={locked}
+                   value={settings.workflows.train.request.execution_lanes} />
+      <NumberField inline={true} label="Reserve (MiB)" disabled={locked}
+                   value={settings.workflows.train.request.desktop_reserve_mib} />
+      <span class="field__hint">0 lanes uses the default. Desktop memory is reserved per GPU.</span>
+    </div>
+  </Card>
+</template>

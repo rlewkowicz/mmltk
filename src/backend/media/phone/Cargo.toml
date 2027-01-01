@@ -1,0 +1,16 @@
+[package]
+name = "mmltk-phone"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+workspace = "../../../frontend/iced"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+httparse = "1"
+libc = "0.2"
+openssl = "0.10"
+str0m = { version = "0.26", default-features = false, features = ["openssl"] }

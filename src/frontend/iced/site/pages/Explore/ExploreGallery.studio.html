@@ -1,0 +1,22 @@
+<bindings>
+  prop width: F32
+  prop title: Text
+  slot toolbar
+  slot viewport
+  slot readiness?
+</bindings>
+<template>
+  <div class="site dock-stack tall" width={width}>
+    <slot name="toolbar" />
+    <slot name="viewport" />
+    <div class="wide status stack justify-center border-box" id="explore.card.status">
+      <div class="control-row align-center">
+        <div class="grow"><span class="selectable field__hint truncate" title={title}>{title}</span></div>
+        <slot name="readiness" />
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  .status { min-height: 44px; padding: 6px 14px; background: card; }
+</style>

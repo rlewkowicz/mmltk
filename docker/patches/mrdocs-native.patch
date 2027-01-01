@@ -1,0 +1,263 @@
+--- a/src/mrdocs/Generators/json/JSONGenerator.cpp
++++ b/src/mrdocs/Generators/json/JSONGenerator.cpp
+@@ -20,6 +20,9 @@
+ #include <mrdocs/Support/Error/Error.hpp>
+ #include <mrdocs/Support/Generator.hpp>
+ #include <concepts>
++#include <fstream>
++#include <map>
++#include <sstream>
+ #include <string_view>
+ #include <utility>
+
+@@ -27,6 +30,95 @@
+ namespace json {
+
+ namespace {
++// Keep compiler identities and declaration sites until the final source
++// projection. GCC attributes, template splices and named module ownership
++// cannot be round-tripped through a generated Clang translation unit.
++struct NativeSymbol
++{
++    std::string name, qualified, kind, access;
++    SourceInfo sources;
++};
++
++Expected<void>
++writeNative(std::ostream& os, Corpus const& corpus, std::string const& path)
++{
++    std::ifstream input(path);
++    std::map<SymbolID, NativeSymbol> gcc;
++    std::string line;
++    while (std::getline(input, line))
++    {
++        std::istringstream row(line);
++        std::string file, name, qualified, kind, access, formals, key;
++        unsigned number{}, column{};
++        if (!(row >> number >> column) || row.get() != '\t' ||
++            !std::getline(row, file, '\t') || !std::getline(row, name, '\t') ||
++            !std::getline(row, qualified, '\t') || !std::getline(row, kind, '\t') ||
++            !std::getline(row, access, '\t') || !std::getline(row, formals, '\t') ||
++            !std::getline(row, key) ||
++            !number || !column || key.empty())
++            return Unexpected(formatError("Invalid GCC observation in {}: {}", path, line));
++        auto const id = SymbolID::createFromString("gcc:" + key);
++        auto [it, inserted] = gcc.try_emplace(id, name, qualified, kind, access, SourceInfo{});
++        auto& info = it->second;
++        if (!inserted && (info.name != name || info.qualified != qualified ||
++                          info.kind != kind || info.access != access))
++            return Unexpected(formatError("Inconsistent GCC identity: {}", key));
++        SourceInfo observation;
++        observation.Loc.emplace_back(file, file, file, number, column);
++        std::istringstream arguments(formals);
++        std::string parameter;
++        while (std::getline(arguments, parameter, ','))
++            observation.Loc.back().MacroFormals.push_back(parameter);
++        merge(info.sources, std::move(observation));
++    }
++    if (!input.eof() || gcc.empty())
++        return Unexpected(formatError("Missing or unreadable GCC observations: {}", path));
++
++    dom::Array symbols;
++    auto append = [&](SymbolID id, std::string const& name, std::string const& qualified,
++                      std::string_view kind, std::string_view access,
++                      SourceInfo const& sources, std::string_view compiler)
++    {
++        dom::Array sites;
++        auto add = [&](Location const& loc)
++        {
++            dom::Object origin;
++            origin.set("file", loc.SourcePath);
++            origin.set("line", loc.LineNumber);
++            origin.set("column", loc.ColumnNumber);
++            if (!loc.MacroFormals.empty())
++            {
++                dom::Array formals;
++                for (auto const& parameter : loc.MacroFormals)
++                    formals.push_back(parameter);
++                origin.set("formals", std::move(formals));
++            }
++            sites.push_back(std::move(origin));
++        };
++        for (auto const& loc : sources.Loc)
++            add(loc);
++        if (sources.DefLoc)
++            add(*sources.DefLoc);
++        dom::Object symbol;
++        symbol.set("compiler", compiler);
++        symbol.set("id", toBase16Str(id));
++        symbol.set("name", name);
++        symbol.set("qualified", qualified);
++        symbol.set("kind", kind);
++        symbol.set("access", access);
++        symbol.set("origins", std::move(sites));
++        symbols.push_back(std::move(symbol));
++    };
++    for (auto const& [id, info] : gcc)
++        append(id, info.name, info.qualified, info.kind, info.access, info.sources, "gcc");
++    for (Symbol const& info : corpus)
++        if (info.Extraction != ExtractionMode::Dependency && info.id != SymbolID::global)
++            append(info.id, info.Name, corpus.qualifiedName(info), toString(info.Kind),
++                   toString(info.Access), info.Loc, "clang");
++    os << dom::JSON::stringify(dom::Value(std::move(symbols)));
++    return {};
++}
++
+
+ // Whether a value counts as empty for the compact output. This is the
+ // Handlebars notion (handlebars::isEmpty: an empty string or array, `null`, or
+@@ -155,6 +247,8 @@
+         getSinglePageFullPath(out, fileExtension()));
+     return writeToFile(fileName, [&](std::ostream& os) -> Expected<void>
+     {
++        if (params.exists("gcc-observations"))
++            return writeNative(os, corpus, std::string(params.get("gcc-observations").getString()));
+         // Collect symbols by walking from the global namespace (see
+         // SymbolCollector) for a deterministic, platform-independent order.
+         dom::Array symbols;
+--- a/src/mrdocs/MrDocsCompilationDatabase.cpp
++++ b/src/mrdocs/MrDocsCompilationDatabase.cpp
+@@ -52,7 +52,7 @@
+ {
+     llvm::StringRef ext = extensionOf(filename);
+     clang::driver::types::ID extensionId = clang::driver::types::lookupTypeForExtension(ext);
+-    return clang::driver::types::isCXX(extensionId);
++    return ext == "cu" || clang::driver::types::isCXX(extensionId);
+ }
+
+ static
+--- a/include/mrdocs/Metadata/Symbol/Location.hpp
++++ b/include/mrdocs/Metadata/Symbol/Location.hpp
+@@ -20,6 +20,7 @@
+ #include <mrdocs/Support/Reflection/CompareReflectedType.hpp>
+ #include <mrdocs/Support/Reflection/Describe.hpp>
+ #include <string>
++#include <vector>
+
+ namespace mrdocs {
+
+@@ -54,6 +55,9 @@
+     */
+     bool Documented = false;
+
++    /** Named function parameters at this particular macro expansion. */
++    std::vector<std::string> MacroFormals;
++
+     //--------------------------------------------
+
+     /** Construct a location with optional fields.
+@@ -86,7 +90,7 @@
+ MRDOCS_DESCRIBE_STRUCT(
+     Location,
+     (),
+-    (ShortPath, SourcePath, LineNumber, ColumnNumber, Documented)
++    (ShortPath, SourcePath, LineNumber, ColumnNumber, Documented, MacroFormals)
+ )
+
+ /** nullable_traits specialization for Location.
+@@ -140,6 +144,7 @@
+         v.LineNumber  = 0;
+         v.ColumnNumber = 0;
+         v.Documented  = false;
++        v.MacroFormals.clear();
+     }
+ };
+
+--- a/src/mrdocs/AST/ASTVisitor.hpp
++++ b/src/mrdocs/AST/ASTVisitor.hpp
+@@ -618,7 +618,8 @@
+         ExtractionMode mode);
+
+     void
+-    populate(SourceInfo& I, clang::SourceLocation loc, bool definition, bool documented);
++    populate(SourceInfo& I, clang::SourceLocation loc, bool definition, bool documented,
++             clang::Decl const* expansion = nullptr);
+
+     void
+     populate(NamespaceSymbol& I, clang::NamespaceDecl const* D);
+--- a/src/mrdocs/AST/ASTVisitor.cpp
++++ b/src/mrdocs/AST/ASTVisitor.cpp
+@@ -647,10 +647,10 @@
+ ASTVisitor::
+ populate(SourceInfo& I, DeclTy const* D)
+ {
+-    clang::SourceLocation Loc = D->getBeginLoc();
++    clang::SourceLocation Loc = source_.getExpansionLoc(D->getLocation());
+     if (Loc.isInvalid())
+     {
+-        Loc = D->getLocation();
++        Loc = source_.getExpansionLoc(D->getBeginLoc());
+     }
+     if (Loc.isValid())
+     {
+@@ -658,7 +658,8 @@
+             I,
+             Loc,
+             isDefinition(D),
+-            isDocumented(D));
++            isDocumented(D),
++            D->getLocation().isMacroID() ? D : nullptr);
+     }
+ }
+
+@@ -694,7 +695,8 @@
+     SourceInfo& I,
+     clang::SourceLocation const loc,
+     bool const definition,
+-    bool const documented)
++    bool const documented,
++    clang::Decl const* expansion)
+ {
+     auto presLoc = source_.getPresumedLoc(loc, false);
+     unsigned line = presLoc.getLine();
+@@ -711,6 +713,15 @@
+         line,
+         col,
+         documented);
++    if (expansion)
++    {
++        if (auto const* TD = llvm::dyn_cast<clang::FunctionTemplateDecl>(expansion))
++            expansion = TD->getTemplatedDecl();
++        if (auto const* FD = llvm::dyn_cast<clang::FunctionDecl>(expansion))
++            for (auto const* parameter : FD->parameters())
++                if (parameter->getIdentifier())
++                    Loc.MacroFormals.push_back(parameter->getNameAsString());
++    }
+     if (definition)
+     {
+         if (I.DefLoc)
+@@ -723,9 +734,9 @@
+     {
+         auto const existing = std::ranges::
+             find_if(I.Loc,
+-            [line, file](Location const& l)
++            [line, file, col](Location const& l)
+             {
+-                return l.LineNumber == line &&
++                return l.LineNumber == line && l.ColumnNumber == col &&
+                     l.FullPath == file->full_path;
+             });
+         if (existing != I.Loc.end())
+@@ -3988,10 +3999,10 @@
+ ASTVisitor::
+ findFileInfo(clang::Decl const* D)
+ {
+-    clang::SourceLocation Loc = D->getBeginLoc();
++    clang::SourceLocation Loc = source_.getExpansionLoc(D->getLocation());
+     if (Loc.isInvalid())
+     {
+-        Loc = D->getLocation();
++        Loc = source_.getExpansionLoc(D->getBeginLoc());
+     }
+     return findFileInfo(Loc);
+ }
+@@ -4219,6 +4230,9 @@
+     // Already populate the access specifier
+     clang::AccessSpecifier const access = getAccess(D);
+     I.Access = toAccessKind(access);
++    // C fields have no access specifier. Record tranches require one.
++    if (I.Access == AccessKind::None && llvm::isa<clang::FieldDecl>(D))
++        I.Access = AccessKind::Public;
+
+     return upsertResult<R>{std::ref(I), isNew};
+ }

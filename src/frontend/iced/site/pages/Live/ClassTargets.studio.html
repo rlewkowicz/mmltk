@@ -1,0 +1,18 @@
+<bindings>
+  page targets: LiveTargets
+  prop frame: Id
+  prop compact: Bool
+</bindings>
+<template>
+  <div class="site grid" class:grid--four={compact} class:grid--four-wide={!compact}>
+    <if test={targets.allowAll}>
+      <button class="action" id={id(frame, "all")} selected={targets.assigned == none}
+              on:press={targets.clear}>All classes</button>
+    </if>
+    <for each={targets} as="target" key={key(target.key.catalog, target.key.name.value)}>
+      <button class="action" id={id(frame, "class", target.key.catalog, target.key.name.value)}
+              selected={target.active} disabled={!targets.editable}
+              on:press={targets.choose(typed(LiveClassKey, target.key))}>{target.key.name.value}</button>
+    </for>
+  </div>
+</template>

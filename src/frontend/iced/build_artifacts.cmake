@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 4.4.3)
+
+# Ninja must notice missing, content-named products without guessing their
+# names at configure time. Record only the products of this successful build.
+if(DEFINED DIST)
+    file(GLOB_RECURSE artifacts LIST_DIRECTORIES false "${DIST}/*")
+    # The index is already an explicit byproduct of the stamp's own rule.
+    list(REMOVE_ITEM artifacts "${DIST}/index.html")
+else()
+    foreach(group IN ITEMS workspace widgets)
+        file(STRINGS "${STAMP}.${group}" records REGEX [=["executable":"[^"]+"]=])
+        if(NOT records)
+            message(FATAL_ERROR "Cargo reported no executable artifacts for ${group}")
+        endif()
+        foreach(record IN LISTS records)
+            string(JSON executable GET "${record}" executable)
+            if(NOT IS_EXECUTABLE "${executable}")
+                message(FATAL_ERROR "Missing Cargo executable: ${executable}")
+            endif()
+            list(APPEND artifacts "${executable}")
+        endforeach()
+    endforeach()
+endif()
+
+## Escape dollar signs, hashes and spaces in a dependency path and return it to the caller's scope.
+function(depfile_path path result)
+    string(REPLACE "$" "$$" path "${path}")
+    string(REPLACE "#" "\\#" path "${path}")
+    string(REPLACE " " "\\ " path "${path}")
+    set("${result}" "${path}" PARENT_SCOPE)
+endfunction()
+
+depfile_path("${STAMP}" output)
+set(rule "${output}:")
+foreach(artifact IN LISTS artifacts)
+    depfile_path("${artifact}" dependency)
+    string(APPEND rule " ${dependency}")
+endforeach()
+file(WRITE "${STAMP}.d" "${rule}\n")
+file(TOUCH "${STAMP}")

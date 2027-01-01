@@ -1,0 +1,20 @@
+<use component="Header" from="./Header.studio.html" />
+<bindings>
+  prop title: Text
+  prop minor: Bool
+  slot default
+</bindings>
+<template>
+  <div class="site panel-list" class:section--minor={minor}>
+    <Header>
+      <if test={minor}>
+        <h3 class="subheading">{title}</h3>
+        <else><h2 class="headline">{title}</h2></else>
+      </if>
+    </Header>
+    <slot />
+  </div>
+</template>
+<style>
+  .section--minor { gap: $control-gap; }
+</style>

@@ -1,0 +1,20 @@
+<use component="OperationProgress" from="../components/OperationProgress.studio.html" />
+<use component="Card" from="../components/Card.studio.html" />
+<bindings>
+  page data: ValidationInput
+  prop progress: Progress
+  derive frame = id("validate.card.inputs")
+</bindings>
+<template>
+  <Card symbol={Icon.Database} frame={frame} title="Validation dataset">
+    <div class="field-list">
+      <span class="field__hint">{data.trainingSplit ? "Training validation split" : "Dataset override"}</span>
+      <span class="field__hint selectable">{empty(data.path) ? "No dataset selected" : data.path}</span>
+      <if test={data.known}>
+        <button class="action" id={id("dialog", data.field)} disabled={!data.available}
+                on:press={data.browse(typed(U64, data.field))}>Choose dataset</button>
+      </if>
+      <OperationProgress frame={frame} report={progress} />
+    </div>
+  </Card>
+</template>

@@ -1,0 +1,3 @@
+$annotation-list-height: 196px;
+@export $annotation-list-height;
+.annotate-list { height: auto; max-height: $annotation-list-height; overflow-y: auto; }

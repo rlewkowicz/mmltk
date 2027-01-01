@@ -1,0 +1,18 @@
+<bindings>
+  prop waiting: Bool
+  slot default
+</bindings>
+<template>
+  <if test={waiting}>
+    <div class="site layer-stack">
+      <slot />
+      <div class="cover stack centered">
+        <div class="panel-list centered">
+          <img class="viewport-hint" src={Icon.Fit} alt="" />
+          <span class="muted message viewport-hint">Waiting for a completed native frame</span>
+        </div>
+      </div>
+    </div>
+    <else><slot /></else>
+  </if>
+</template>

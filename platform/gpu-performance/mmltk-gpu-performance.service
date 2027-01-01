@@ -1,0 +1,20 @@
+[Unit]
+Description=GPU power ceilings and dynamic clocks
+Wants=nvidia-persistenced.service
+After=systemd-modules-load.service nvidia-persistenced.service
+Before=display-manager.service
+ConditionPathExists=/usr/bin/nvidia-smi
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/nvidia-modprobe -u
+ExecStart=/usr/local/sbin/mmltk-gpu-performance apply --clock-policy dynamic
+ExecReload=/usr/local/sbin/mmltk-gpu-performance apply --clock-policy dynamic
+ExecStop=/usr/local/sbin/mmltk-gpu-performance reset
+StateDirectory=mmltk-gpu-performance
+TimeoutStartSec=120
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

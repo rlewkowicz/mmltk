@@ -1,0 +1,36 @@
+<bindings>
+  global data: DiagnosticFacts
+  state retained expanded: Bool = false
+</bindings>
+<controller>
+  action toggled() { expanded = !expanded }
+</controller>
+<template>
+  <div class="site stack wide card-content" id="diagnostics.summary">
+    <div id="diagnostics.content" reveal={expanded} animate-resize={false}>
+      <div class="control-list diagnostics__content">
+        <div class="section-row">
+          <span font-size={data.fonts.secondary}>Transport</span>
+          <span class="selectable" font-size={data.fonts.monospace}>{data.connection}</span>
+        </div>
+        <div class="section-row">
+          <span font-size={data.fonts.secondary}>Pending intents</span>
+          <span class="selectable" font-size={data.fonts.monospace}>{data.pending}</span>
+        </div>
+        <div class="section-row">
+          <span font-size={data.fonts.secondary}>Presentation</span>
+          <if let="state" value={data.presentation}>
+            <span class="selectable" font-size={data.fonts.monospace}>{debug(state.selected.kind)} · selection revision {state.revision}</span>
+            <else><span class="selectable" font-size={data.fonts.monospace}>not installed</span></else>
+          </if>
+        </div>
+      </div>
+    </div>
+    <button class="action" id="diagnostics.toggle" focusable={false} on:press={toggled()}>
+      {expanded ? "Hide diagnostics" : "Show diagnostics"}
+    </button>
+  </div>
+</template>
+<style>
+  .diagnostics__content { padding-bottom: 6px; }
+</style>

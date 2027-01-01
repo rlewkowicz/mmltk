@@ -1,0 +1,12 @@
+<bindings>
+  slot image
+  slot playback?
+  slot products
+</bindings>
+<template>
+  <div class="site stack">
+    <slot name="image" />
+    <slot name="playback" />
+    <div class="card-content"><slot name="products" /></div>
+  </div>
+</template>

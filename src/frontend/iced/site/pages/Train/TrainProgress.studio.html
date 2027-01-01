@@ -1,0 +1,50 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<bindings>
+  page report: TrainProgress
+  derive evaluation = match report.purpose {
+    EvaluationPurpose.SelectionValidation => "Evaluating selection candidate",
+    EvaluationPurpose.FinalTest => "Testing selected output",
+    EvaluationPurpose.ScheduledValidation => "Validating",
+    none => "Validating"
+  }
+  derive phase = match report.phase {
+    TrainingPhase.Starting => "Preparing",
+    TrainingPhase.Train => "Training",
+    TrainingPhase.Validate => evaluation,
+    TrainingPhase.EpochComplete => "Epoch complete",
+    TrainingPhase.Completed => "Finishing",
+    TrainingPhase.Error => "Training failed",
+    TrainingPhase.Cancelled => "Cancelled",
+    TrainingPhase.Merge => "Averaging models",
+    none => empty(report.stage) ? "Preparing training" : report.stage
+  }
+</bindings>
+<template>
+  <Card symbol={Icon.Timing} frame="train.card.progress" title="Training progress">
+    <div class="field-list">
+      <if test={report.failed}><span>Training failed: {report.detail}</span></if>
+      <if test={!report.failed}>
+        <span>{report.stopping ? "Stopping" : phase}{report.epoch > 0 ? " · Epoch " + debug(report.epoch) + " / " + debug(report.totalEpochs) : ""}</span>
+      </if>
+      <for each={report.measurement} as="sample" key={sample.validating}>
+        <if test={sample.validating}><span>{sample.source}</span></if>
+        <if test={sample.fraction != none}>
+          <span>{sample.progress.completedimages} / {sample.progress.totalimages} images · {fixed((sample.fraction ?? 0.0) * 100.0, 1)}%</span>
+          <progress class="control wide progress-bar" id="train.progress.bar" value={sample.fraction ?? 0.0} />
+        </if>
+        <if test={sample.fraction == none}>
+          <span>{sample.progress.completedimages} images · image total unavailable</span>
+        </if>
+        <span>Elapsed {sample.elapsed}{sample.validating && sample.fraction == none ? "" :
+          " · " + (sample.validating ? (sample.test ? "Test" : "Validation") : "Epoch") +
+          " ETA " + (empty(sample.eta) ? "Unavailable" : sample.eta)}</span>
+        <if test={!sample.observed}><span>Warming up</span></if>
+        <if test={sample.observed && !sample.measured}><span>Rate unavailable</span></if>
+        <if test={sample.measured}><span>{fixed(sample.progress.imagespersecond, 1)} images/sec</span></if>
+        <if test={!sample.validating && sample.observed}>
+          <span>Classification {sample.classLoss == none ? "Unavailable" : fixed(sample.classLoss ?? 0.0, 4)} · Box {sample.boxLoss == none ? "Unavailable" : fixed(sample.boxLoss ?? 0.0, 4)} · Total {sample.totalLoss == none ? "Unavailable" : fixed(sample.totalLoss ?? 0.0, 4)}</span>
+        </if>
+      </for>
+    </div>
+  </Card>
+</template>

@@ -1,0 +1,15 @@
+[Unit]
+Description=Configured NVIDIA GPU cooling
+After=systemd-modules-load.service mmltk-gpu-performance.service
+Before=display-manager.service
+ConditionPathExists=/etc/mmltk-gpu-fans
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/mmltk-gpu-fans
+ExecStart=/usr/local/sbin/mmltk-gpu-fans --uuid ${GPU_UUID} --pci ${GPU_PCI} --percent ${FAN_PERCENT}
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

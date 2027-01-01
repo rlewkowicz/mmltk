@@ -1,0 +1,27 @@
+# The docs container replays the original GCC commands, then MrDocs reads their
+# compiler observations alongside its Clang C and CUDA translation units.
+source-root: ..
+input: [../src, ../tools]
+file-patterns: ["*.h", "*.hpp", "*.c", "*.cpp", "*.inc", "*.cu", "*.cuh"]
+compilation-database: ../build/docs/native/compile_commands.json
+output: ../build/docs/native/corpus.json
+generator: json
+generator-options:
+  json:
+    gcc-observations: /workspace/build/docs/native/gcc.tsv
+extract-all: true
+extract-all-macros: true
+extract-private: true
+extract-private-virtual: true
+extract-private-bases: true
+extract-static: true
+extract-local-classes: true
+extract-anonymous-namespaces: true
+inherit-base-members: never
+auto-function-metadata: false
+auto-function-objects: false
+overloads: false
+ignore-map-errors: false
+ignore-failures: false
+use-system-stdlib: true
+use-system-libc: true

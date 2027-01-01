@@ -1,0 +1,5 @@
+@container (min-width: 396px) { .sliders { grid-template-columns: 1fr 1fr; } }
+
+/* Three 84px channel editors with the same gutters in both color panels. */
+.grid--channels { grid-template-columns: 1fr 1fr 1fr; gap: $field-gap; min-width: 0; max-width: 260px; }
+.channel { min-width: 0; }

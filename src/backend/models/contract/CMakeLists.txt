@@ -1,0 +1,4 @@
+include(MmltkComponent)
+mmltk_add_static_component(mmltk::backend::models::contract)
+mmltk_register_headers(mmltk_backend_models_contract PUBLIC capabilities.h)
+set_target_properties(mmltk_backend_models_contract PROPERTIES LINKER_LANGUAGE CXX)

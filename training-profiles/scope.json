@@ -1,0 +1,10 @@
+{
+  "label": "Scope",
+  "preset_name": "rf-detr-seg-medium",
+  "crop_size": 350,
+  "classes": [
+    "person",
+    "scope"
+  ],
+  "legacy_id": 2
+}

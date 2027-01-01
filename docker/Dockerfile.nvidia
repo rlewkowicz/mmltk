@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+
+ARG MMLTK_NVIDIA_DONOR_IMAGE
+FROM mmltk_gcc16 AS gcc16
+FROM ${MMLTK_NVIDIA_DONOR_IMAGE} AS nccl
+COPY --link --from=gcc16 /opt/gcc-16.2 /opt/gcc-16.2
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git libvulkan-dev libgmp10 libmpc3 libmpfr6 make patch
+COPY docker/patches/gcc16-nvcc-string-substr.patch /tmp/gcc16-nvcc-string-substr.patch
+RUN patch --batch --fuzz=0 -d /opt/gcc-16.2/include/c++/16.2.0 -p1 \
+    </tmp/gcc16-nvcc-string-substr.patch
+ENV PATH=/opt/gcc-16.2/bin:${PATH} LD_LIBRARY_PATH=/opt/gcc-16.2/lib64:${LD_LIBRARY_PATH} \
+    NVCC_PREPEND_FLAGS=-allow-unsupported-compiler
+COPY platform/gpu-dma/ /nccl-input/
+RUN python3 -I /nccl-input/nccl_source.py
+
+FROM ${MMLTK_NVIDIA_DONOR_IMAGE} AS donor
+COPY --from=nccl /opt/mmltk-nccl/ /opt/mmltk-nccl/
+COPY platform/gpu-dma/licenses/ /mmltk-extraction/licenses/
+ARG MMLTK_NVIDIA_DONOR_IMAGE
+COPY platform/gpu-dma/sources.lock.json /mmltk-extraction/
+COPY docker/nvidia-payload.json docker/materialize_nvidia_payload.py docker/nvidia_payload.py /mmltk-extraction/
+RUN python3 /mmltk-extraction/materialize_nvidia_payload.py \
+    --manifest /mmltk-extraction/nvidia-payload.json --output /mmltk-payload \
+    --donor "${MMLTK_NVIDIA_DONOR_IMAGE}" \
+    && for mode in development runtime; do \
+        sha256sum /mmltk-extraction/nvidia-payload.json | cut -d' ' -f1 >"/mmltk-payload/${mode}/usr/share/mmltk/nvidia-selection.sha256"; \
+       done
+
+FROM scratch AS payload
+COPY --from=donor /mmltk-payload/ /
+ARG MMLTK_IMAGE_FINGERPRINT=unlabeled
+ARG MMLTK_NVIDIA_DONOR_IMAGE
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}" \
+      com.mmltk.nvidia-donor="${MMLTK_NVIDIA_DONOR_IMAGE}" \
+      com.mmltk.payload-mode="extraction"

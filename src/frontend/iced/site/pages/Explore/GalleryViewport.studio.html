@@ -1,0 +1,21 @@
+<bindings>
+  prop outcome: ExploreViewportOutcome
+  prop capacity: U32
+  slot default
+  slot fixed?
+</bindings>
+<template>
+  <div class="site layer-stack shell-base">
+    <div class="fill"><slot name="fixed" /></div>
+    <div class="cover"><slot /></div>
+    <if test={outcome != ExploreViewportOutcome.Ready}>
+      <div class="cover stack centered workspace-notice" id="explore.gallery.capacity">
+        <span class="message">{match outcome {
+          ExploreViewportOutcome.Ready => "",
+          ExploreViewportOutcome.VisibleCapacityExceeded => "This viewport exceeds the " + capacity + "-tile capacity. Reduce columns or viewport height.",
+          ExploreViewportOutcome.AtlasExtentExceeded => "This viewport exceeds the native atlas dimensions. Reduce columns or viewport height."
+        }}</span>
+      </div>
+    </if>
+  </div>
+</template>

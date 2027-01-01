@@ -1,0 +1,23 @@
+<bindings>
+  prop ready: Usize
+  prop total: Usize
+  prop fraction: F32
+</bindings>
+<template>
+  <div class="site layer-stack readiness">
+    <div class="flex-row label">
+      <span class="caption" id="explore.gallery.ready">{ready}/{total} ready</span>
+    </div>
+    <div class="cover flex-row align-center bar">
+      <progress class="control track" id="explore.gallery.progress" value={fraction} />
+    </div>
+  </div>
+</template>
+<style>
+  .readiness, .label { width: auto; }
+  /* Reserve the 48px track and 5px gap before fitting the caption. */
+  .label { padding-right: 53px; }
+  .caption { user-select: text; width: auto; min-width: 0; font-size: $secondary-size; }
+  .bar { justify-content: end; }
+  .track { width: 48px; min-width: 0; height: 5px; }
+</style>

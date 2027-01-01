@@ -1,0 +1,19 @@
+{
+  "label": "HUD",
+  "preset_name": "rf-detr-seg-nano",
+  "crop_size": 100,
+  "classes": [
+    "person",
+    "ret0",
+    "ret1",
+    "ret2",
+    "ret3",
+    "ret4",
+    "nametag_friendly",
+    "nametag_enemy",
+    "friendly_marker",
+    "enemy_marker",
+    "health_bar"
+  ],
+  "legacy_id": 3
+}

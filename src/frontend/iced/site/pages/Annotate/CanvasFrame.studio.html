@@ -1,0 +1,13 @@
+<bindings>
+  prop surface: Id
+  prop visual: Id
+  slot default
+</bindings>
+<template>
+  <div class="site fill canvas" id={surface}>
+    <div class="fill" id={visual}><slot /></div>
+  </div>
+</template>
+<style>
+  .canvas { background: workspace; }
+</style>

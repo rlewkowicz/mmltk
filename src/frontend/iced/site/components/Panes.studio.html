@@ -1,0 +1,59 @@
+<bindings>
+  prop layout: PaneLayout
+  prop caption: Text
+  prop summary: Text
+  prop page: FeatureId
+  slot setup
+  slot content
+  slot primary
+  state open: Bool = false
+  derive trigger = id("workspace.setup.toggle")
+  derive panel = id("workspace.setup.drawer")
+</bindings>
+<controller>
+  action toggle() { open = !open }
+  action dismiss() { open = false }
+</controller>
+<template>
+  <div class="site fill" layout="workspace" return-focus={trigger} on:escape={layout.drawer && open ? dismiss() : none}>
+    <div slot="context" class="context">
+      <if test={layout.command || layout.drawer}>
+        <div class="panel-row align-center">
+          <if test={layout.drawer}>
+            <button class="action disclosure" id={trigger} selected={open} on:press={toggle()}>
+              <img src={Icon.Settings} alt="" /><span>Setup</span>
+            </button>
+          </if>
+          <h2 class="workspace-title context__title">{caption}</h2>
+          <if test={summary != ""}>
+            <div class="control-row align-center context__summary" title={summary}>
+              <img src={Icon.Route(page)} alt="" />
+              <span class="truncate">{basename(summary)}</span>
+            </div>
+          </if>
+        </div>
+      </if>
+    </div>
+    <div slot="setup" class="grow setup-region" width={layout.setup} hidden={layout.drawer && !open}>
+      <div id={panel} class="fill stack drawer">
+        <if test={layout.drawer}>
+          <div class="workspace-toolbar wide">
+            <h2 class="headline grow">Setup</h2>
+            <button class="action quiet" id="workspace.setup.close" on:press={dismiss()}>Close</button>
+          </div>
+        </if>
+        <div class="grow wide setup-region"><slot name="setup" /></div>
+      </div>
+    </div>
+    <div slot="content" class="grow tall" suspend={layout.drawer && open}><slot name="content" /></div>
+    <div slot="primary" class="footer stack" class:command-action={layout.command}><slot name="primary" /></div>
+  </div>
+</template>
+<style>
+  .command-action { align-items: end; }
+  .context { width: auto; }
+  .context__summary { max-width: 300px; color: secondary; }
+  .context__title { white-space: nowrap; }
+  .setup-region { min-height: 0; }
+  .drawer { background: sidebar; }
+</style>

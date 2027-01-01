@@ -1,0 +1,60 @@
+<use component="LabeledField" from="../../components/LabeledField.studio.html" />
+<use component="NumberField" from="../../components/NumberField.studio.html" />
+<bindings>
+  page train: TrainingForm
+  input settings: TrainDraft
+  prop locked: Bool
+  derive countsLabel = "Images per worker"
+  derive capsLabel = "Maximum images per worker"
+</bindings>
+<template>
+  <div class="site control-list">
+    <div class="grid segments grid--trio">
+      <for each={train.modes} as="mode" key={mode.kind}>
+        <button class="action quiet segment" id={id("train.mode", debug(mode.kind))} selected={mode.active} disabled={locked}
+                on:press={train.mode(typed(TrainLaneMode, mode.kind))}>
+          {match mode.kind {
+            TrainLaneMode.SharedGradients => "Shared gradients",
+            TrainLaneMode.Independent => "Independent models",
+            TrainLaneMode.PeriodicAveraging => "Periodic averaging"
+          }}
+        </button>
+      </for>
+    </div>
+    <input type="checkbox" id="train.batch.automatic" label="Allow measured redistribution from the starting counts"
+           bind={settings.workflows.train.request.automatic_batches} disabled={locked} cadence="debounced" class="control" />
+    <span class="field__hint">Enter comma-separated values in rank order. Counts must add up to the global batch. Clear both fields for equal shares without caps.</span>
+    <div class="grid grid--fields workers">
+      <LabeledField label={countsLabel}>
+        <input type="text" id="train.batch.counts" placeholder={countsLabel} value={train.counts}
+               disabled={locked} on:change={train.countsChanged($event)} class="control field-text" />
+      </LabeledField>
+      <LabeledField label={capsLabel}>
+        <input type="text" id="train.batch.caps" placeholder={capsLabel} value={train.caps}
+               disabled={locked} on:change={train.capsChanged($event)} class="control field-text" />
+      </LabeledField>
+    </div>
+    <button class="action compact-action" id="train.batch.apply" focusable={false}
+            on:press={train.applyWorkers}>Apply counts and caps</button>
+    <div class="grid grid--fields workers" id="train.batch.prefetch">
+      <NumberField label="Prefetch factor" value={settings.workflows.train.request.prefetch_factor} disabled={locked} />
+      <span class="field__hint">Buffer up to this many batches per loader. Higher values can use more memory. Resume restores the saved value.</span>
+    </div>
+    <if test={train.localExchange}>
+      <input type="checkbox" id="train.batch.alternate" disabled={locked}
+             label="Alternate per-GPU and global BatchNorm by epoch (experimental)"
+             checked={train.request.normalization == TrainingNormalization.AlternateCardGlobal}
+             on:change={train.alternate($event)} class="control" />
+    </if>
+    <if let="facts" value={train.admitted}>
+      <span class="field__hint">Admitted images per worker {debug(facts.rankbatches)} · Per GPU {debug(facts.cardbatches)} · Active BatchNorm layers {facts.activebatchnorm} · {debug(facts.normalization)}</span>
+      <for each={facts.workerplan} as="worker" key={worker.rank}>
+        <span class="field__hint">Rank {worker.rank} of {worker.worldsize} · GPU {worker.deviceid} · local rank {worker.localrank} · NUMA {worker.numanode} · CPUs {worker.cpuaffinity} · loader workers {worker.workerbudget}{"\n"}{worker.gpuuuid}</span>
+      </for>
+    </if>
+  </div>
+</template>
+<style>
+  /* Allow 202px for each worker placeholder and its padding. */
+  @container (min-width: 410px) { .workers { grid-template-columns: 1fr 1fr; } }
+</style>

@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101214">
+<title>MMLTK · Phone camera</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:36rem;background:#101214;color:#f8f9fa;font:16px system-ui;
+padding:max(18px,env(safe-area-inset-top)) 18px max(18px,env(safe-area-inset-bottom))}
+header,section{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:18px;letter-spacing:-.4px}
+small,label,output{color:#bac3cd;font-size:14px}
+video{display:block;width:100%;height:48svh;object-fit:contain;background:#050607;border-radius:12px;margin:12px 0}
+output{display:block;min-height:3em;line-height:1.4}
+label{display:block;flex:1}
+select,input,button{display:block;font:inherit;font-size:16px;color:inherit;width:100%;border-radius:10px;
+border:1px solid #3d454d;background:#20252a;padding:12px;margin:6px 0 12px}
+button{background:#9fe8cc;color:#07271e;font-weight:650;border:0;min-height:50px}
+a{display:block;text-align:center;color:#bac3cd;font-size:14px;padding:8px}
+button.active{background:#ffb5aa;color:#400f09}
+[hidden]{display:none}
+@media(orientation:landscape) and (max-height:520px){
+body{max-width:none;display:grid;grid-template-columns:1fr 43%;gap:0 16px}
+video{height:86svh;grid-row:1/7;margin:0}header{display:none}}
+</style>
+<header><h1>Phone camera</h1><small>MMLTK Live</small></header>
+<video id="preview" muted playsinline autoplay></video>
+<output id="status" aria-live="polite">Ready to connect. Keep this page open while streaming.</output>
+<label id="pair">Pairing code<input id="code" type="text" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="8 digits from Live"></label>
+<section>
+<label>Camera<select id="camera"><option value="environment">Rear</option><option value="user">Front</option></select></label>
+<label>Quality<select id="quality"><option value="auto">Auto</option></select></label>
+</section>
+<button id="toggle">Start camera</button>
+<a href="/ca.cer">Download public certificate</a>
+<script>
+'use strict';
+/// Find a camera page element by its document ID.
+const el = id => document.getElementById(id);
+/// Local video element displaying the active uncropped camera stream.
+const preview = el('preview');
+/// Status area for setup failures, connection state and live transmission measurements.
+const statusText = el('status');
+/// Facing-mode selector used when opening the phone camera.
+const camera = el('camera');
+/// Selector for automatic or explicit image size and frame rate.
+const quality = el('quality');
+/// Control that starts or stops the current camera session.
+const toggle = el('toggle');
+/// Input for the eight-digit code supplied by Live.
+const code = el('code');
+/// Requested landscape width, height and frames per second for each quality choice.
+const modes = [[1280,720,60],[1920,1080,60],[1280,720,30],[1920,1080,30],[3840,2160,30],[3840,2160,60]];
+for (const [i,[w,h,f]] of modes.entries()) quality.add(new Option((h===2160?'4K':h+'p')+' · '+f+' fps',i));
+if (/^#\d{8}$/.test(location.hash)) {
+  code.value=location.hash.slice(1);
+  el('pair').hidden=true;
+}
+/// Current capture session used to reject stale asynchronous work.
+let active;
+/// Last camera choices, session identity and resume preference recovered for this tab.
+let saved={};
+try {saved=JSON.parse(sessionStorage.getItem('live-camera'))||{};} catch {}
+/// Remember camera settings and resume intent, tolerating unavailable session storage.
+function remember(resume) {
+  saved={id:active?.id||saved.id,camera:camera.value,quality:quality.value,resume};
+  try {sessionStorage.setItem('live-camera',JSON.stringify(saved));} catch {}
+}
+/// Stop every media track belonging to an optional camera stream.
+function stopTracks(stream) {
+  stream?.getTracks().forEach(track=>track.stop());
+}
+/// Close a peer connection and release any associated crop track.
+function retire(peer) {
+  peer?.pc.close();
+  peer?.crop?.stop();
+}
+/// Require both the active session and its installed peer to match the callback owner.
+function currentPeer(session,peer) {
+  return active===session && !!peer && session.peer===peer;
+}
+/// Detect a portrait-to-landscape or landscape-to-portrait change since the requested view.
+function orientationChanged(view) {
+  return (preview.videoWidth<preview.videoHeight)!==(view[0]<view[1]);
+}
+/// Install a negotiated peer, reset reporting and retire the previous connection.
+function setPeer(session,peer) {
+  const previous=session.peer;
+  session.peer=peer;
+  if(peer) {
+    remember(true);
+    session.started=performance.now();
+    session.last=null;
+  }
+  retire(previous);
+}
+/// Claim the matching pending offer once and cancel its timeout.
+function takeOffer(session,offer) {
+  if(!offer || session.pending!==offer)return;
+  session.pending=null;
+  clearTimeout(offer.deadline);
+  const peer=offer.peer;
+  offer.peer=null;
+  return peer;
+}
+/// Abort pending negotiation, stop capture and reset controls, preserving resume intent only for a
+/// pause.
+function stop(message='Camera stopped.',pause=false) {
+  if(!pause)remember(false);
+  const old=active;
+  active=null;
+  if(old) {
+    old.pending?.abort.abort();
+    clearInterval(old.timer);
+    clearTimeout(old.retry);
+    retire(takeOffer(old,old.pending));
+    setPeer(old,null);
+  }
+  preview.onresize=null;
+  stopTracks(old?.stream);
+  preview.srcObject=null;
+  toggle.textContent='Start camera';
+  toggle.className='';
+  quality.disabled=camera.disabled=code.disabled=false;
+  statusText.textContent=message;
+}
+/// Try eligible camera constraints in the current orientation and reject unavailable explicit
+/// modes.
+async function configure(track,session) {
+  const caps=track.getCapabilities?.() || {};
+  for (const [i,[w,h,f]] of modes.entries()) {
+    quality.options[i+1].disabled=(caps.frameRate?.max < f-0.1 ||
+      Math.max(caps.width?.max,caps.height?.max)<w);
+  }
+  const settings=track.getSettings();
+  const portrait=settings.height>settings.width;
+  const auto=quality.value==='auto';
+  for(const index of auto?[0,1,2,3]:[Number(quality.value)]) {
+    if (active!==session) return;
+    const [w,h,f]=modes[index];
+    const option=quality.options[index+1];
+    if (option.disabled) continue;
+    try {
+      await track.applyConstraints({width:{exact:portrait?h:w},height:{exact:portrait?w:h},frameRate:{min:f-0.1,ideal:f,max:f}});
+      return;
+    } catch (e) {
+      if (e.name!=='OverconstrainedError') throw e;
+      option.disabled=true;
+    }
+  }
+  if (!auto) throw Error('This camera cannot use that mode. Choose Auto or another quality.');
+}
+/// Keeps the camera open and draws the requested crop to an even-sized canvas track at the
+/// requested frame rate without reading pixels back.
+function cropTrack([sw,sh,x,y,w,h],fps) {
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(2,w+(w%2));
+  canvas.height=Math.max(2,h+(h%2));
+  const ctx=canvas.getContext('2d',{alpha:false});
+  if (!ctx || !canvas.captureStream) throw Error('This browser cannot send a cropped camera.');
+  /// Scale the requested source rectangle from preview coordinates into the output canvas.
+  const draw=()=>ctx.drawImage(preview,x*preview.videoWidth/sw,y*preview.videoHeight/sh,
+    w*preview.videoWidth/sw,h*preview.videoHeight/sh,0,0,canvas.width,canvas.height);
+  const track=canvas.captureStream(fps).getVideoTracks()[0];
+  let ticket;
+  /// Draw a crop and schedule the next video-frame callback or animation frame.
+  function next() {
+    draw();
+    ticket=preview.requestVideoFrameCallback?preview.requestVideoFrameCallback(next):requestAnimationFrame(next);
+  }
+  try {next();}
+  catch (error) {track.stop();throw error;}
+  /// Cancel the scheduled crop update and release the canvas track.
+  return {track,stop(){
+    if(preview.cancelVideoFrameCallback)preview.cancelVideoFrameCallback(ticket);
+    else cancelAnimationFrame(ticket);
+    track.stop();
+  }};
+}
+
+/// Retry a remembered session with increasing delays capped at five seconds, stopping on permanent
+/// failure.
+function reconnect(session,error) {
+  if(active!==session || session.retry)return;
+  if(error?.permanent || !saved.id) {
+    stop(error?.message||'Connection lost. Tap Start to try again.');
+    return;
+  }
+  setPeer(session,null);
+  session.delay=Math.min(5000,(session.delay||350)*2);
+  statusText.textContent='Reconnecting to Live…';
+  session.retry=setTimeout(()=>{
+    session.retry=null;
+    return submit(session,null);
+  },session.delay);
+}
+
+/// Submit an offer for the requested view and route negotiation failure to reconnect handling.
+function submit(session,selection) {
+  return connect(session,selection).catch(error=>reconnect(session,error));
+}
+/// Negotiates one immutable source rectangle per offer and replaces the active camera or crop peer
+/// only after accepting the answer.
+async function connect(session,selection) {
+  if(active!==session || session.pending)return;
+  const settings=session.camera.getSettings();
+  const fps=Math.min(60, Math.round(settings.frameRate||30));
+  const view=selection?.[4]?selection:[preview.videoWidth||settings.width,preview.videoHeight||settings.height,0,0,0,0];
+  const [sw,sh,x,y,w,h]=view;
+  if(view.length!==6 || !view.every(n=>Number.isSafeInteger(n)&&n>=0) ||
+     !sw || !sh || x+w>sw || y+h>sh || !!w!==!!h)return;
+  // Each offer owns one immutable source rectangle. This also supports
+  // same-size pans without guessing when an encoder has changed content.
+  const pc=new RTCPeerConnection({iceServers:[]});
+  const peer={pc};
+  const offer=session.pending={peer,abort:new AbortController()};
+  /// Check that the asynchronous result still belongs to the pending offer of the active session.
+  const current=()=>active===session && session.pending===offer;
+  offer.deadline=setTimeout(()=>offer.abort.abort(),8000);
+  const pixels=(w||sw)*(h||sh);
+  const encoding={maxFramerate:fps,maxBitrate:Math.round(Math.max(180000,Math.min(18000000,pixels*fps*0.075)))};
+  try {
+    if (w) {
+      try { peer.crop=cropTrack(view,fps); }
+      catch (e) { throw Object.assign(Error(e.message),{permanent:true}); }
+    }
+    const outbound=peer.crop?.track||session.camera;
+    if('contentHint' in outbound)outbound.contentHint='motion';
+    const sender=pc.addTransceiver(outbound,{direction:'sendonly',streams:[session.stream],sendEncodings:[encoding]}).sender;
+    const control=pc.createDataChannel('live-crop');
+    /// Request a new camera view only for the installed peer and a compatible crop orientation.
+    control.onmessage=event=>{
+      if(!currentPeer(session,peer))return;
+      const requested=JSON.parse(event.data);
+      if(requested[4] && orientationChanged(requested))return;
+      return submit(session,requested);
+    };
+    /// Retry lost connections outside negotiation and reset the delay on successful connection.
+    pc.onconnectionstatechange=()=>{
+      if(!currentPeer(session,peer) || session.pending)return;
+      if(['failed','disconnected','closed'].includes(pc.connectionState))reconnect(session);
+      if(pc.connectionState==='connected')session.delay=0;
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    if (!current())return;
+    const result=await fetch('/phone/offer',{method:'POST',signal:offer.abort.signal,
+      headers:{'Content-Type':'application/sdp','X-Pairing-Code':code.value,
+        'X-Camera-Fps':String(fps),'X-Camera-View':view.join(','),'X-Phone-Session':session.id},
+      body:pc.localDescription.sdp});
+    if (!current())return;
+    if (!result.ok) {
+      if(result.status===403) {
+        el('pair').hidden=false;
+        code.value='';
+        saved={};
+        session.id=null;
+      }
+      throw Object.assign(Error(await result.text()),{permanent:[400,403,422].includes(result.status)});
+    }
+    const sdp=await result.text();
+    if (!current())return;
+    await pc.setRemoteDescription({type:'answer',sdp});
+    if (!current())return;
+    setPeer(session,takeOffer(session,offer));
+    /// Return to full-frame capture when an active crop no longer matches the preview orientation.
+    preview.onresize=()=>{
+      if (currentPeer(session,peer) && peer.crop && preview.videoWidth && orientationChanged(view))
+        return submit(session,null);
+    };
+    const params=sender.getParameters();
+    if (params.encodings?.length) {
+      Object.assign(params.encodings[0],encoding);
+      params.degradationPreference='maintain-framerate';
+      await sender.setParameters(params).catch(()=>{});
+    }
+  } finally {
+    retire(takeOffer(session,offer));
+  }
+}
+
+/// Update camera rate, sent frame rate and megabits per second from successive samples and retry
+/// stalled connections.
+async function report(session) {
+  const peer=session.peer;
+  if (!currentPeer(session,peer) || session.pending || session.reporting)return;
+  const {pc}=peer;
+  if (pc.connectionState!=='connected') {
+    if (performance.now()-session.started>12000)reconnect(session);
+    return;
+  }
+  session.reporting=true;
+  const stats=await pc.getStats().catch(()=>null);
+  session.reporting=false;
+  if(!currentPeer(session,peer))return;
+  stats?.forEach(s=>{
+    if(s.type!=='outbound-rtp'||s.framesSent==null)return;
+    const last=session.last;
+    const frames=preview.getVideoPlaybackQuality?.().totalVideoFrames;
+    session.last={sent:s.framesSent,bytes:s.bytesSent,time:s.timestamp,frames};
+    const seconds=(s.timestamp-last?.time)/1000;
+    const fps=(s.framesSent-last?.sent)/seconds;
+    const input=(frames-last?.frames)/seconds;
+    const mbps=8*(s.bytesSent-last?.bytes)/seconds/1e6;
+    const reason=s.qualityLimitationReason;
+    statusText.textContent='Live · '+(s.frameWidth||preview.videoWidth)+' × '+(s.frameHeight||preview.videoHeight)
+      +(Number.isFinite(input)?' · Camera '+Math.round(input)+' fps':'')
+      +(Number.isFinite(fps)?' · Sent '+Math.round(fps)+' fps':'')
+      +(Number.isFinite(mbps)?' · '+mbps.toFixed(2)+' Mbps':'')
+      +(reason&&reason!=='none'?' · Limited by '+reason:'');
+  });
+}
+
+/// Validate pairing and browser support, open the selected camera without audio and begin
+/// signaling.
+async function start() {
+  if (!saved.id && !/^\d{8}$/.test(code.value)) {
+    el('pair').hidden=false;
+    statusText.textContent='Enter the eight-digit code shown in Live.';
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
+    statusText.textContent='Open the HTTPS link in Safari and check certificate trust.';
+    return;
+  }
+  const session=active={};
+  toggle.textContent='Stop camera';
+  toggle.className='active';
+  quality.disabled=camera.disabled=code.disabled=true;
+  statusText.textContent='Opening camera…';
+  try {
+    const stream=await navigator.mediaDevices.getUserMedia({
+      audio:false,video:{facingMode:{ideal:camera.value},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:60,max:60}}
+    });
+    if (active!==session) {stopTracks(stream);return;}
+    session.stream=stream;
+    const track=stream.getVideoTracks()[0];
+    /// Stop an interrupted active track while preserving resume intent if the page is hidden.
+    track.onended=()=>{if(active===session)stop('Camera interrupted. Tap Start to reconnect.',document.hidden);};
+    await configure(track,session);
+    if (active!==session) return;
+    preview.srcObject=stream;
+    await preview.play();
+    if (active!==session) return;
+    session.camera=track;
+    session.id=saved.id||crypto.randomUUID().replaceAll('-','');
+    statusText.textContent='Connecting to Live…';
+    await submit(session,null);
+    if(active===session)session.timer=setInterval(()=>report(session),1000);
+  } catch(e) {
+    if(active===session)stop(e.name==='NotAllowedError'?'Allow camera access in Safari, then try again.':e.message);
+  }
+}
+/// Start camera acquisition or shut down the current session on a tap.
+toggle.onclick=()=>active?stop():start();
+/// Reenable all quality options for capability checks on the newly selected camera.
+camera.onchange=()=>{for(const option of quality.options)option.disabled=false;};
+/// Stop an active camera while allowing a later page resume.
+function pause() {
+  if(active)stop('Camera paused.',true);
+}
+/// Restore saved choices and reopen a paused camera when the page is visible and idle.
+function resume() {
+  if(document.hidden || active || !saved.resume)return;
+  camera.value=saved.camera;
+  quality.value=saved.quality;
+  return start();
+}
+addEventListener('pagehide',pause);
+addEventListener('pageshow',resume);
+document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());
+</script>
+</html>

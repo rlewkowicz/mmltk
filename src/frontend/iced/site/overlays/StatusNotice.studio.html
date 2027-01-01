@@ -1,0 +1,44 @@
+<use style="./status.scss" />
+<use component="Header" from="../components/Header.studio.html" />
+<bindings>
+  prop heading: NoticeHeading
+  prop copy: Interaction
+  prop dismiss: Interaction
+  slot detail
+</bindings>
+<menu>
+  <button command="Copy">Copy</button>
+  <button command="SelectAll">Select All</button>
+</menu>
+<template>
+  <div class="site panel-list wide notice" id={id("status", heading.id, "notice")}>
+    <Header>
+      <div class="flex-row align-center wrap header">
+        <div class="panel-row align-center wrap">
+          <span class="title">{heading.title}</span>
+          <span class="severity" class:warning={heading.warning}>{heading.severity}</span>
+          <span class="source">{heading.source}</span>
+        </div>
+        <div class="control-row wrap">
+          <button class="action copy" interaction={copy}>
+            {heading.copy}
+          </button>
+          <button class="action dismiss" interaction={dismiss}>
+            Dismiss
+          </button>
+        </div>
+      </div>
+    </Header>
+    <slot name="detail" />
+  </div>
+</template>
+<style>
+  .notice { padding: 10px; background: card; }
+  .header { gap: 12px; row-gap: 8px; }
+  .title { font-size: 18px; }
+  .severity { font-size: $notice-text-size; color: danger; }
+  .warning { color: warning; }
+  .source { font-size: $notice-text-size; color: secondary; }
+  .copy { width: 106px; }
+  .dismiss { width: 78px; }
+</style>

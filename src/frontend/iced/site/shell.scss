@@ -1,0 +1,16 @@
+$page-min-width: 1020px;
+$scrollbar-width: 3px;
+@export $scrollbar-width;
+@export $page-min-width;
+
+.workflow-side, .workflow-inspector, .workflow-center {
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  background: sidebar;
+}
+.workflow-center { background: workspace; }
+.pane-scroll, .scroll-y { overflow-y: auto; }
+.scroll-x { overflow-x: auto; }
+.pane-scroll, .scroll-x, .scroll-y { scrollbar-width: $scrollbar-width; }
+.pane-scroll, .scroll-x { scrollbar-spacing: 0; }

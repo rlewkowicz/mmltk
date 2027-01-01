@@ -1,0 +1,72 @@
+<use component="MetricToolbar" from="./MetricToolbar.studio.html" />
+<use component="MetricOptions" from="./MetricOptions.studio.html" />
+<bindings>
+  page charts: ChartControls
+  prop width: F32
+  derive readingCount = len(charts.readings)
+  derive readingColumns = readingCount <= 1 || width < 752.0 ? 1 :
+    (readingCount == 2 || readingCount == 4 || width < 1136.0 ? 2 : 3)
+  slot workspace
+</bindings>
+<template>
+  <div width={width} class="site control-list align-center">
+    <div class="control-list wide dashboard-band">
+      <MetricToolbar charts={charts} />
+      <MetricOptions charts={charts} />
+    </div>
+    <slot name="workspace" message="MetricMessage" on:message={charts.forward($event)} />
+    <if test={charts.paging}>
+      <div class="control-row align-center wrap">
+        <span class="field__hint">Chart pages</span>
+        <for each={charts.pages} as="page" key={page.index}>
+          <button class="action" id={id("train.metrics.page", page.index)}
+                  selected={page.active} on:press={charts.page(typed(Usize, page.index))}>{page.number}</button>
+        </for>
+      </div>
+    </if>
+    <if test={readingCount > 0}>
+      <div class="section-list wide form-limit readings" class:readings--single={readingCount == 1}
+           id="train.metrics.readings">
+        <h3 class="headline">Latest readings</h3>
+        <div class="reading-groups" columns={readingColumns}>
+          <for each={charts.readings} as="group" key={group.kind}>
+            <div class="stack reading-group" id={id("train.metrics.readings", debug(group.kind))}>
+              <h3 class="subheading group-title">{group.label}</h3>
+              <div class="control-row align-center reading headings">
+                <span class="series muted">Series</span>
+                <span class="number muted">Epoch</span>
+                <span class="number muted">Step</span>
+                <span class="number value muted">Value</span>
+              </div>
+              <div class="hairline wide" />
+              <for each={group} as="row" key={row.index}>
+                <div class="control-row align-center reading">
+                  <div class="series" title={row.series}>
+                    <span>{row.series}</span>
+                  </div>
+                  <span class="number selectable">{fixed(row.epoch, 2)}</span>
+                  <span class="number selectable">{row.step}</span>
+                  <span class="number value selectable result truncate" title={debug(row.value)}>{row.value}</span>
+                </div>
+              </for>
+            </div>
+          </for>
+        </div>
+      </div>
+    </if>
+  </div>
+</template>
+<style>
+  .dashboard-band { max-width: 856px; min-width: 0; }
+  .readings { padding: 10px 0; font-size: 13px; }
+  .readings--single { max-width: 560px; }
+  .reading-groups { display: grid; gap: 16px; align-items: start; }
+  .reading-group { min-width: 0; }
+  .group-title { margin: 0 8px 6px; }
+  .reading { padding: 4px 8px; }
+  .headings { padding: 5px 8px; }
+  .series { flex: 2 1 112px; min-width: 0; white-space: normal; }
+  .number { flex: 0 0 54px; min-width: 0; text-align: right; font-family: mono; font-size: 12px; }
+  .value { flex: 1 1 88px; max-width: 160px; }
+  .result { color: primary; }
+</style>

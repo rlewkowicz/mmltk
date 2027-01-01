@@ -1,0 +1,12 @@
+<use component="DatasetSource" from="../pages/Train/DatasetSource.studio.html" />
+<bindings>
+  prop width: F32
+  slot progress
+</bindings>
+<template>
+  <div class="site shell-base fill">
+    <div id="integration.dataset.fixture" class="stack card-content" width={width}>
+      <DatasetSource><slot name="progress" /></DatasetSource>
+    </div>
+  </div>
+</template>

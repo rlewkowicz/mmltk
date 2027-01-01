@@ -1,0 +1,40 @@
+[
+  ["Getting started", [
+    ["index", "Introduction", "Build MMLTK on Linux, run RF-DETR segmentation on a live screen capture, then review detections and turn them into a labeled training set."],
+    ["build", "Build and install", "Set up Docker and NVIDIA GPU access on Linux, bootstrap the MMLTK wrapper, build the Wayland desktop and reuse compiler and model caches."],
+    ["commands", "Command reference", "Find MMLTK commands for the desktop and CLI, from compiling datasets and training RF-DETR to exporting a model or checking a camera."],
+    ["README", "Find a guide", "Find the MMLTK guide for your task, from labeling images and training a model to customizing the desktop, running tests and diagnosing failures."]
+  ]],
+  ["Workspaces", [
+    ["gui-interaction", "Desktop controls", "Choose a workspace layout, configure training, read the dashboard, edit capture regions and inspect predictions in the MMLTK desktop."],
+    ["layout", "Workspace atlas", "Locate controls across the seven MMLTK workspaces and compare measured layouts for Dock, Sheet and Stage with the components that render them."],
+    ["live-samples", "Collect Live samples", "Turn Live detections into training samples. Choose crops and classes, refine masks, collect backgrounds and save a directory for compilation."],
+    ["phone-camera", "Use an iPhone camera", "Pair an iPhone with MMLTK Live over a local network, start the camera in Safari, adjust stream quality and troubleshoot a lost connection."],
+    ["rfdetr-workflows", "RF-DETR workflows", "Train or resume RF-DETR, evaluate predictions, process images and video, then export the selected weights to ONNX and TensorRT."]
+  ]],
+  ["Data and training", [
+    ["datasets", "Dataset formats", "Prepare image and annotation pairs, define categories, masks and keypoints, compile the dataset and inspect how MMLTK loads the resulting split."],
+    ["benchmark-datasets", "Benchmark datasets", "Choose a COCO or COCONut recipe, check validation membership, recover dropped masks and reuse downloaded sources across benchmark builds."],
+    ["compile-execution", "Dataset compilation", "Trace a dataset build from source selection through CPU scheduling, pinned memory, progress reporting and publication of the compiled files."],
+    ["rfdetr-training", "RF-DETR training", "Follow an RF-DETR training step through batch preparation, precision selection, loss calculation, optimizer updates and native compilation."],
+    ["model-merging", "Model merging", "Choose between Resume and Transfer, inspect saved training sessions and see how MMLTK averages weights and selects a model for deployment."],
+    ["benchmark-performance", "Performance", "Measure dataset compiler costs and interpret RF-DETR Nano training results on the RTX 3090 Ti, including throughput and Tensor Core measurements."]
+  ]],
+  ["Architecture", [
+    ["CONTRACT", "System boundaries", "See who owns each system in MMLTK, how data and GPU resources cross boundaries and which guarantees apply to failure and shutdown."],
+    ["design", "Desktop design", "Keep images, charts and annotations in focus when changing desktop controls. Compare Dock, Sheet and Stage layout and theme choices."],
+    ["architecture", "Source guide", "Find the MMLTK source files behind each workflow and trace how C++ systems send state and GPU images to the Rust and Iced desktop."],
+    ["reflection", "Reflection", "Use C++26 reflection to add a bounded setting, expose an endpoint or event and define CLI options with shared defaults and constraints."],
+    ["application-wire", "Application protocol", "Trace C++ declarations into generated Rust bindings, CBOR requests and replies. Check schema compatibility and what happens when a connection fails."],
+    ["gpu-execution", "GPU execution", "Follow GPU work from dataset loading through inference and presentation. Inspect device placement, camera input, timing and CUDA operations."],
+    ["gpu-dma", "Storage and capture DMA", "Check the active transfer path for storage, USB cameras or screen capture. Review DMA setup, kernel enrollment, recovery and throughput measurements."],
+    ["studio", "Studio templates", "Customize MMLTK workspaces with Studio layouts and typed components. Add controls, connect actions and preview local changes in the desktop."],
+    ["studio-css", "Styles and layout", "Style Studio components with selectors, responsive layouts, text, color and motion. Check which properties the Iced renderer supports."]
+  ]],
+  ["Engineering", [
+    ["validation", "Validation", "Select MMLTK tests, read completion receipts, retry failed cases and check GPU, Wayland and numerical results with the native wrapper."],
+    ["gui-inspection", "GUI inspection", "Attach to the packaged MMLTK desktop, inspect controls and their bounds, send input and capture screenshots for visual review."],
+    ["headless-wayland", "Headless Wayland", "Run packaged workspace checks on a private NVIDIA Weston output, isolate parallel sessions and inspect input, readiness and shutdown."],
+    ["logging", "Logging", "Capture an MMLTK failure, query diagnostic records and follow a frame from screen capture through GPU inference to Wayland presentation."]
+  ]]
+]

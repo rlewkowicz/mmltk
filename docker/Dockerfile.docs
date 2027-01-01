@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1
+FROM mmltk_build AS dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends graphviz libgmp-dev libmpfr-dev libmpc-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fLsS --retry 3 https://github.com/pagefind/pagefind/releases/download/v1.6.0/pagefind-v1.6.0-x86_64-unknown-linux-musl.tar.gz -o /tmp/pagefind.tar.gz \
+    && echo '004d40c9a644c995dadc42b8031196c6f17e7a6dacf9a6c15c63286dd6ead5f2  /tmp/pagefind.tar.gz' | sha256sum -c - \
+    && tar -xzf /tmp/pagefind.tar.gz -C /usr/local/bin pagefind && rm /tmp/pagefind.tar.gz
+COPY tools/docs/requirements.txt /opt/docs/requirements.txt
+RUN python3 -m venv /opt/docs/venv && /opt/docs/venv/bin/pip install --no-cache-dir -r /opt/docs/requirements.txt
+ENV PATH=/opt/docs/venv/bin:${PATH}
+
+FROM dependencies AS renderer
+RUN apt-get update && apt-get install -y --no-install-recommends webp \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pip install --no-cache-dir fonttools==4.60.1 brotli==1.2.0
+
+FROM renderer AS preview
+ARG MMLTK_IMAGE_FINGERPRINT
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}"
+
+FROM dependencies AS compiler
+ARG MRDOCS_REVISION=2d2992857a530ae843c4193748e7c9d302cd4b6d
+WORKDIR /opt/docs/source
+RUN curl -fsSL --retry 3 "https://github.com/cppalliance/mrdocs/archive/${MRDOCS_REVISION}.tar.gz" -o /tmp/mrdocs.tar.gz \
+    && tar -xzf /tmp/mrdocs.tar.gz --strip-components=1 && rm /tmp/mrdocs.tar.gz
+ENV CMAKE_BUILD_PARALLEL_LEVEL=6
+RUN --mount=type=cache,target=/opt/docs/deps \
+    python3 bootstrap.py --yes --plain --no-build-tests --build-type Release --cc /opt/gcc-16.2/bin/gcc --cxx /opt/gcc-16.2/bin/g++ --no-run-configs --cache-dir /opt/docs/deps --install-dir /opt/docs/mrdocs --skip-build
+COPY docker/patches/mrdocs-native.patch /tmp/mrdocs-native.patch
+RUN --mount=type=cache,target=/opt/docs/deps \
+    patch --batch --fuzz=0 -p1 < /tmp/mrdocs-native.patch \
+    && python3 bootstrap.py --yes --plain --no-build-tests --build-type Release --cc /opt/gcc-16.2/bin/gcc --cxx /opt/gcc-16.2/bin/g++ --no-run-configs --cache-dir /opt/docs/deps --install-dir /opt/docs/mrdocs \
+    && /opt/docs/mrdocs/bin/mrdocs --version
+
+ARG MMLTK_IMAGE_FINGERPRINT
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}"
+
+FROM renderer AS adapter
+RUN apt-get update && apt-get install -y --no-install-recommends libweston-13-dev=13.0.0-4build3 \
+    libboost-dev libicu-dev libpcre2-dev libtomlplusplus-dev libssl-dev libarchive-dev libnuma-dev libvulkan-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY tools/docs/native/gcc.cpp /opt/docs/gcc.cpp
+RUN /opt/gcc-16.2/bin/g++ -std=c++23 -fPIC -shared -fno-rtti \
+    -I"$(/opt/gcc-16.2/bin/g++ -print-file-name=plugin)/include" /opt/docs/gcc.cpp -o /opt/mmltk-docs-gcc.so
+ARG MMLTK_IMAGE_FINGERPRINT
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}"
+
+FROM renderer AS inspect
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/docs/browsers
+RUN python3 -m pip install --no-cache-dir playwright==1.57.0 \
+    && playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+ARG MMLTK_IMAGE_FINGERPRINT
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}"
+
+FROM adapter AS docs
+RUN rustup toolchain install nightly-2026-11-10 --profile minimal --target wasm32-unknown-unknown
+COPY --from=compiler /opt/docs/mrdocs/ /opt/docs/mrdocs/
+ENV PATH=/opt/docs/mrdocs/bin:${PATH}
+ARG MMLTK_IMAGE_FINGERPRINT
+LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}"

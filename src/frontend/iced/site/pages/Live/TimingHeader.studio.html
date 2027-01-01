@@ -1,0 +1,22 @@
+<bindings>
+  page options: TimingOptions
+  derive narrow = options.width < 300.0
+</bindings>
+<template>
+  <div class="site field-row align-center" class:narrow={narrow}>
+    <div id="live.ttd.title" class="grow control-row align-center"><img src={Icon.Timing} alt="" /><h2 class="headline">Frame timing</h2></div>
+    <div class:right={narrow} class="stack">
+      <div class="field-row align-center">
+        <input type="checkbox" class="control option" id="live.ttd.average" label="2s update"
+               checked={options.average} on:change={options.set(TimingPreference.Average, $event)} />
+        <input type="checkbox" class="control option" id="live.ttd.compact" label="Compact"
+               checked={options.compact} on:change={options.set(TimingPreference.Compact, $event)} />
+      </div>
+    </div>
+  </div>
+</template>
+<style>
+  .narrow { flex-direction: column; align-items: start; gap: 2px; }
+  .right { width: 100%; align-items: end; }
+  .option { width: auto; box-size: 13px; gap: 3px; padding: 5px 1px; font-size: $secondary-size; }
+</style>

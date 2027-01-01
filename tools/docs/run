@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Run inside the documentation toolchain with the checkout mounted at /workspace.
+set -euo pipefail
+## Select the pinned Python environment and MrDocs ahead of system packages.
+export PATH="/opt/docs/venv/bin:/opt/docs/mrdocs/bin:$PATH"
+## Use the same renderer package for formatting, lockfile updates and generation.
+manifest=tools/docs/site/Cargo.toml
+## Release graph that supplies native commands and the browser's generated inputs.
+product=$MMLTK_CONTAINER_CACHE_ROOT/cmake/docs-release
+## Standalone tool graph including the driver, compositor helper and upstream oracle.
+additional=$MMLTK_CONTAINER_CACHE_ROOT/cmake/docs-tools
+## Search product and tool compilations in order when assigning source owners.
+export MMLTK_DOCS_GRAPHS="$product:$additional"
+## Development commands expose declarations guarded by profiling switches.
+export MMLTK_DOCS_DEV_GRAPH="$MMLTK_CONTAINER_CACHE_ROOT/cmake/docs-dev"
+## Give rustdoc the exact protocol bindings produced by the native generator.
+export MMLTK_APPLICATION_BINDINGS_PATH="$product/generated/frontend/iced/application_bindings.rs"
+## Resolve the generated Studio module even on a checkout without a packaged GUI.
+export MMLTK_STUDIO_PATH="$product/generated/frontend/iced/studio.rs"
+## Keep container bytecode out of the mounted checkout.
+export PYTHONDONTWRITEBYTECODE=1
+
+## Include the separate tool images' compilation contexts without changing the standalone driver graph.
+configure_graphs() {
+    local torch
+    # Read evaluated header and module visibility, including interface libraries.
+    local api="$product/.cmake/api/v1"
+    mkdir -p "$api/query"
+    touch "$api/query/codemodel-v2"
+    if ! compgen -G "$api/reply/codemodel-v2-*.json" >/dev/null; then
+        rm -f "$product/.mmltk-configure-identity"
+    fi
+    torch=$(python3 -c 'import json; print(json.load(open("docker/nvidia-payload.json"))["torch_root"])')
+    cmake -S tools -B "$additional" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DMMLTK_TOOLS_BUILD_DRIVER=ON -DMMLTK_TOOLS_BUILD_WESTON_SEAT=ON \
+        -DMMLTK_TOOLS_BUILD_ORACLE=ON -DMMLTK_TOOLS_PYBIND11_INCLUDE_DIR="$torch/include"
+    local config=("-DMMLTK_BUILD_JOBS=$MMLTK_JOBS" "-DMMLTK_FIREFOX_CACHE_ROOT=$MMLTK_FIREFOX_CACHE_ROOT")
+    build/tools/mmltk --tool configure-cmake-graph -- release "$product" "${config[@]}"
+    build/tools/mmltk --tool configure-cmake-graph -- dev "$MMLTK_DOCS_DEV_GRAPH" "${config[@]}"
+}
+
+case "$1" in
+    lock) exec cargo generate-lockfile --manifest-path "$manifest" ;;
+    fmt) exec cargo fmt --manifest-path "$manifest" ;;
+    serve) exec python3 -m http.server 8080 --directory build/docs/site ;;
+    inspect)
+        python3 tools/docs/inspect_site.py
+        exec python3 tools/tests/docs_site.py ;;
+    adapter) configure_graphs; exit 0 ;;
+    inventory) exec tools/docs/coverage/check --inventory-only ;;
+    coverage) exec tools/docs/coverage/check ;;
+    preview)
+        rm -f build/docs/{coverage,audit}.json
+        ## Allow incomplete contracts and prevent search engines from indexing this render.
+        export MMLTK_DOCS_PREVIEW=1
+        touch build/docs/symbols.jsonl ;;
+    scripts)
+        rm -f build/docs/{coverage,audit,extraction}.json
+        export MMLTK_DOCS_PREVIEW=1
+        tools/docs/collect/extract --scripts-only
+        cp build/docs/other.jsonl build/docs/symbols.jsonl ;;
+    build|check)
+        if [[ "$1" == build ]]; then export MMLTK_DOCS_PREVIEW=1; fi
+        rm -f build/docs/{coverage,audit,extraction}.json
+        configure_graphs
+        cmake --build "$product" --target \
+            generated/frontend/iced/application_bindings.rs generated/frontend/iced/studio.rs
+        python3 tools/docs/validate.py start
+        tools/docs/collect/extract
+        tools/docs/native/extract
+        cat build/docs/{native,other}.jsonl >build/docs/symbols.next
+        mv build/docs/symbols.next build/docs/symbols.jsonl
+        python3 tools/docs/validate.py finish ;;
+    *) exit 2 ;;
+esac
+## The publication check uses the optimized renderer. Local builds reuse debug artifacts.
+profile=()
+if [[ "$1" == check ]]; then profile=(--release); fi
+cargo run --quiet --locked "${profile[@]}" --manifest-path "$manifest"
+pagefind --site build/docs/site --quiet
+python3 tools/docs/validate.py
+if [[ "$1" == check ]]; then
+    tools/docs/coverage/check
+fi

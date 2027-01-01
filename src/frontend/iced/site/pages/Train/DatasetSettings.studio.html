@@ -1,0 +1,28 @@
+<use component="DatasetSource" from="./DatasetSource.studio.html" />
+<use component="BenchmarkDataset" from="./BenchmarkDataset.studio.html" />
+<use component="DatasetPaths" from="./DatasetPaths.studio.html" />
+<use component="DatasetDimensions" from="./DatasetDimensions.studio.html" />
+<use component="DatasetStorage" from="./DatasetStorage.studio.html" />
+<bindings>
+  page data: DatasetControls
+  input resize: ResizeOptions
+</bindings>
+<template>
+  <div class="site field-list section-panel">
+    <button class="action quiet card-heading wide" id="train.dataset.options" selected={data.open} on:press={data.options}>
+      <div class="panel-row wide align-center">
+        <img class="panel-icon" src={Icon.Adjust} alt="" />
+        <span class="headline grow card-name">Compilation settings</span>
+        <img class="panel-icon" src={Icon.Chevron(data.open)} alt="" />
+      </div>
+    </button>
+    <div id="train.dataset.options.fields" reveal={data.open}>
+      <div class="stack card-body">
+        <BenchmarkDataset data={data} />
+        <DatasetSource><DatasetPaths data={data} /></DatasetSource>
+        <DatasetDimensions data={data} resize={resize} />
+        <DatasetStorage data={data} />
+      </div>
+    </div>
+  </div>
+</template>

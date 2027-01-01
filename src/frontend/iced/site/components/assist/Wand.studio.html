@@ -1,0 +1,69 @@
+<use component="Scalar" from="../Scalar.studio.html" />
+<use style="./assist.scss" />
+<bindings>
+  global assist: ImageAssist
+  global actions: ScalarActions
+  derive recipe = assist.editor.recipe
+</bindings>
+<template>
+  <span class="site">Wand and paint</span>
+  <input type="checkbox" class="control toggle" label="Limit selection with wand or paint" id={assist.editor.id + ".connected"}
+         checked={recipe.connected} on:change={assist.recipe(RecipeEdit.Connected($event))} />
+  <if test={recipe.connected || recipe.hint.enabled}>
+    <if test={recipe.edge.algorithm != AssistEdgeAlgorithm.Bypass}>
+      <input type="checkbox" class="control toggle" label="Fill white areas instead" id={assist.editor.id + ".fill-white"}
+             checked={recipe.edge.fillwhite} on:change={assist.recipe(RecipeEdit.FillWhite($event))} />
+      <span class="site muted">Default: fill black areas, stopping at white edges. Flip to fill white areas and stop at black.</span>
+    </if>
+    <div class="site grid grid--pair-long">
+      <for each={assist.connectivity} as="neighbors" key={neighbors.kind}>
+        <button class="action" id={assist.editor.id + ".connect." + debug(neighbors.kind)} selected={neighbors.active}
+                on:press={assist.recipe(RecipeEdit.Connectivity(neighbors.kind))}>
+          {match neighbors.kind {
+            AssistConnectivity.Four => "4 neighbors",
+            AssistConnectivity.Eight => "8 neighbors"
+          }}
+        </button>
+      </for>
+    </div>
+    <input type="checkbox" class="control toggle" label="Closed boundaries only" id={assist.editor.id + ".closed-only"}
+           checked={recipe.closedonly} on:change={assist.recipe(RecipeEdit.ClosedOnly($event))} />
+    <input type="checkbox" class="control toggle" label="Include the edge boundary" id={assist.editor.id + ".include-edges"}
+           checked={recipe.includeedges} on:change={assist.recipe(RecipeEdit.IncludeEdges($event))} />
+  </if>
+  <if test={recipe.connected}>
+    <span class="site muted">Reject regions that reach the image or region boundary. Use Keep selected to remove everything outside your wand selection.</span>
+    <div class="site grid grid--pair-long">
+      <for each={assist.seeds} as="seed" key={seed.kind}>
+        <button class="action" id={assist.editor.id + ".seed." + debug(seed.kind)}
+                disabled={!assist.canSeed} selected={seed.active} on:press={assist.tool(ClickTool.Seed(seed.kind))}>
+          {match seed.kind {
+            AssistSeedOperation.Add => "Wand add",
+            AssistSeedOperation.Subtract => "Wand subtract"
+          }}
+        </button>
+      </for>
+    </div>
+    <div class="site grid grid--pair-long">
+      <for each={assist.brushes} as="brush" key={brush.kind}>
+        <button class="action" id={assist.editor.id + ".brush." + debug(brush.kind)}
+                disabled={!assist.canBrush} selected={brush.active} on:press={assist.tool(ClickTool.Brush(brush.kind))}>
+          {match brush.kind {
+            AssistSeedOperation.Add => "Paint add",
+            AssistSeedOperation.Subtract => "Paint subtract"
+          }}
+        </button>
+      </for>
+    </div>
+    <div class="site grid grid--trio-wide">
+      <Scalar actions={actions} frame={assist.editor.id + ".spread"} label="Solid coverage" value={assist.spread} />
+      <Scalar actions={actions} frame={assist.editor.id + ".brush-radius"} label="Paint radius (px)" value={assist.brushRadius} />
+      <Scalar actions={actions} frame={assist.editor.id + ".brush-hardness"} label="Paint hardness" value={assist.brushHardness} />
+    </div>
+    <div class="site grid grid--pair-long">
+      <button class="action" id={assist.editor.id + ".undo"} on:press={assist.undo}>Undo selection</button>
+      <button class="action" id={assist.editor.id + ".redo"} on:press={assist.redo}>Redo selection</button>
+    </div>
+    <span class="site muted">Click the image to add or subtract a connected area. Color and edges set its boundaries.</span>
+  </if>
+</template>

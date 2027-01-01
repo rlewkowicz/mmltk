@@ -1,0 +1,13 @@
+<use component="LabeledField" from="./LabeledField.studio.html" />
+<bindings>
+  prop label: Text
+  prop inline: Bool = false
+  prop value: Field
+  prop disabled: Bool = false
+  prop typedOnly: Bool = false
+</bindings>
+<template>
+  <LabeledField label={label} inline={inline}>
+    <input type="number" bind={value} disabled={disabled} typed-only={typedOnly} cadence="debounced" class="control" />
+  </LabeledField>
+</template>

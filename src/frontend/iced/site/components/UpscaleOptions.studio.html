@@ -1,0 +1,13 @@
+<bindings>
+  global picker: UpscaleOptions
+</bindings>
+<template>
+  <div class="site field-row segments">
+    <for each={picker} as="choice" key={choice.kernel}>
+      <button id={choice.id} class="action quiet segment" selected={choice.active}
+              disabled={!picker.enabled} on:press={picker.choose(typed(UpscaleKernel, choice.kernel))}>
+        {choice.label}{choice.pending ? "…" : ""}
+      </button>
+    </for>
+  </div>
+</template>

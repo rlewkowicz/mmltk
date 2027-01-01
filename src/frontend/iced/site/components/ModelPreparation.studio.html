@@ -1,0 +1,40 @@
+<use component="OperationProgress" from="./OperationProgress.studio.html" />
+<use component="Lineage" from="./Lineage.studio.html" />
+<bindings>
+  input weights: Weights
+  derive frame = id(weights.workflow, "card.model.progress")
+  derive ready = weights.status.tone == StatusTone.Ready
+  derive active = weights.status.tone == StatusTone.Active
+  derive hasDetail = !ready && !empty(weights.status.detail)
+</bindings>
+<template>
+  <div class="site stack wide" id={id(weights.workflow, "model.status")} class:preparation--detail={hasDetail}>
+    <div class="field-row spread">
+      <span class="field__hint">Status:</span>
+      <span class="selectable preparation__label" class:preparation__label--ready={ready}
+            class:preparation__label--active={active}>{weights.status.label}</span>
+    </div>
+    <if test={hasDetail}><span class="selectable field__hint">{weights.status.detail}</span></if>
+    <for each={weights.lineage} as="source" key={source.sha256}>
+      <Lineage source={source} />
+    </for>
+  </div>
+  <div class="site stack wide preparation__progress" id={frame}>
+    <if let="progress" value={weights.progress}>
+      <OperationProgress frame={frame} report={progress} />
+      <else><span class="selectable field__hint">Model state unavailable</span></else>
+    </if>
+  </div>
+  <button class="action" id={id(weights.workflow, "model.action")}
+          class:destructive={weights.active}
+          on:press={weights.active ? weights.stop : weights.prepare}>
+    {weights.active ? "Stop" : "Prepare model"}
+  </button>
+</template>
+<style>
+  .preparation--detail { gap: $field-gap; }
+  .preparation__label { font-size: 12px; color: secondary; }
+  .preparation__label--active { color: warning; }
+  .preparation__label--ready { color: success; }
+  .preparation__progress { padding-bottom: 1px; }
+</style>

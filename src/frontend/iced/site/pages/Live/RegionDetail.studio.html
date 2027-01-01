@@ -1,0 +1,38 @@
+<use component="ClassTargets" from="./ClassTargets.studio.html" />
+<bindings>
+  page regions: LiveRegions
+  prop creating: Bool = false
+  derive frame = creating && regions.detail != none ? "live.region.new" : "live.region"
+</bindings>
+<template>
+  <div class="site control-list">
+    <if let="region" value={regions.detail}>
+      <input type="checkbox" class="control toggle" id={id(frame, "allow-cutoff")} label="Allow cutoff"
+             checked={region.allowcutoff} disabled={!regions.editable}
+             on:change={regions.edit(RegionEdit.AllowCutoff($event))} />
+      <span>{!region.allowcutoff ? "The entire object box must fit inside this region." :
+              region.kind == LiveRuleKind.Allowed ? "Clip crossing boxes and masks to this region." :
+              "Crossing detections qualify as background."}</span>
+      <div class="grid grid--trio-long">
+        <button class="action" id={id(frame, "enabled")} disabled={!regions.editable}
+                on:press={regions.edit(RegionEdit.Toggle)}>{region.enabled ? "Disable" : "Enable"}</button>
+        <button class="action" id={id(frame, "delete")} disabled={!regions.editable}
+                on:press={regions.edit(RegionEdit.Delete)}>Delete</button>
+        <button class="action" id={id(frame, "kind")}
+                disabled={!regions.editable || (region.kind != LiveRuleKind.Allowed && region.target == none)}
+                on:press={regions.edit(RegionEdit.Kind(region.kind == LiveRuleKind.Allowed ? LiveRuleKind.Background : LiveRuleKind.Allowed))}>
+          {region.kind == LiveRuleKind.Allowed ? "Make background" : "Make class allowed"}
+        </button>
+      </div>
+      <if test={regions.foreign}>
+        <span class="selectable">This rectangle belongs to a different source crop</span>
+      </if>
+    </if>
+    <span>Class assignment</span>
+    <ClassTargets targets={regions.targets} frame={frame} compact={true} />
+    <span class="selectable">{regions.allowed && regions.targets.assigned == none
+      ? "Choose a class, then drag its rectangle on the image"
+      : regions.allowed || regions.background ? "Drag on the image to draw the rectangle"
+      : "Drag the rectangle to move it, or drag an edge or corner to resize"}</span>
+  </div>
+</template>

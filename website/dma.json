@@ -1,0 +1,1355 @@
+{
+  "platform/gpu-dma/build-package:14:ROOT": {
+    "brief": "Read-only checkout mounted in the package builder."
+  },
+  "platform/gpu-dma/build-package:15:PACKAGE": {
+    "brief": "Source of the DMA package inventory, patches and host scripts."
+  },
+  "platform/gpu-dma/build-package:16:CACHE": {
+    "brief": "Persistent builder output shared by pinned checkouts, prepared sources and complete packages."
+  },
+  "platform/gpu-dma/build-package:17:LOCK": {
+    "brief": "Reviewed input digests and upstream revisions that must match before staging."
+  },
+  "platform/gpu-dma/build-package:18:UNLOCK": {
+    "brief": "Device profile used to select the optional GPU-specific build inputs."
+  },
+  "platform/gpu-dma/build-package:19:UNLOCK_INPUTS": {
+    "brief": "Cached vendor assets verified separately from source checkouts."
+  },
+  "platform/gpu-dma/build-package:20:KERNEL": {
+    "brief": "Linux source and expected release for the pinned kernel build."
+  },
+  "platform/gpu-dma/build-package:21:JOBS": {
+    "brief": "Parallel make job budget supplied by the wrapper."
+  },
+  "platform/gpu-dma/build-package:22:DEPLOYMENT": {
+    "brief": "Host platform and device selection included in package identity."
+  },
+  "platform/gpu-dma/build-package:23:DEVICES": {
+    "brief": "Target GPUs indexed by their full PCI addresses. Each UUID must occur once."
+  },
+  "platform/gpu-dma/build-package:24:UBUNTU": {
+    "brief": "Select Ubuntu driver packaging and reject Fedora maintenance requests."
+  },
+  "platform/gpu-dma/build-package:25:DRIVER": {
+    "brief": "Exporter build metadata with a deterministic ordering of target PCI addresses."
+  },
+  "platform/gpu-dma/build-package:26:USE_UNLOCK": {
+    "brief": "Whether the selected deployment contains the exact device in the optional GPU profile."
+  },
+  "platform/gpu-dma/build-package:27:REQUEST_PATH": {
+    "brief": "Optional stock maintenance request supplied to the builder."
+  },
+  "platform/gpu-dma/build-package:28:REQUEST": {
+    "brief": "Decoded maintenance selection. Absence selects the pinned build."
+  },
+  "platform/gpu-dma/build-package:29:STOCK": {
+    "brief": "Prepared stock tree keyed by both the request and its preparation recipe."
+  },
+  "platform/gpu-dma/build-package:33:driver": {
+    "brief": "Ubuntu driver package whose version supplies the exporter module version."
+  },
+  "platform/gpu-dma/build-package:37:request_digest": {
+    "brief": "Identity of the complete maintenance request, including its original encoding."
+  },
+  "platform/gpu-dma/build-package:38:recipe_digest": {
+    "brief": "Invalidates cached stock sources when the preparation script changes."
+  },
+  "platform/gpu-dma/build-package:40:prepared": {
+    "brief": "Receipt checked against the current request and every prepared file before reuse."
+  },
+  "platform/gpu-dma/build-package:46:digest": {
+    "brief": "Stream a file into SHA-256 and return its hexadecimal digest."
+  },
+  "platform/gpu-dma/build-package:51:require": {
+    "brief": "Abort the build with the supplied diagnostic if an input or artifact invariant fails."
+  },
+  "platform/gpu-dma/build-package:56:run": {
+    "brief": "Run a checked command with a three-hour deadline. Capture mode returns stripped stdout."
+  },
+  "platform/gpu-dma/build-package:62:pinned_checkout": {
+    "brief": "Return a clean, detached checkout at the locked commit. Reject a changed tree or sparse checkout."
+  },
+  "platform/gpu-dma/build-package:67:git": {
+    "brief": "Run Git against the selected cached checkout and return its trimmed output."
+  },
+  "platform/gpu-dma/build-package:82:check_inputs": {
+    "brief": "Validate device identities, source digests, donor payload and inventory before recording cache inputs."
+  },
+  "platform/gpu-dma/build-package:108:stock_dma_series": {
+    "brief": "Write only outstanding DMA changes, preferring matching stable-kernel patches for the same paths."
+  },
+  "platform/gpu-dma/build-package:109:changes": {
+    "brief": "Index a patch by original path and reject preambles, renames and duplicate sections."
+  },
+  "platform/gpu-dma/build-package:136:prepare_unlock_assets": {
+    "brief": "Stage the reviewed device sources and matching assets without copying local build products."
+  },
+  "platform/gpu-dma/build-package:148:build": {
+    "brief": "Build the selected kernel and modules into an isolated stage and return their package metadata."
+  },
+  "platform/gpu-dma/build-package:208:make": {
+    "brief": "Run a Linux make target against the private output tree with the configured job budget."
+  },
+  "platform/gpu-dma/build-package:259:stage_module": {
+    "brief": "Copy a module and check its version, target release, license and required interface before packaging."
+  },
+  "platform/gpu-dma/build-package:264:info": {
+    "brief": "Read one modinfo field from the staged module."
+  },
+  "platform/gpu-dma/build-package:316:build_nccl": {
+    "brief": "Build and stage the selected NCCL library and its publication probe, returning artifact metadata."
+  },
+  "platform/gpu-dma/build-package:360:stock_identity": {
+    "brief": "Identify the stock selection for comparison with a previously packaged driver."
+  },
+  "platform/gpu-dma/build-package:374:kernel_lock": {
+    "brief": "Project a copy of the source lock onto inputs that can change the kernel build."
+  },
+  "platform/gpu-dma/build-package:386:kernel_payload": {
+    "brief": "Remove NCCL artifacts from a copy of the development manifest for kernel reuse checks."
+  },
+  "platform/gpu-dma/build-package:409:publish_package": {
+    "brief": "Populate the deployment stage and record every artifact digest. Reject symbolic links."
+  },
+  "platform/gpu-dma/build-package:428:inputs": {
+    "brief": "Verified input identities for the complete package, including deployment policy."
+  },
+  "platform/gpu-dma/build-package:429:recipe_text": {
+    "brief": "Builder source used to detect changes to the kernel construction recipe."
+  },
+  "platform/gpu-dma/build-package:430:recipe_end": {
+    "brief": "Last kernel staging operation included in the reusable recipe digest."
+  },
+  "platform/gpu-dma/build-package:431:kernel_recipe": {
+    "brief": "Digest of the builder through dependency generation for the staged modules."
+  },
+  "platform/gpu-dma/build-package:432:binary_inputs": {
+    "brief": "Subset of inputs used to decide whether binary artifacts require rebuilding."
+  },
+  "platform/gpu-dma/build-package:442:binary_identity": {
+    "brief": "Stable cache key for the selected binary-producing inputs."
+  },
+  "platform/gpu-dma/build-package:443:binary": {
+    "brief": "Verified binary cache shared by deployments with identical build inputs."
+  },
+  "platform/gpu-dma/build-package:447:path": {
+    "brief": "Individual cached device asset checked against its locked digest."
+  },
+  "platform/gpu-dma/build-package:450:workspace": {
+    "brief": "Temporary working tree discarded after publishing a new binary selection."
+  },
+  "platform/gpu-dma/build-package:451:destination": {
+    "brief": "Private staging directory for a binary cache entry under construction."
+  },
+  "platform/gpu-dma/build-package:453:metadata": {
+    "brief": "Kernel and library provenance obtained from reuse or a complete rebuild."
+  },
+  "platform/gpu-dma/build-package:456:record": {
+    "brief": "Binary receipt binding the recipe and artifact hashes to their input set."
+  },
+  "platform/gpu-dma/build-package:460:binary_record": {
+    "brief": "Persisted cache receipt rechecked before the binaries enter a package."
+  },
+  "platform/gpu-dma/build-package:465:target": {
+    "brief": "Content-addressed package destination including both binary and host policy inputs."
+  },
+  "platform/gpu-dma/host/admit-raw-target:9:check_protected": {
+    "brief": "Reject malformed protected-disk profiles and any target matching a protected serial or partition UUID."
+  },
+  "platform/gpu-dma/host/admit-raw-target:26:admit": {
+    "brief": "Validate the dedicated partition permit and live producer, then publish a scoped endpoint for its owner."
+  },
+  "platform/gpu-dma/host/admit-raw-target:103:DIRECTORY": {
+    "brief": "Installed directory supplying the host verification routines for admission."
+  },
+  "platform/gpu-dma/host/admit-raw-target:104:IDENTITY": {
+    "brief": "Enrolled package identity that must match the separate storage permit."
+  },
+  "platform/gpu-dma/host/check:18:BASE": {
+    "brief": "Persistent enrollment and receipt directory shared across boots."
+  },
+  "platform/gpu-dma/host/check:19:MAINTENANCE": {
+    "brief": "Workspace for host maintenance transactions."
+  },
+  "platform/gpu-dma/host/check:20:PREFIX": {
+    "brief": "Installed package tree against which host files are checked."
+  },
+  "platform/gpu-dma/host/check:21:BOOT_ROOT": {
+    "brief": "Filesystem containing the selectable kernel and initial RAM disk."
+  },
+  "platform/gpu-dma/host/check:22:OS_RELEASE": {
+    "brief": "Distribution metadata used to choose the host boot policy."
+  },
+  "platform/gpu-dma/host/check:24:UBUNTU": {
+    "brief": "Select Ubuntu menu handling instead of Fedora boot loader entries."
+  },
+  "platform/gpu-dma/host/check:25:MACHINE_ID": {
+    "brief": "Host identifier used to recognize boot entries for this installation."
+  },
+  "platform/gpu-dma/host/check:26:BLS": {
+    "brief": "Directory containing Fedora boot loader specification entries."
+  },
+  "platform/gpu-dma/host/check:27:TRIAL": {
+    "brief": "Boot menu identifier reserved for the DMA selection."
+  },
+  "platform/gpu-dma/host/check:28:TRIAL_ENTRY": {
+    "brief": "Distribution-specific file defining the DMA boot entry."
+  },
+  "platform/gpu-dma/host/check:29:BOOT": {
+    "brief": "Kernel boot UUID binding volatile evidence to this running instance."
+  },
+  "platform/gpu-dma/host/check:31:LIVE": {
+    "brief": "Per-boot verification state and capture grants."
+  },
+  "platform/gpu-dma/host/check:32:ARMING": {
+    "brief": "Receipt marking an activation whose outcome may still need recovery."
+  },
+  "platform/gpu-dma/host/check:33:CHECKING": {
+    "brief": "Persistent marker for an in-progress verification check."
+  },
+  "platform/gpu-dma/host/check:34:ENV": {
+    "brief": "Fixed command environment for privileged operations and locale-independent parsing."
+  },
+  "platform/gpu-dma/host/check:37:require": {
+    "brief": "Reject an unsatisfied host invariant with the supplied reason."
+  },
+  "platform/gpu-dma/host/check:42:trusted": {
+    "brief": "Return metadata only for root-owned files or directories protected from group and other writes."
+  },
+  "platform/gpu-dma/host/check:49:fingerprint": {
+    "brief": "Pair a trusted inode with a content digest. Directories include each relative file path and digest."
+  },
+  "platform/gpu-dma/host/check:62:transaction": {
+    "brief": "Start or resume a recorded change only when the destinations and prior ownership evidence agree."
+  },
+  "platform/gpu-dma/host/check:76:place": {
+    "brief": "Prepare a destination privately and record its installed identity for safe retries."
+  },
+  "platform/gpu-dma/host/check:91:digest": {
+    "brief": "Return a streaming SHA-256 digest of the file contents."
+  },
+  "platform/gpu-dma/host/check:96:run": {
+    "brief": "Run a host command with a deadline in seconds. Return trimmed stdout or raise with bounded diagnostics."
+  },
+  "platform/gpu-dma/host/check:103:relabel": {
+    "brief": "Restore filesystem security labels where the platform uses them."
+  },
+  "platform/gpu-dma/host/check:108:publish": {
+    "brief": "Replace a file with the requested permissions and persist the directory change."
+  },
+  "platform/gpu-dma/host/check:119:sync_parent": {
+    "brief": "Flush the directory containing a newly published or removed path."
+  },
+  "platform/gpu-dma/host/check:127:prepare_receipt": {
+    "brief": "Construct an unqualified action record tied to the current package, boot and timestamp."
+  },
+  "platform/gpu-dma/host/check:132:commit_receipt": {
+    "brief": "Publish a receipt to the per-boot archive and the latest record for its action."
+  },
+  "platform/gpu-dma/host/check:140:receipt": {
+    "brief": "Build and commit one action record, returning the published contents."
+  },
+  "platform/gpu-dma/host/check:144:read_receipt": {
+    "brief": "Reject a latest receipt belonging to another action or enrollment."
+  },
+  "platform/gpu-dma/host/check:150:services": {
+    "brief": "Map host installation destinations to the package's unit and policy sources."
+  },
+  "platform/gpu-dma/host/check:157:refresh_capture_access": {
+    "brief": "Reload installed capture rules and refresh the supported USB devices."
+  },
+  "platform/gpu-dma/host/check:166:operative": {
+    "brief": "Check installed service files and overrides. Active mode also requires the platform's live helper units."
+  },
+  "platform/gpu-dma/host/check:188:package_integrity": {
+    "brief": "Return the enrolled manifest after validating its identity, schema and installed artifacts."
+  },
+  "platform/gpu-dma/host/check:213:grub_env": {
+    "brief": "Invoke the distribution's environment editor against the selected boot loader state."
+  },
+  "platform/gpu-dma/host/check:221:selection": {
+    "brief": "Read GRUB selections and reject ambiguous entries."
+  },
+  "platform/gpu-dma/host/check:231:ubuntu_menu": {
+    "brief": "Select the unique Ubuntu menu entry matching the kernel release and root."
+  },
+  "platform/gpu-dma/host/check:246:ubuntu_stock": {
+    "brief": "Verify the Ubuntu stock kernel, boot configuration and menu, then return their recovery evidence."
+  },
+  "platform/gpu-dma/host/check:280:stock_entry": {
+    "brief": "Validate the specified stock boot path and retain release, options and file digests."
+  },
+  "platform/gpu-dma/host/check:297:tokens": {
+    "brief": "Read one boot directive, drop an unused optional suffix and validate the remaining tokens."
+  },
+  "platform/gpu-dma/host/check:325:stock_package": {
+    "brief": "Check that a stock entry belongs to the installed kernel package and current root volume."
+  },
+  "platform/gpu-dma/host/check:351:latest_stock": {
+    "brief": "Choose the newest complete ordinary Fedora boot entry and retain candidate rejection reasons."
+  },
+  "platform/gpu-dma/host/check:364:order": {
+    "brief": "Sort installed kernel candidates by numeric package epoch, version and release components."
+  },
+  "platform/gpu-dma/host/check:370:stock": {
+    "brief": "Resolve the applicable stock recovery state for this host and enrollment."
+  },
+  "platform/gpu-dma/host/check:385:recovery_selection": {
+    "brief": "Determine the stock selection and whether a pending one-shot entry belongs to this trial."
+  },
+  "platform/gpu-dma/host/check:397:restore_selection": {
+    "brief": "Recover the stock boot path without overwriting an unrelated pending selection."
+  },
+  "platform/gpu-dma/host/check:435:running_stock": {
+    "brief": "Check that the running kernel and command line match the expected stock state."
+  },
+  "platform/gpu-dma/host/check:472:preflight": {
+    "brief": "Validate boot selection, desktop readiness and host prerequisites before changing boot state."
+  },
+  "platform/gpu-dma/host/check:492:exclusive": {
+    "brief": "Hold the host operation lock through the lifetime of the returned handle."
+  },
+  "platform/gpu-dma/host/check:502:boot_files": {
+    "brief": "Locate the kernel, initial RAM disk, configuration and System.map for the release."
+  },
+  "platform/gpu-dma/host/check:509:trial_options": {
+    "brief": "Construct trial command-line options from the stock entry and package identity."
+  },
+  "platform/gpu-dma/host/check:519:boot_identity": {
+    "brief": "Resolve and validate the manifest's boot identity across permitted repackaging."
+  },
+  "platform/gpu-dma/host/check:527:trial_boot": {
+    "brief": "Detect a DMA kernel command line and optionally require one exact package identity."
+  },
+  "platform/gpu-dma/host/check:535:revoke": {
+    "brief": "Remove current USB, desktop and producer verification evidence."
+  },
+  "platform/gpu-dma/host/check:540:capture_paths": {
+    "brief": "Return the live grant and persistent pending marker for a recognized capture route."
+  },
+  "platform/gpu-dma/host/check:546:claim_request": {
+    "brief": "Record a fresh request together with peer identity and reject nonce reuse."
+  },
+  "platform/gpu-dma/host/check:554:begin_capture": {
+    "brief": "Start a capture confirmation for the current trial, withdrawing the previous grant."
+  },
+  "platform/gpu-dma/host/check:564:authorize": {
+    "brief": "Require authorization for a non-root peer and return false after reporting a denial."
+  },
+  "platform/gpu-dma/host/check:575:acknowledge": {
+    "brief": "Receive a bounded outcome from the same authorized peer and verify its request correlation."
+  },
+  "platform/gpu-dma/host/helper:11:DIRECTORY": {
+    "brief": "Installed host routines shared by the socket-activated helper."
+  },
+  "platform/gpu-dma/host/helper:12:IDENTITY": {
+    "brief": "Package enrollment expected on every request."
+  },
+  "platform/gpu-dma/host/helper:17:serve": {
+    "brief": "Handle a single peer transaction, retaining request identifiers for any failure response."
+  },
+  "platform/gpu-dma/host/helper:55:start": {
+    "brief": "Read the peer's process start time to distinguish reuse of a process ID."
+  },
+  "platform/gpu-dma/host/helper:64:same_peer": {
+    "brief": "Verify that the original requester still owns the connection."
+  },
+  "platform/gpu-dma/host/helper:143:correlation": {
+    "brief": "Request fields carried into the error reply when processing fails."
+  },
+  "platform/gpu-dma/host/install:15:enroll": {
+    "brief": "Validate a candidate package and install its enrollment and host services under the transaction lock."
+  },
+  "platform/gpu-dma/host/install:43:prepare": {
+    "brief": "Populate a private package tree before publishing the enrolled files."
+  },
+  "platform/gpu-dma/host/install:138:inspect_initramfs": {
+    "brief": "Reject an initial RAM disk missing required boot components or containing conflicting drivers."
+  },
+  "platform/gpu-dma/host/install:177:root_modules": {
+    "brief": "Select NVMe and root filesystem drivers for this distribution."
+  },
+  "platform/gpu-dma/host/install:181:build_initramfs": {
+    "brief": "Build the initial RAM disk with the chosen boot options and inspect the result."
+  },
+  "platform/gpu-dma/host/install:191:write_trial": {
+    "brief": "Write the platform's boot entry using the verified kernel, initial RAM disk and stock options."
+  },
+  "platform/gpu-dma/host/install:215:install": {
+    "brief": "Stage the boot artifacts and record their digests with the stock recovery state."
+  },
+  "platform/gpu-dma/host/install:282:activate_default": {
+    "brief": "Persist the DMA default, recording recovery evidence before changing the selection. Return reboot status."
+  },
+  "platform/gpu-dma/host/install:306:arm": {
+    "brief": "Preflight an installed trial against the current stock path before activating the requested nonce."
+  },
+  "platform/gpu-dma/host/restore:2:recover_capture": {
+    "brief": "Reconcile interrupted capture confirmations and remove grants that lack a completed handshake."
+  },
+  "platform/gpu-dma/host/restore:18:restore": {
+    "brief": "Withdraw volatile grants and restore stock boot selection. Record whether a reboot is needed."
+  },
+  "platform/gpu-dma/host/restore:32:preserve_crash_evidence": {
+    "brief": "Retain crash artifacts for diagnosis before changing recovery state."
+  },
+  "platform/gpu-dma/host/restore:48:evidence": {
+    "brief": "Collect boot health errors for the current or previous boot."
+  },
+  "platform/gpu-dma/host/restore:66:failed": {
+    "brief": "Revoke live grants and record the reason recovery could not complete."
+  },
+  "platform/gpu-dma/host/restore:77:recover": {
+    "brief": "Reconcile trial receipts against the running boot and publish the resulting boot health evidence."
+  },
+  "platform/gpu-dma/host/upgrade:17:HERE": {
+    "brief": "Directory containing the installed maintenance and verification routines."
+  },
+  "platform/gpu-dma/host/upgrade:18:IDENTITY": {
+    "brief": "Current enrollment used to distinguish first installation from replacement."
+  },
+  "platform/gpu-dma/host/upgrade:21:MAINTENANCE": {
+    "brief": "Persistent workspace for update inputs, recovery evidence and activation state."
+  },
+  "platform/gpu-dma/host/upgrade:24:maintenance_command": {
+    "brief": "Run a bounded maintenance operation and include the end of its output in failure diagnostics."
+  },
+  "platform/gpu-dma/host/upgrade:36:package_row": {
+    "brief": "Resolve one unambiguous package candidate from the allowed repositories."
+  },
+  "platform/gpu-dma/host/upgrade:50:downloaded": {
+    "brief": "Locate the exact package build and reject missing or symbolic paths."
+  },
+  "platform/gpu-dma/host/upgrade:57:verify_rpm": {
+    "brief": "Check the package's origin and signature before treating it as an update input."
+  },
+  "platform/gpu-dma/host/upgrade:89:configured_repositories": {
+    "brief": "Read the configured package repositories for policy selection."
+  },
+  "platform/gpu-dma/host/upgrade:95:stable_options": {
+    "brief": "Disable repositories whose names include testing or rawhide."
+  },
+  "platform/gpu-dma/host/upgrade:101:refresh_container_devices": {
+    "brief": "Refresh container device discovery when installed and loaded driver versions match. Defer a driver change until boot."
+  },
+  "platform/gpu-dma/host/upgrade:111:prepare": {
+    "brief": "Capture a reproducible set of Fedora kernel and driver inputs while preserving a recovery path."
+  },
+  "platform/gpu-dma/host/upgrade:221:status": {
+    "brief": "Report the installed, selected and pending boot states together with stock selection errors."
+  },
+  "platform/gpu-dma/host/upgrade:265:read_ready": {
+    "brief": "Read a completed preparation receipt and recompute reboot demand from the live kernel."
+  },
+  "platform/gpu-dma/host/upgrade:273:load_request": {
+    "brief": "Validate the staged request and its input digests, optionally repairing recoverable package identities."
+  },
+  "platform/gpu-dma/host/upgrade:299:recover_rpm_identity": {
+    "brief": "Recover a matching package file only when its identity agrees with the recorded selection."
+  },
+  "platform/gpu-dma/host/upgrade:319:install_updates": {
+    "brief": "Apply the verified set of host packages as a maintenance transaction."
+  },
+  "platform/gpu-dma/host/upgrade:336:stock_kmods": {
+    "brief": "Select the built stock NVIDIA modules and require coverage of the target kernel release."
+  },
+  "platform/gpu-dma/host/upgrade:351:copy_verified": {
+    "brief": "Copy a regular source file and check its expected digest before publishing the destination."
+  },
+  "platform/gpu-dma/host/upgrade:374:configure_boot_policy": {
+    "brief": "Configure persistent boot selection so stock package updates preserve the chosen default."
+  },
+  "platform/gpu-dma/host/upgrade:388:prune_stock_packages": {
+    "brief": "Remove superseded stock packages while retaining the selected recovery kernel."
+  },
+  "platform/gpu-dma/host/upgrade:403:prune_boot": {
+    "brief": "Archive superseded boot artifacts while protecting stable and candidate selections."
+  },
+  "platform/gpu-dma/host/upgrade:444:verify_boot_menu": {
+    "brief": "Check that the boot menu honors saved selections and no temporary selection remains."
+  },
+  "platform/gpu-dma/host/upgrade:454:stock_modules": {
+    "brief": "Validate the installed stock driver version and collect the modules for the release."
+  },
+  "platform/gpu-dma/host/upgrade:465:stock_recovery": {
+    "brief": "Record the boot files and driver artifacts needed to return to a stock kernel."
+  },
+  "platform/gpu-dma/host/upgrade:493:updated_stock": {
+    "brief": "Resolve the post-update stock entry and require the release selected by the request."
+  },
+  "platform/gpu-dma/host/upgrade:511:snapshot_entry_contents": {
+    "brief": "Rewrite a recovery entry to boot the snapshot and use its preserved images."
+  },
+  "platform/gpu-dma/host/upgrade:527:create_recovery": {
+    "brief": "Capture a root snapshot, copy boot artifacts and create a selectable recovery entry."
+  },
+  "platform/gpu-dma/host/upgrade:590:root_subvolume": {
+    "brief": "Read the Btrfs subvolume identifier used to recognize the recovery root."
+  },
+  "platform/gpu-dma/host/upgrade:597:check_recovery": {
+    "brief": "Confirm the snapshot, filesystem table, saved images and boot entry still match the recovery receipt."
+  },
+  "platform/gpu-dma/host/upgrade:617:restore_recovery_images": {
+    "brief": "Replace damaged recovery images using the verified saved copies."
+  },
+  "platform/gpu-dma/host/upgrade:631:restore_system": {
+    "brief": "Select the verified recovery snapshot and record the resulting boot state."
+  },
+  "platform/gpu-dma/host/upgrade:655:enroll_upgrade": {
+    "brief": "Enroll the staged replacement after checking its package identity and application artifacts."
+  },
+  "platform/gpu-dma/host/upgrade:729:activate": {
+    "brief": "Coordinate stock recovery, the verified application release and DMA package activation."
+  },
+  "platform/gpu-dma/host/upgrade:804:reboot_prepared": {
+    "brief": "Request a reboot only after confirming the prepared selection still belongs to this enrollment."
+  },
+  "platform/gpu-dma/host/upgrade:821:result": {
+    "brief": "Snapshot of maintenance status used by the command-line reporting path."
+  },
+  "platform/gpu-dma/host/upgrade:826:operation": {
+    "brief": "Requested maintenance operation and its arguments after the script name."
+  },
+  "platform/gpu-dma/host/verify:2:package": {
+    "brief": "Check the enrolled package and service policy, optionally requiring active units."
+  },
+  "platform/gpu-dma/host/verify:10:verify_files": {
+    "brief": "Verify that installed boot artifacts still belong to the enrolled package."
+  },
+  "platform/gpu-dma/host/verify:34:inspection": {
+    "brief": "Report installation and trial state, distinguishing checked package evidence from a status query."
+  },
+  "platform/gpu-dma/host/verify:85:verify_gpu_targets": {
+    "brief": "Match the deployment's PCI functions and GPU identities against live device information."
+  },
+  "platform/gpu-dma/host/verify:123:verify_installed_module": {
+    "brief": "Verify the module resolved for this kernel release against its expected artifact."
+  },
+  "platform/gpu-dma/host/verify:132:verified_producer": {
+    "brief": "Confirm the live producer's identity and interface, optionally activating it before checking."
+  },
+  "platform/gpu-dma/host/verify:149:health": {
+    "brief": "Check host health independently of runtime qualification."
+  },
+  "platform/gpu-dma/host/verify:154:current_trial": {
+    "brief": "Resolve the active trial and record its nonce for this boot."
+  },
+  "platform/gpu-dma/host/verify:180:verified_trial": {
+    "brief": "Return the trial nonce only when the live verification receipt still matches."
+  },
+  "platform/gpu-dma/host/verify:188:baseline": {
+    "brief": "Verify the kernel note digest and the match with the installed package profile."
+  },
+  "platform/gpu-dma/host/verify:193:verify_boot": {
+    "brief": "Verify the booted kernel and selected devices, returning notes for the verification receipt."
+  },
+  "platform/gpu-dma/host/verify:246:verify": {
+    "brief": "Validate the active trial and publish a fresh record of the verified producers."
+  },
+  "platform/gpu-dma/host/verify:287:application_identity": {
+    "brief": "Match the requesting application and its runtime against reviewed identities."
+  },
+  "platform/gpu-dma/host/verify:331:check_capture": {
+    "brief": "Validate capture evidence for the requester and return its route-specific grant path."
+  },
+  "platform/gpu-dma/host/verify:361:complete_capture": {
+    "brief": "Complete the peer acknowledgement and publish the capture result only after revalidation."
+  },
+  "platform/gpu-dma/host/verify:364:recheck": {
+    "brief": "Revalidate peer and capture state across the acknowledgement boundary."
+  },
+  "platform/gpu-dma/host/verify:391:confirm_result": {
+    "brief": "Send a correlated result and require acknowledgement from the original peer."
+  },
+  "platform/gpu-dma/nccl_publication_check.cpp:9:ncclMmltkPublicationCheck": {
+    "brief": "Test publication between two device ordinals in the selected transfer mode. A nonzero result can include a bounded reason."
+  },
+  "platform/gpu-dma/nccl_publication_check.cpp:10:main": {
+    "brief": "Validate the device pair, transfer flag and loaded NCCL library before reporting the publication check exit status."
+  },
+  "platform/gpu-dma/nccl_source.py:11:digest": {
+    "brief": "Read the file incrementally and return its SHA-256 digest."
+  },
+  "platform/gpu-dma/nccl_source.py:16:run": {
+    "brief": "Execute one checked source preparation or compilation step with a three-hour timeout."
+  },
+  "platform/gpu-dma/nccl_source.py:20:inventory": {
+    "brief": "Map every non-directory entry in the source tree to its digest by relative path."
+  },
+  "platform/gpu-dma/nccl_source.py:25:prepare": {
+    "brief": "Verify the selected source and construct the patched product tree used by the package build."
+  },
+  "platform/gpu-dma/nccl_source.py:49:build": {
+    "brief": "Build the pinned library and its publication probe, verify the SONAME and write the selection receipt."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:25:nvme_submit_sync_cmd": {
+    "brief": "Submit a command to the NVMe queue and wait for its completion status."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:26:BLOCK": {
+    "brief": "Common alignment and metadata page size in bytes."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:29:target": {
+    "brief": "Enrolled partition and its publication state shared by all open sessions."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:30:node": {
+    "brief": "Character device exposing this partition to admitted clients."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:31:list": {
+    "brief": "Membership in the module's set of enrolled targets."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:32:file": {
+    "brief": "Retained reference to the exclusive partition file."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:33:pci": {
+    "brief": "Controller whose DMA capabilities and presence must remain valid."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:34:disk": {
+    "brief": "Partition geometry rechecked before I/O."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:35:nsid": {
+    "brief": "Namespace identifier used for NVMe commands."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:36:media": {
+    "brief": "Digest binding on-disk metadata to this enrollment."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:37:name": {
+    "brief": "Backing storage for the per-partition endpoint name."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:38:info": {
+    "brief": "Public geometry and publication cursor returned by the information request."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:39:mutex": {
+    "brief": "Serializes writer admission and updates to the publication heads."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:40:depth": {
+    "brief": "Bounds concurrent device reads across sessions on this partition."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:41:failed": {
+    "brief": "Sticky media failure that prevents subsequent transfers."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:41:read_only": {
+    "brief": "Recovery could not establish safe append state. Reject new writers."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:41:writing": {
+    "brief": "An open session currently holds exclusive writer ownership."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:43:session": {
+    "brief": "Per-open generation selection and destination mapping, released on close."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:44:target": {
+    "brief": "Borrowed enrollment that owns the media and shared queue depth."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:45:mutex": {
+    "brief": "Serializes control requests against this open file."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:46:member": {
+    "brief": "Reserved or pinned extent bounding I/O on the session."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:47:writer": {
+    "brief": "Whether this open acquired the target's writer slot."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:48:gpu": {
+    "brief": "Referenced GPU whose memory aperture backs the destination."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:49:dma": {
+    "brief": "Retained DMA buffer for the current read destination."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:50:attach": {
+    "brief": "Attachment associating the buffer with the storage controller."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:51:table": {
+    "brief": "Mapped scatterlist required to contain a single device-memory extent."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:52:base": {
+    "brief": "Controller-visible start address of the mapped GPU extent."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:52:prp_dma": {
+    "brief": "Controller-visible address of the coherent page pointer list."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:53:capacity": {
+    "brief": "Usable bytes in the mapped destination."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:54:prps": {
+    "brief": "CPU view of the coherent NVMe page pointer array."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:56:targets": {
+    "brief": "Enrolled targets retained until module teardown."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:57:enrollment": {
+    "brief": "Serializes publication of new partition endpoints."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:58:valid_media": {
+    "brief": "Require a live disk and controller with unchanged geometry, identifier and DMA mask."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:63:transfer": {
+    "brief": "Perform an exact partition-relative transfer. Short I/O becomes an error."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:70:valid_record": {
+    "brief": "Check a record digest, enrollment identity and extent against this target."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:75:write_record": {
+    "brief": "Persist one checksummed page, flush it and verify by readback. Latch media errors."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:88:advance": {
+    "brief": "Update both head copies before making the new sequence and append cursor visible."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:101:history": {
+    "brief": "Walk reservation boundaries to validate the chain or locate an exact committed member."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:123:restore_heads": {
+    "brief": "Repair redundant heads without destroying the selected valid copy first."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:163:recover": {
+    "brief": "Resolve existing journal state or initialize an authorized empty target."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:191:generation": {
+    "brief": "Reserve, commit or pin a generation under the target lock. Enforce writer and reader roles."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:241:control": {
+    "brief": "Copy a bounded member range through host memory, requiring a writer for updates."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:259:unmap": {
+    "brief": "Release the page list, attachment mapping, buffer and GPU references held by this session."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:272:map_vram": {
+    "brief": "Validate and retain one contiguous device-memory destination for controller reads."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:300:read_vram": {
+    "brief": "Read an aligned pinned range in queue-sized commands. Honor queue admission and interruption."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:353:command": {
+    "brief": "Serialize one endpoint request and reject unsupported operation numbers."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:383:open_target": {
+    "brief": "Allocate session state and grant at most one writer on a writable target."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:403:release_target": {
+    "brief": "Drop the session mapping and release any writer slot on last close."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:414:operations": {
+    "brief": "File callbacks for an already enrolled partition."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:420:enroll": {
+    "brief": "Validate the privileged partition description and recover its state before registering an endpoint."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:470:admin_ops": {
+    "brief": "Restrict the administrative node to enrollment requests."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:471:admin": {
+    "brief": "Private endpoint for the host admission service."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:472:start": {
+    "brief": "Register the administrative endpoint when loading the module."
+  },
+  "platform/gpu-dma/nvme/nvme_vram.c:473:finish": {
+    "brief": "Unregister endpoints and release the retained partition and controller references."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:3:MMLTK_NVME_VRAM_RECORDS_H": {
+    "brief": "Keep the shared journal layout and checks single-defined within a translation unit."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:10:VR_FIRST": {
+    "brief": "Byte span occupied by both head copies, also reserved before each payload."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:11:VR_MAGIC": {
+    "brief": "On-disk marker distinguishing supported journal pages."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:12:VR_COMMITTED": {
+    "brief": "Head whose member has reached durable publication."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:12:VR_DESCRIPTOR": {
+    "brief": "Immutable metadata page describing the completed payload and digest."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:12:VR_INITIAL": {
+    "brief": "Empty journal state with sequence one."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:12:VR_RESERVED": {
+    "brief": "Space allocated to a writer before the payload digest is known."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:12:vr_role": {
+    "brief": "Distinguishes head states from the per-generation descriptor."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:13:vr_record": {
+    "brief": "One fixed-size journal page bound to the enrolled medium."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:14:magic": {
+    "brief": "Format marker checked before reading state-dependent fields."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:14:next": {
+    "brief": "First byte after the reserved member, or the first free position on empty media."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:14:role": {
+    "brief": "Selects the sequence and digest rules for this page."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:14:sequence": {
+    "brief": "Nonzero transition number used to compare redundant copies."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:15:media": {
+    "brief": "Enrollment digest preventing records from another target from being accepted."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:16:member": {
+    "brief": "Generation and payload extent covered by this transition."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:17:zero": {
+    "brief": "Reserved padding checked for zero on every read."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:18:checksum": {
+    "brief": "SHA-256 of all bytes preceding this field."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:20:vr_zero": {
+    "brief": "Return true if the entire supplied byte range is zero."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:26:vr_extent": {
+    "brief": "Validate alignment, capacity, nonempty payload and the generation, object and shard identities."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:30:vr_valid": {
+    "brief": "Verify a journal page against the supplied digest, media identity and role-specific invariants."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:36:vr_follows": {
+    "brief": "Accept identical copies or one legal forward transition between publication heads."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:42:vr_select": {
+    "brief": "Select the newest compatible valid head. Return null on contradictory evidence."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:48:vr_interval": {
+    "brief": "Check that a reservation starts at the expected cursor and stays within the history boundary."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:51:vr_description": {
+    "brief": "Require the next sequence and the same member identity apart from its newly supplied digest."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:56:VR_CHARGE": {
+    "brief": "Account for one unwritten reservation beyond the selected head."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:56:VR_CLEAN": {
+    "brief": "The next reservation slot is empty and permits normal append."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:56:VR_READ_ONLY": {
+    "brief": "Preserve reads while refusing to allocate over ambiguous tail state."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:56:vr_recovery": {
+    "brief": "Classifies whether recovery may advance the append cursor safely."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:57:vr_tail": {
+    "brief": "Classify the tail from the selected head, possible extra reservation and surrounding empty pages."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_records.h:63:vr_repair_first": {
+    "brief": "Return the index of the redundant copy to update before touching the selected head."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:3:MMLTK_NVME_VRAM_H": {
+    "brief": "Protect the shared storage request layout from repeated inclusion."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:6:NVME_VRAM_ABI": {
+    "brief": "Interface version required at enrollment."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:7:NVME_VRAM_BLOCK": {
+    "brief": "Alignment in bytes for journal pages and direct GPU reads."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:8:NVME_VRAM_MAX": {
+    "brief": "Maximum bytes accepted by one control or device transfer."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:9:NVME_VRAM_DEPTH": {
+    "brief": "Maximum number of admitted direct reads per target."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:11:nvme_vram_target": {
+    "brief": "Host-supplied identity and geometry for one exclusively opened partition."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:12:abi": {
+    "brief": "Version of the request layout used by the caller."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:13:partition": {
+    "brief": "Exclusive partition descriptor at enrollment. Information queries redact it."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:14:base": {
+    "brief": "Partition start in bytes relative to the namespace."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:15:bytes": {
+    "brief": "Partition capacity in bytes."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:16:serial": {
+    "brief": "Storage serial checked against the approved target."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:17:partuuid": {
+    "brief": "Partition UUID identifying the scoped endpoint."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:18:enrollment": {
+    "brief": "Unique enrollment identifier associated with this allocation of the medium."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:19:bus": {
+    "brief": "Controller PCI bus number."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:19:devfn": {
+    "brief": "Packed controller slot and function number."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:19:domain": {
+    "brief": "PCI segment containing the storage controller."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:19:nsid": {
+    "brief": "NVMe namespace holding the designated partition."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:20:initialize": {
+    "brief": "Permit first-use initialization of an eligible empty target."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:20:reserved": {
+    "brief": "Must remain zero for this request version."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:22:nvme_vram_info": {
+    "brief": "Readback of the enrolled target, current journal head and controller addressing capability."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:23:target": {
+    "brief": "Enrollment details with the original descriptor removed."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:24:next": {
+    "brief": "Partition-relative byte position for the next reservation."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:25:sequence": {
+    "brief": "Published head sequence used when checking journal progress."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:26:dma_mask": {
+    "brief": "Controller DMA address mask captured at enrollment."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:28:nvme_vram_generation": {
+    "brief": "Identifies an immutable object shard and its payload extent."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:29:bytes": {
+    "brief": "Aligned nonzero length of the payload in bytes."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:29:generation": {
+    "brief": "Nonzero version distinguishing successive publications of this object."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:29:offset": {
+    "brief": "Partition-relative start of the payload after its journal pages."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:30:digest": {
+    "brief": "Zero at reservation. A committed or pinned member carries its content digest."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:30:object": {
+    "brief": "Stable identifier shared by the shards of an object."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:30:shard": {
+    "brief": "Identifier of the selected shard within that object."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:32:nvme_vram_control": {
+    "brief": "Host-memory transfer within the current generation."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:33:address": {
+    "brief": "User-space address of the source or destination buffer."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:33:offset": {
+    "brief": "Byte displacement from the current member's payload start."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:34:bytes": {
+    "brief": "Nonzero transfer length bounded by the per-request maximum."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:34:reserved": {
+    "brief": "Must be zero to use the current transfer layout."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:36:nvme_vram_mapping": {
+    "brief": "Request to bind a DMA-exported GPU destination to a reader."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:37:dmabuf": {
+    "brief": "Open descriptor for the exported destination buffer."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:38:bus": {
+    "brief": "PCI bus containing the GPU."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:38:devfn": {
+    "brief": "Packed GPU slot and function."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:38:domain": {
+    "brief": "PCI segment containing the GPU."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:39:bytes": {
+    "brief": "Destination mapping length in bytes. Both the mapping and its backing allocation must fit within 1 GiB."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:41:nvme_vram_read": {
+    "brief": "Direct read from the selected member to an already mapped GPU buffer."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:42:destination": {
+    "brief": "Aligned byte displacement within the mapped destination."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:42:offset": {
+    "brief": "Aligned source byte displacement within the pinned payload."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:43:bytes": {
+    "brief": "Aligned length that must fit both ranges and the transfer limit."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:43:reserved": {
+    "brief": "Must be zero for direct reads."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:45:NVME_VRAM_ENROLL": {
+    "brief": "Register a verified exclusive partition through the administrative endpoint."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:46:NVME_VRAM_INFO": {
+    "brief": "Read the current target geometry and publication cursor."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:47:NVME_VRAM_BEGIN": {
+    "brief": "Reserve the next payload extent on a writer session."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:48:NVME_VRAM_WRITE": {
+    "brief": "Copy host bytes into the writer's reserved member."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:49:NVME_VRAM_METADATA": {
+    "brief": "Copy a member range back to a userspace buffer."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:50:NVME_VRAM_COMMIT": {
+    "brief": "Publish a reserved generation together with its final digest."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:51:NVME_VRAM_PIN": {
+    "brief": "Select a previously committed generation by exact member identity."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:52:NVME_VRAM_MAP": {
+    "brief": "Bind a verified GPU buffer as this session's read destination."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:53:NVME_VRAM_READ": {
+    "brief": "Transfer aligned member bytes directly into the mapped destination."
+  },
+  "platform/gpu-dma/nvme/nvme_vram_uapi.h:54:NVME_VRAM_FLUSH": {
+    "brief": "Require writer ownership to flush pending writes to storage."
+  },
+  "platform/gpu-dma/prepare-stock:11:INPUT": {
+    "brief": "Mounted request and downloaded package set supplied by the maintenance host."
+  },
+  "platform/gpu-dma/prepare-stock:12:OUTPUT": {
+    "brief": "Persistent destination for reviewed source trees and preparation receipts."
+  },
+  "platform/gpu-dma/prepare-stock:13:request": {
+    "brief": "Selected stock kernel, recovery kernel and matching driver packages."
+  },
+  "platform/gpu-dma/prepare-stock:14:lock": {
+    "brief": "Pinned identities for the upstream sources used alongside the stock packages."
+  },
+  "platform/gpu-dma/prepare-stock:17:digest": {
+    "brief": "Compute the SHA-256 identity of an input or staged file."
+  },
+  "platform/gpu-dma/prepare-stock:22:run": {
+    "brief": "Run a checked preparation step and optionally return its captured output."
+  },
+  "platform/gpu-dma/prepare-stock:28:unpack": {
+    "brief": "Extract an RPM into an isolated directory and check both pipeline processes."
+  },
+  "platform/gpu-dma/prepare-stock:40:identity": {
+    "brief": "Digest binding prepared files to this exact maintenance request."
+  },
+  "platform/gpu-dma/prepare-stock:41:recipe": {
+    "brief": "Digest invalidating prepared files after any change to the preparation script."
+  },
+  "platform/gpu-dma/prepare-stock:42:target": {
+    "brief": "Cache destination shared only by matching request and recipe identities."
+  },
+  "platform/gpu-dma/prepare-stock:45:work": {
+    "brief": "Temporary tree discarded on preparation failure."
+  },
+  "platform/gpu-dma/prepare-stock:49:top": {
+    "brief": "Private RPM build root for preparing the stock kernel."
+  },
+  "platform/gpu-dma/prepare-stock:50:sources": {
+    "brief": "Extracted inputs consumed by the distribution's kernel specification."
+  },
+  "platform/gpu-dma/prepare-stock:54:spec": {
+    "brief": "Distribution recipe used to reproduce the patched stock source."
+  },
+  "platform/gpu-dma/prepare-stock:58:trees": {
+    "brief": "Candidate kernel roots. Preparation requires a unique matching tree."
+  },
+  "platform/gpu-dma/prepare-stock:63:stage": {
+    "brief": "Private destination assembled before the preparation cache is published."
+  },
+  "platform/gpu-dma/prepare-stock:65:dma": {
+    "brief": "Locked upstream kernel selection supplying the DMA patch series."
+  },
+  "platform/gpu-dma/prepare-stock:66:checkout": {
+    "brief": "Local source tree at the pinned DMA revision."
+  },
+  "platform/gpu-dma/prepare-stock:74:delta": {
+    "brief": "Binary-safe difference representing the upstream DMA changes."
+  },
+  "platform/gpu-dma/prepare-stock:82:configs": {
+    "brief": "Candidate stock configurations matched to the requested release."
+  },
+  "platform/gpu-dma/prepare-stock:90:archives": {
+    "brief": "Driver source archives discovered in the downloaded package."
+  },
+  "platform/gpu-dma/prepare-stock:93:installed_archive": {
+    "brief": "Distribution archive path corresponding to the requested driver version."
+  },
+  "platform/gpu-dma/prepare-stock:97:licenses": {
+    "brief": "License inputs retained with the prepared driver source."
+  },
+  "platform/gpu-dma/prepare-stock:101:source_rpms": {
+    "brief": "Source RPM candidates extracted from the driver build package."
+  },
+  "platform/gpu-dma/prepare-stock:104:kmod_top": {
+    "brief": "Separate build root for generating stock recovery modules."
+  },
+  "platform/gpu-dma/prepare-stock:106:releases": {
+    "brief": "Distinct requested and recovery kernel releases requiring modules."
+  },
+  "platform/gpu-dma/prepare-stock:114:driver_trees": {
+    "brief": "Candidate prepared open driver trees. Ambiguity aborts staging."
+  },
+  "platform/gpu-dma/prepare-stock:119:driver_source": {
+    "brief": "Destination for the reusable driver source and accompanying notices."
+  },
+  "platform/gpu-dma/prepare-stock:124:modules": {
+    "brief": "Built NVIDIA module packages selected for stock boot support."
+  },
+  "platform/gpu-dma/prepare-stock:131:record": {
+    "brief": "Preparation receipt binding the request, recipe and staged file identities."
+  },
+  "platform/gpu-dma/prepare-ubuntu:10:package_path": {
+    "brief": "Resolve the pinned package entry to its archive path in a distribution index."
+  },
+  "platform/gpu-dma/prepare-ubuntu:27:prepare": {
+    "brief": "Stage matching kernel configuration and driver sources from verified Ubuntu packages."
+  },
+  "platform/gpu-dma/prepare-ubuntu:33:fetch": {
+    "brief": "Download a repository-relative input to the selected workspace path."
+  },
+  "platform/gpu-dma/prepare-ubuntu:57:archive": {
+    "brief": "Verify the component index and package before returning a cached archive path."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:17:capture": {
+    "brief": "One supervised open file's camera, GPU buffer and in-flight USB requests."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:18:lock": {
+    "brief": "Serializes configuration, streaming operations and disconnect cleanup."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:19:device": {
+    "brief": "Referenced USB device selected for this file."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:20:interface": {
+    "brief": "Streaming interface claimed for the capture lifetime."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:21:binding": {
+    "brief": "Validated supervisor selection retained across stream setup."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:22:gpu": {
+    "brief": "PCI device backing the imported GPU destination."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:23:buffer": {
+    "brief": "Reference keeping the exported capture buffer alive."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:24:attachment": {
+    "brief": "Controller attachment used to obtain DMA addresses."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:25:mapping": {
+    "brief": "Mapped segment table checked against the device memory range."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:26:requests": {
+    "brief": "Reusable USB request objects allocated when the file opens."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:27:result": {
+    "brief": "Batch coordinates and per-request results retained until successful reap."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:28:ready": {
+    "brief": "Poll waiters notified on batch completion or disconnect."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:29:pending": {
+    "brief": "Outstanding callbacks in the current batch. Read results only once this reaches zero."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:30:next": {
+    "brief": "Required sequence of the first request in the next batch."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:31:bound": {
+    "brief": "The supervisor has fixed the camera selection for this open file."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:31:disconnected": {
+    "brief": "Device removal has terminated the stream and must be reported to pollers."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:31:queued": {
+    "brief": "A submitted batch is still active or waiting to be reaped."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:33:producer": {
+    "brief": "USB driver responsible for release notifications on explicitly claimed interfaces."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:34:drain": {
+    "brief": "Cancel outstanding work and relinquish the GPU mapping before releasing its backing objects."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:45:disconnected": {
+    "brief": "Detach interface state and wake blocked clients after terminating capture."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:55:reviewed_uvc": {
+    "brief": "Check the UVC 1.00 control header and its single streaming interface."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:69:memory_bar": {
+    "brief": "Check that a PCI memory resource is assigned, enabled and addressable."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:74:dma_range_reachable": {
+    "brief": "Validate the complete mapped range against the host controller's addressing limits."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:80:select_camera": {
+    "brief": "Locate the requested supported camera on the specified USB bus."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:115:bind_camera": {
+    "brief": "Allow the supervisor to bind one camera selection to the open file."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:130:configure": {
+    "brief": "Negotiate the requested UVC mode and verify that the device committed the selected payload size."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:157:start": {
+    "brief": "Validate the bound camera and exported destination, then prepare the streaming mapping."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:199:completed": {
+    "brief": "Publish transfer status and byte count before notifying waiters of the last completion."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:207:submit": {
+    "brief": "Queue the next contiguous request sequence within the mapped buffer. Reject overlapping batches."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:235:control": {
+    "brief": "Dispatch stream configuration, submission, result collection and teardown for the open file."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:263:ready": {
+    "brief": "Report a readable completed batch or a hangup on device removal."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:269:open_stream": {
+    "brief": "Require a supervised open and allocate request storage before returning a capture handle."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:288:release_stream": {
+    "brief": "Drain the stream and drop interface, device and request references on close."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:304:no_automatic_binding": {
+    "brief": "Prevent automatic USB probing from claiming devices outside explicit selection."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:305:operations": {
+    "brief": "File operations for the supervised camera stream, including completion polling."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:313:endpoint": {
+    "brief": "Character device through which the supervisor opens capture sessions."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:324:producer_init": {
+    "brief": "Register the explicit-claim USB driver and capture endpoint."
+  },
+  "platform/gpu-dma/usb/usb_vram.c:332:producer_exit": {
+    "brief": "Unregister the capture endpoint and USB driver on module removal."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:3:MMLTK_USB_VRAM_UAPI_H": {
+    "brief": "Prevent repeated declarations of the shared capture interface."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:6:USB_VRAM_ABI": {
+    "brief": "Version of the supervisor-to-producer request layout."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:7:USB_VRAM_OBSERVE": {
+    "brief": "Request per-transfer completion timestamps for this batch."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:8:USB_VRAM_NODE": {
+    "brief": "Device node opened by the capture supervisor."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:9:USB_VRAM_DEPTH": {
+    "brief": "Maximum number of USB requests participating in one batch."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:10:USB_VRAM_CHUNK": {
+    "brief": "Bytes assigned to each bulk transfer in the mapped buffer."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:11:USB_VRAM_SLOT_BYTES": {
+    "brief": "Reserved capacity of one capture slot in bytes."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:12:USB_VRAM_SLOTS": {
+    "brief": "Number of slots covered by the exported capture mapping."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:14:usb_vram_camera": {
+    "brief": "Recognize the supported camera across its link-speed-dependent product identifiers."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:16:usb_vram_binding": {
+    "brief": "Supervisor selection identifying the USB stream and GPU destination."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:17:abi": {
+    "brief": "Caller interface version checked when establishing the binding."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:17:bus": {
+    "brief": "USB bus number of the selected device."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:17:device": {
+    "brief": "Device address on the chosen bus."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:18:control": {
+    "brief": "UVC control interface number. Must be zero."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:18:endpoint": {
+    "brief": "Pass zero. On success, receives the selected bulk-IN endpoint address."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:18:reserved": {
+    "brief": "Must be zero for the current binding layout."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:18:stream": {
+    "brief": "UVC streaming interface number. Must be one."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:19:gpu_pci": {
+    "brief": "PCI address of the GPU expected to back the imported buffer."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:21:usb_vram_mode": {
+    "brief": "Stream configuration exchanged during UVC negotiation."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:22:dmabuf_fd": {
+    "brief": "Descriptor for the exported GPU capture allocation."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:23:frame_bytes": {
+    "brief": "Expected bytes in one frame of the selected video mode."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:23:interval": {
+    "brief": "UVC frame interval in units of 100 nanoseconds."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:23:payload_bytes": {
+    "brief": "Pass zero to receive the negotiated maximum payload size in bytes."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:24:endpoint": {
+    "brief": "Streaming endpoint selected for the configured mode."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:24:format": {
+    "brief": "UVC format descriptor index."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:24:frame": {
+    "brief": "Frame descriptor index within the chosen format."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:24:reserved": {
+    "brief": "Must be zero for the current stream mode."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:26:usb_vram_batch": {
+    "brief": "One ordered group of transfers into the capture allocation."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:27:sequence": {
+    "brief": "Sequence number of the first transfer. Success advances it by the batch count."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:28:count": {
+    "brief": "Number of consecutive USB requests to submit."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:28:flags": {
+    "brief": "Optional observation bits. Unknown bits invalidate the request."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:28:offset": {
+    "brief": "Chunk-aligned starting byte offset in the mapped area. The batch must fit one slot."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:28:reserved": {
+    "brief": "Must be zero for batch submission."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:30:usb_vram_result": {
+    "brief": "Completed batch with results indexed in submission order."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:31:batch": {
+    "brief": "Original request coordinates identifying the completed work."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:32:ingress_ns": {
+    "brief": "Monotonic completion times in nanoseconds, populated only when observation was requested."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:33:actual": {
+    "brief": "Number of bytes actually delivered by each USB request."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:34:status": {
+    "brief": "Individual USB completion codes, including transfer failures."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:36:USB_VRAM_BIND": {
+    "brief": "Select the camera and GPU once on a supervised open file."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:37:USB_VRAM_START": {
+    "brief": "Negotiate the mode and attach the exported capture buffer."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:38:USB_VRAM_QUEUE": {
+    "brief": "Submit a batch when the preceding result has been reaped."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:39:USB_VRAM_REAP": {
+    "brief": "Copy a completed result to the caller and release its batch slot on success."
+  },
+  "platform/gpu-dma/usb/usb_vram_uapi.h:40:USB_VRAM_STOP": {
+    "brief": "Terminate outstanding stream work and release its mapping."
+  }
+}

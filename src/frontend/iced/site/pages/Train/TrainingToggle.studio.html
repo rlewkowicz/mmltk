@@ -1,0 +1,8 @@
+<bindings>
+  prop label: Text
+  prop value: Field
+  prop disabled: Bool
+</bindings>
+<template>
+  <input type="checkbox" class="control toggle" label={label} bind={value} disabled={disabled} cadence="debounced" />
+</template>

@@ -1,0 +1,17 @@
+<use style="./status.scss" />
+<bindings>
+  prop info: Bool
+  prop activate: Interaction
+</bindings>
+<template>
+  <button interaction={activate} class="action command" class:command--info={info}>
+    <div class="flex-row centered" title={info ? "System Info" : "Settings"}>
+      <img class="command-icon" src={info ? Icon.Compute : Icon.Settings} alt="" />
+    </div>
+  </button>
+</template>
+<style>
+  .command-icon { box-sizing: border-box; }
+  .command { width: $settings-width; height: 32px; padding: 0; }
+  .command--info { width: $info-width; }
+</style>

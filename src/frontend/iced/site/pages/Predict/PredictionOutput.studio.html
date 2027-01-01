@@ -1,0 +1,46 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<use component="CompiledSaving" from="./CompiledSaving.studio.html" />
+<use component="VideoSaving" from="./VideoSaving.studio.html" />
+<bindings>
+  page save: PredictionSaving
+  page settings: PredictDraft
+  slot output
+</bindings>
+<template>
+  <Card symbol={Icon.Folder} frame="predict.card.output" title="Output">
+    <div class="field-list">
+      <slot name="output" message="OutputChange" on:message={save.output($event)} />
+      <hr class="rule" />
+      <if let="draft" value={save.draft}>
+        <div class="field-list">
+          <div id="predict.save.image.section" reveal={draft.source.kind == SourceKind.SingleImage}>
+            <input type="checkbox" class="control toggle" id="predict.save.image" label="Save sample"
+                   bind={settings.workflows.predict.saving.single_enabled} cadence="immediate" />
+          </div>
+          <div id="predict.save.compiled.section" reveal={draft.source.kind == SourceKind.CompiledDataset}>
+            <div class="field-list">
+              <input type="checkbox" class="control toggle" id="predict.save.compiled" label="Save samples"
+                     bind={settings.workflows.predict.saving.compiled_enabled} cadence="immediate" />
+              <div id="predict.save.compiled.options" reveal={draft.saving.compiledenabled}>
+                <CompiledSaving save={save} settings={settings} path={draft.source.compiledpath} mode={draft.saving.compiledmode} />
+              </div>
+            </div>
+          </div>
+          <div id="predict.save.video.section" reveal={draft.source.kind == SourceKind.VideoFile}>
+            <div class="field-list">
+              <input type="checkbox" class="control toggle" id="predict.save.video" label="Save video"
+                     bind={settings.workflows.predict.saving.video_enabled} cadence="immediate" />
+              <div id="predict.save.video.options" reveal={draft.saving.videoenabled}>
+                <VideoSaving save={save} settings={settings} mode={draft.saving.videomode} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </if>
+      <div id="predict.save.json.options" reveal={!save.video}>
+        <input type="checkbox" class="control toggle" label="Save prediction JSON" id="predict.save.json"
+               bind={settings.workflows.predict.write_report_json} cadence="immediate" />
+      </div>
+    </div>
+  </Card>
+</template>

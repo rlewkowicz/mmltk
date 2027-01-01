@@ -1,0 +1,9 @@
+@keyframes perimeter {
+  from { phase: 0; }
+  to { phase: 1; }
+}
+
+.busy {
+  effect: progress-border 2px;
+  animation: perimeter 2400ms linear infinite;
+}

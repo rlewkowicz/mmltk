@@ -1,0 +1,12 @@
+<bindings>
+  prop width: F32
+  prop position: ScrollPosition
+  slot default
+</bindings>
+<template>
+  <div width={width} class="workflow-inspector" id="workflow.diagnostics">
+    <div class="fill pane-scroll" id="workflow.inspector.scroll" remember={position}>
+      <div class="dock-stack"><slot /></div>
+    </div>
+  </div>
+</template>

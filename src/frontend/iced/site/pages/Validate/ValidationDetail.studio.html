@@ -1,0 +1,13 @@
+<bindings>
+  slot workspace
+  slot detail?
+</bindings>
+<template>
+  <div class="site layer-stack detail">
+    <slot name="workspace" />
+    <slot name="detail" absolute={true} />
+  </div>
+</template>
+<style>
+  .detail { min-height: 600px; overflow: clip; }
+</style>

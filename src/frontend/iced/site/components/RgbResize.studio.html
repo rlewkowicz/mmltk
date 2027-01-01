@@ -1,0 +1,32 @@
+<bindings>
+  input resize: ResizeOptions
+  derive native = resize.selected == RgbResizeMethod.Native
+</bindings>
+<template>
+  <div class="site field-list">
+    <span class="field__hint">Resize method</span>
+    <div class="grid grid--pair">
+      <button class="action" id={resize.frame + ".native"} selected={native && !resize.perceptual}
+              disabled={!resize.editable} on:press={resize.invoke(RgbResizeMethod.Native, typed(Bool, false))}>
+        AVIR
+      </button>
+      <if test={resize.allowPerceptual}>
+        <button class="action" id={resize.frame + ".perceptual"} selected={native && resize.perceptual}
+                disabled={!resize.editable} on:press={resize.invoke(RgbResizeMethod.Native, typed(Bool, true))}>
+          Perceptual downscaling
+        </button>
+      </if>
+      <button class="action" id={resize.frame + ".torch"}
+              selected={resize.selected == RgbResizeMethod.TorchBilinear}
+              disabled={!resize.editable} on:press={resize.invoke(RgbResizeMethod.TorchBilinear, typed(Bool, false))}>
+        PyTorch bilinear
+      </button>
+      <button class="action" id={resize.frame + ".torch_antialias"}
+              selected={resize.selected == RgbResizeMethod.TorchBilinearAntialias}
+              disabled={!resize.editable}
+              on:press={resize.invoke(RgbResizeMethod.TorchBilinearAntialias, typed(Bool, false))}>
+        PyTorch bilinear + antialias
+      </button>
+    </div>
+  </div>
+</template>

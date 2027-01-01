@@ -1,0 +1,29 @@
+<use component="Card" from="../../components/Card.studio.html" />
+<bindings>
+  page remote: RemoteTraining
+</bindings>
+<template>
+  <Card symbol={Icon.Cloud} frame="train.card.remote" title="Remote training"
+        collapsed={!remote.has_offers && !remote.stop && !remote.retry && !remote.start}>
+    <div class="field-list">
+      <div class="grid grid--pair-short">
+        <button class="action" id="train.offers.find" on:press={remote.find}>Find offers</button>
+        <button class="action" id="train.offers.clear" on:press={remote.clear}>Clear offers</button>
+      </div>
+      <div class="control-list">
+        <for each={remote} as="row" key={row.offer.offerid}>
+          <button class="action" id={id("train.offer", row.offer.offerid)}
+                  disabled={!row.available}
+                  on:press={remote.select(typed(ProviderOfferIdentity, row.identity))}>
+            {row.offer.gpuname} ×{row.offer.gpucount} · ${fixed(row.offer.hourlyprice, 2)}/hr · {row.offer.location}
+          </button>
+        </for>
+      </div>
+      <div class="grid grid--pair-short">
+        <button class="action" id="train.remote.start" on:press={remote.start}>Start remote</button>
+        <button class="action" id="train.remote.stop" on:press={remote.stop}>Stop remote</button>
+      </div>
+      <button class="action" id="train.remote.retry_reconciliation" on:press={remote.retry}>Retry reconciliation</button>
+    </div>
+  </Card>
+</template>

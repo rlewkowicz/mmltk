@@ -1,0 +1,67 @@
+<use component="Card" from="./Card.studio.html" />
+<bindings>
+  input gpu: Devices
+  derive page = gpu.workflow
+</bindings>
+<template>
+  <Card symbol={Icon.Compute} frame={id(page, "card.gpu")} title="Compute">
+    <div class="field-list">
+      <if test={gpu.empty}><span>No CUDA GPUs available</span></if>
+      <for each={gpu} as="device" key={device.ordinal}>
+        <input type="checkbox" id={id(page, "gpu.device", debug(device.ordinal))}
+               checked={device.chosen} disabled={!device.editable} label={device.label}
+               on:change={gpu.device(typed(I32, device.ordinal), $event)} class="control" />
+      </for>
+      <if test={page == FeatureId.Train}>
+        <for each={gpu.training} as="ranks" key={ranks.workflow}>
+          <if test={ranks.pairing_available}>
+            <input type="checkbox" id="train.gpu.paired" label="Two workers per GPU"
+                   disabled={!gpu.editable} checked={ranks.paired} on:change={gpu.paired($event)} class="control" />
+            <for each={ranks} as="mode" key={mode}>
+              <input type="checkbox" id={id(page, "gpu.transport", debug(mode))}
+                     checked={ranks.active == mode} disabled={!gpu.editable || ranks.active == mode}
+                     label={match mode {
+                       TrainingTransport.Ordinary => "Ordinary",
+                       TrainingTransport.CudaStore => "CUDA writes",
+                       TrainingTransport.VulkanTransfer => "Vulkan transfers",
+                       TrainingTransport.NativeMultiRank => "Native multi-rank (experimental)"
+                     }}
+                     on:change={gpu.transport(typed(TrainingTransport, mode), $event)} class="control" />
+            </for>
+          </if>
+          <span class="field__hint">Rank order: {ranks.order}</span>
+        </for>
+      </if>
+      <if test={page == FeatureId.Train || page == FeatureId.Validate || page == FeatureId.Predict}>
+        <for each={gpu.precision} as="selection" key={selection.workflow}>
+          <span class="field__hint">Precision</span>
+          <div class="grid grid--trio-radio">
+            <for each={selection} as="precision" key={precision}>
+              <input type="radio" id={id(page, "precision", match precision {
+                       ComputePrecision.Float32 => "fp32",
+                       ComputePrecision.Float16 => "fp16",
+                       ComputePrecision.BFloat16 => "bf16"
+                     })} checked={precision == selection.value} disabled={!gpu.editable || !selection.native}
+                     label={match precision {
+                       ComputePrecision.Float32 => "FP32",
+                       ComputePrecision.Float16 => "AMP FP16",
+                       ComputePrecision.BFloat16 => "AMP BF16"
+                     }} on:press={gpu.precision(typed(ComputePrecision, precision))} class="control precision" />
+            </for>
+          </div>
+          <if test={!selection.native}>
+            <span class="field__hint">ONNX and TensorRT use the precision stored in the model. These choices apply to native weights.</span>
+            <else>
+              <if test={page == FeatureId.Train}>
+                <span class="field__hint">Training validation uses the same precision.</span>
+              </if>
+            </else>
+          </if>
+        </for>
+      </if>
+    </div>
+  </Card>
+</template>
+<style>
+  .precision { font-size: 12px; }
+</style>

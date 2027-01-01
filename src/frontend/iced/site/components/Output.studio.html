@@ -1,0 +1,41 @@
+<bindings>
+  input output: WorkflowOutput
+  slot details?
+  derive manual = output.automatic ? "" : output.manual
+  derive current = empty(output.directory) && !output.automatic ? output.manual : output.directory
+</bindings>
+<template>
+  <div class="site field-list">
+    <div class="section-list wide">
+      <input type="checkbox" class="control toggle" label="Auto output" checked={output.automatic}
+             disabled={!output.editable} on:change={output.auto($event)} />
+      <button class="action wide" id={id(output.workflow, "output.browse")}
+              on:press={output.browse} title={empty(current) ? "Browse output" : current}>
+        <div class="panel-row wide align-center">
+          <img class="panel-icon" src={Icon.Folder} alt="" />
+          <span class="grow truncate card-name">Browse output</span>
+          <img class="panel-icon" src={Icon.Chevron(false)} alt="" />
+        </div>
+      </button>
+    </div>
+    <if test={!empty(current)}><span class="field__hint selectable">{current}</span></if>
+    <if test={!empty(manual) && manual != current}>
+      <span class="field__hint selectable">Next output: {manual}</span>
+    </if>
+    <for each={output.artifacts} as="artifact" key={key(artifact.path, artifact.occurrence)}>
+      <span class="field__hint selectable">{artifact.path}</span>
+    </for>
+    <for each={output.facts} as="snapshot" key={snapshot.directory}>
+      <if test={snapshot.completedsamples > 0}>
+        <span class="field__hint selectable">{snapshot.completedsamples} samples: {snapshot.samplesdirectory}</span>
+      </if>
+      <if test={!empty(snapshot.recentsample)}>
+        <span class="field__hint selectable">{snapshot.recentsample}</span>
+      </if>
+      <if test={!empty(snapshot.partialvideo)}>
+        <span class="field__hint selectable">Recoverable video: {snapshot.partialvideo}</span>
+      </if>
+    </for>
+    <slot name="details" />
+  </div>
+</template>

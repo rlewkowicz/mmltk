@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Only the host handles Git authentication and signing. Never initialize or rewrite history here.
+set -euo pipefail
+cd "${1:?missing checkout}"
+## Physical checkout path used to verify the publication worktree.
+root=$(pwd -P)
+## Separate Git repository for the static pages, pinned by the application.
+published=$root/website/published
+## Only the tree checked by the site audit can be promoted.
+site=$root/build/docs/site
+## Expected author and committer on both repositories.
+name='Ryan Lewkowicz'
+## GitHub address that must also be the verified SSH principal.
+email='17415445+rlewkowicz@users.noreply.github.com'
+## Compare both Git identity fields against one complete identity.
+identity="$name <$email>"
+
+## Stop before changing a ref if a release invariant fails.
+fail() {
+    printf 'docs: %s\n' "$*" >&2
+    exit 1
+}
+
+## Verify the actual commit object, including both Git identities and the trusted SSH principal.
+verify() {
+    local repo=$1 revision=$2
+    git -C "$repo" verify-commit "$revision"
+    [[ $(git -C "$repo" show -s --format='%an <%ae>|%cn <%ce>|%GS' "$revision") == "$identity|$identity|$email" ]] \
+        || fail "unexpected identities for $revision"
+}
+
+## Match both read and push destinations, even if origin has an independent push URL.
+check_remote() {
+    local repo=$1 slug=$2 url
+    while IFS= read -r url; do
+        case "$url" in
+            "git@github.com:$slug"|"https://github.com/$slug") ;;
+            *) fail "unexpected remote for $slug" ;;
+        esac
+    done < <(git -C "$repo" remote get-url --all origin; git -C "$repo" remote get-url --push --all origin)
+    [[ $(git -C "$repo" ls-remote --exit-code origin refs/heads/main | cut -f1) == "$(git -C "$repo" rev-parse HEAD)" ]] \
+        || fail "local and remote main differ for $slug"
+}
+
+## A detached submodule is normal. It must still point to the deployed main revision.
+preflight() {
+    [[ $(git branch --show-current) == main ]] || fail "publish from main"
+    [[ -f "$published/.git" && $(git -C "$published" rev-parse --show-toplevel) == "$published" ]] \
+        || fail "initialize the website/published submodule first"
+    [[ -z $(git status --porcelain --ignore-submodules=none --untracked-files=all) ]] || fail "commit changes before publishing"
+    [[ -z $(git -C "$published" status --porcelain --untracked-files=all) ]] || fail "publication checkout is dirty"
+    check_remote "$root" rlewkowicz/mmltk.git
+    check_remote "$published" mmltk/mmltk.github.io.git
+    verify "$root" HEAD
+    verify "$published" HEAD
+}
+
+## Prepare signed commits with isolated indexes. Neither worktree changes during signing.
+publish() {
+    local previous source target page_tree page_commit pin_tree pin_commit
+    previous=$(git -C "$published" rev-parse HEAD)
+    source=$(git rev-parse HEAD)
+    target=$(git -C "$published" rev-parse --absolute-git-dir)
+    page_tree=$(
+        cd "$site"
+        export GIT_INDEX_FILE="$tmp/site" GIT_DIR="$target" GIT_WORK_TREE="$site"
+        git read-tree --empty
+        git add --force --all -- .
+        git write-tree
+    )
+    grep -Fxq "  \"release_tree\": \"$page_tree\"," build/docs/audit.json \
+        || fail "site differs from the audited release"
+    if [[ $page_tree == "$(git -C "$published" rev-parse 'HEAD^{tree}')" ]]; then
+        printf 'docs: publication already matches the generated site\n'
+        return
+    fi
+    page_commit=$(git -C "$published" commit-tree -S "$page_tree" -p "$previous" -m "Publish handbook and API from $source")
+    verify "$published" "$page_commit"
+    pin_tree=$(
+        export GIT_INDEX_FILE="$tmp/pin"
+        git read-tree "$source"
+        git update-index --add --cacheinfo "160000,$page_commit,website/published"
+        git write-tree
+    )
+    pin_commit=$(git commit-tree -S "$pin_tree" -p "$source" -m "Pin published documentation")
+    verify "$root" "$pin_commit"
+    preflight
+    git -C "$published" push origin "$page_commit:refs/heads/main"
+    git -C "$published" merge --ff-only "$page_commit"
+    git merge --ff-only "$pin_commit"
+    git push origin "$pin_commit:refs/heads/main"
+}
+
+preflight
+[[ ${2:-} != preflight ]] || exit 0
+[[ -f "$site/.nojekyll" && -f "$site/index.html" ]] || fail "site missing"
+## Match the audited index while allowing the deployment pointer to advance independently.
+digest=$(git ls-files -s -z -- . ':!website/published' | sha256sum | cut -d' ' -f1)
+grep -Fxq "  \"inputs\": \"$digest\"" build/docs/audit.json || fail "source changed after validation"
+grep -Fxq '  "errors": [],' build/docs/audit.json || fail "site audit failed"
+grep -Fxq '  "complete": true' build/docs/coverage.json || fail "incomplete reference"
+## Hold the publication and pin indexes outside both working trees until signing succeeds.
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+publish

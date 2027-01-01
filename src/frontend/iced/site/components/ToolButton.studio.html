@@ -1,0 +1,8 @@
+<bindings>
+  prop target: Id
+  prop label: Text
+  prop invoke: Action?
+</bindings>
+<template>
+  <button id={target} class="action" on:press={invoke}>{label}</button>
+</template>

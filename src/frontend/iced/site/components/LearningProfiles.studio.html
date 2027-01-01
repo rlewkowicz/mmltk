@@ -1,0 +1,31 @@
+<use component="ProfileDetails" from="./ProfileDetails.studio.html" />
+<bindings>
+  input profiles: LearningProfiles
+  derive train = profiles.workflow == FeatureId.Train
+</bindings>
+<template>
+  <div class="field-list">
+    <span class="subheading">{train ? "Training profile" : "Profile for new images"}</span>
+    <div class="grid grid--pair-short segments choices">
+      <for each={profiles} as="choice" key={choice.token}>
+        <button class="action quiet segment" id={id(profiles.workflow, "profile", choice.token)}
+                selected={profiles.selected == choice.id} disabled={!profiles.editable}
+                on:press={profiles.invoke(typed(Text, choice.id))}>{choice.label}</button>
+      </for>
+    </div>
+    <if test={!empty(profiles.warning)}>
+      <span class="field__hint">{profiles.warning}</span>
+    </if>
+    <span class="field__hint">{train ?
+      "Select a profile to load its model, dataset and latest compatible checkpoint." :
+      "A profile filters imported classes and sets the output. Refine uses the Live crop."}</span>
+    <if let="info" value={profiles.details}>
+      <div id={id(profiles.workflow, "profile.details", info.key)}>
+        <ProfileDetails details={info} />
+      </div>
+    </if>
+  </div>
+</template>
+<style>
+  @container (min-width: 216px) { .choices { grid-template-columns: 1fr 1fr 1fr 1fr; } }
+</style>

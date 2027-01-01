@@ -1,0 +1,38 @@
+<use style="./shell.scss" />
+<bindings>
+  prop shell: Shell
+  prop frame: Id
+  prop routes: Id
+  slot navigation
+  slot status
+  slot info
+  slot settings
+  slot body
+  slot diagnostics?
+</bindings>
+<template>
+  <div class="site shell-base stack fill">
+    <div class="grow wide" layout="shell">
+      <div slot="routes" class="route-strip" id={routes} max-width={shell.routes_width} inert={!shell.active}>
+        <slot name="navigation" />
+      </div>
+      <div slot="status" class="status-place"><slot name="status" /></div>
+      <div slot="connection" id="navigation.connection" class="connection" max-width={shell.available} inert={!shell.active}>
+        <span class="connection__label" font-size={shell.secondary}>{shell.connection}</span>
+      </div>
+      <div slot="info" class="utility" inert={!shell.active}><slot name="info" /></div>
+      <div slot="preferences" class="utility" inert={!shell.active}><slot name="settings" /></div>
+      <div slot="body" class="grow wide scroll-x" id={frame} inert={!shell.active}>
+        <div class="tall" width={shell.width}>
+          <slot name="body" />
+        </div>
+      </div>
+    </div>
+    <slot name="diagnostics" />
+  </div>
+</template>
+<style>
+  .route-strip { width: auto; overflow-x: auto; scrollbar-width: $scrollbar-width; }
+  .connection, .status-place, .utility { width: auto; flex-shrink: 0; }
+  .connection__label { user-select: text; width: auto; color: secondary; white-space: nowrap; text-overflow: ellipsis; }
+</style>
