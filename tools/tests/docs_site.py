@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/docs"))
-from validate import audit, fingerprint, release_tree
+from validate import VERIFICATION, audit, fingerprint, release_tree
 
 sys.path.insert(0, str(ROOT / "tools/docs/coverage"))
 CHECK = runpy.run_path(str(ROOT / "tools/docs/coverage/check"))
@@ -336,15 +336,25 @@ thread_local! {
             container = "https://www.googletagmanager.com/"
             loader = f'<script async src="{container}gtm.js?id=GTM-NSSFT7WQ"></script>'
             fallback = f'<body><noscript><iframe src="{container}ns.html?id=GTM-NSSFT7WQ"'
+            proof = site / VERIFICATION.lstrip("/")
+            self.assertEqual(proof.read_bytes(), (checkout / "website" / proof.name).read_bytes())
+            self.assertNotIn(proof.name, (site / "sitemap.xml").read_text())
             for path in site.rglob("*.html"):
+                if path == proof:
+                    continue
                 page = path.read_text()
+                head = page.split("</head>")[0]
+                self.assertEqual(head.count('name="google-site-verification"'), int(path == site / "index.html"), path)
                 self.assertEqual(page.count(loader), 1, path)
-                self.assertIn(loader, page.split("</head>")[0], path)
+                self.assertIn(loader, head, path)
                 self.assertEqual(page.count(fallback), int(path == site / "index.html"), path)
             self.assertFalse((site / "assets/debug.log").exists())
             self.assertFalse((site / "docs/screenshots/unlinked.webp").exists())
             subprocess.run(["pagefind", "--site", str(site), "--quiet"], check=True)
-            self.assertEqual(audit(site, False)["errors"], [])
+            report = audit(site, False)
+            self.assertEqual(report["errors"], [])
+            index = json.loads((site / "pagefind/pagefind-entry.json").read_text())
+            self.assertEqual(index["languages"]["en"]["page_count"], report["pages"])
             self.assertTrue(audit(site, True)["errors"])
             self.assertIn('href="/"', (site / "index.html").read_text())
             self.assertIn('href="/api/"', (site / "index.html").read_text())
@@ -391,17 +401,21 @@ thread_local! {
                             '<a href="https://github.com/rlewkowicz/mmltk/blob/main/missing.h">Source</a>')
             self.assertNotEqual(fingerprint([api]), before)
             self.assertNotEqual(release_tree(site), audited_tree)
+            proof.write_text("wrong ownership token")
             (site / "core.57").touch()
             (site / "leak").symlink_to(symbols)
             (site / "extra.html").write_text("<title>Unreachable</title>")
             (site / "sitemap.xml").write_text("<urlset/>")
             issues = "\n".join(audit(site, False)["errors"])
             for match in ("missing /index.html#missing", "index alias", "/core.57", "/leak", "unreachable",
-                          "sitemap", "missing source missing.h"):
+                          "sitemap", "missing source missing.h", "invalid ownership proof"):
                 self.assertIn(match, issues)
             subprocess.run(renderer, cwd=checkout, env=env | {"MMLTK_DOCS_PREVIEW": "1"}, check=True)
+            self.assertFalse(proof.exists())
             for path in site.rglob("*.html"):
-                self.assertNotIn(container, path.read_text(), path)
+                page = path.read_text()
+                self.assertNotIn(container, page, path)
+                self.assertNotIn('name="google-site-verification"', page, path)
             symbols.write_text(json.dumps(sample | {"id": "bad", "signature": "void visit()",
                                                      "file": "../escape"}) + "\n")
             failed = subprocess.run(renderer, cwd=checkout, env=env, capture_output=True)

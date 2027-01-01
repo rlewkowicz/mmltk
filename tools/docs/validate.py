@@ -26,6 +26,8 @@ RECEIPT = SITE.parent / "extraction.json"
 ORIGIN = "https://mmltk.github.io"
 ## GitHub source links point at this checkout, even when inspecting a temporary release.
 CHECKOUT = Path(__file__).resolve().parents[2]
+## The Search Console ownership response is a fixed, plain-text asset with an HTML suffix.
+VERIFICATION = "/google96c7e116b50ecb06.html"
 
 
 class Document(HTMLParser):
@@ -90,6 +92,8 @@ class Document(HTMLParser):
         required = {"Organization", "WebSite", "SoftwareSourceCode"}
         if path != "/index.html":
             required.add("BreadcrumbList")
+        if bool(self.meta.get("google-site-verification")) != (path == "/index.html" and not preview):
+            yield f"{path}: missing or unexpected Search Console tag"
         if path.startswith("/api/"):
             required.add("CollectionPage" if path.endswith("/index.html") else "APIReference")
         else:
@@ -204,6 +208,10 @@ def audit(site, preview):
         files.add(path)
         if file.suffix != ".html":
             continue
+        if path == VERIFICATION:
+            if preview or file.read_bytes() != f"google-site-verification: {file.name}".encode():
+                errors.append(f"{path}: unexpected or invalid ownership proof")
+            continue
         document = Document()
         document.feed(file.read_text())
         document.close()
@@ -239,6 +247,8 @@ def audit(site, preview):
         errors.append(f"site too large ({size} bytes)")
     required = {"/.nojekyll", "/favicon.ico", "/assets/mmltk.png", "/index.html",
                 "/api/index.html", "/pagefind/pagefind.js", "/assets/inter.woff2", "/robots.txt"}
+    if not preview:
+        required.add(VERIFICATION)
     errors.extend(f"missing {item}" for item in required - files)
     if preview:
         if "/sitemap.xml" in files:

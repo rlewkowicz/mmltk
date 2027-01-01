@@ -39,6 +39,9 @@ configure_graphs() {
     build/tools/mmltk --tool configure-cmake-graph -- dev "$MMLTK_DOCS_DEV_GRAPH" "${config[@]}"
 }
 
+## Index the documentation only. Search Console's plain-text ownership file also ends in .html.
+export PAGEFIND_GLOB='{index.html,api/**/*.html,docs/**/*.html}'
+
 case "$1" in
     lock) exec cargo generate-lockfile --manifest-path "$manifest" ;;
     fmt) exec cargo fmt --manifest-path "$manifest" ;;

@@ -175,6 +175,12 @@ impl Page<'_> {
 pub fn discovery(root: &Path, preview: bool, mut urls: Vec<String>) -> Result<()> {
     let mut robots = String::from("User-agent: *\nAllow: /\n");
     if !preview {
+        // Google fetches the original ownership proof by name outside the page hierarchy.
+        let verification = "google96c7e116b50ecb06.html";
+        assets::stage(
+            &Path::new("website").join(verification),
+            &root.join(verification),
+        )?;
         urls.sort_unstable();
         if urls.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("Duplicate canonical URL".into());

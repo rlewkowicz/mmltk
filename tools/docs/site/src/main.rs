@@ -143,6 +143,12 @@ impl Site {
         // delimiters and must never be interpreted as additional fields.
         let html = format!(
             include_str!("../../../../website/templates/page.html"),
+            search_verification = if home && !self.preview {
+                r#"
+<meta name="google-site-verification" content="dq-aeL7j2UMYZ1Te4sO16pzMjV1SllKJnIJsO0zP87M" />"#
+            } else {
+                ""
+            },
             tag_loader = tag_loader,
             tag_fallback = tag_fallback,
             title = escape(&title),
